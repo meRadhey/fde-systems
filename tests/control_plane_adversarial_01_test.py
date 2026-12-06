@@ -18,6 +18,7 @@ from typing import Any, Dict
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+TRUNK_ROOT = REPO_ROOT.parents[1] if REPO_ROOT.parent.name == ".citc" else REPO_ROOT
 
 
 def _run_hook(
@@ -66,7 +67,7 @@ class TestMutantGroupAHooks:
 
     def test_pre_tool_guard_blocks_trunk_edit_without_citc(self):
         res = _run_hook("scripts/pre_tool_guard.py", {
-            "toolCall": {"name": "edit_file", "args": {"Path": str(REPO_ROOT / "services/botmart/main.py")}}
+            "toolCall": {"name": "edit_file", "args": {"Path": str(TRUNK_ROOT / "services/botmart/main.py")}}
         })
         assert res.returncode == 1
 

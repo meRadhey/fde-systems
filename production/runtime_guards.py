@@ -29,8 +29,10 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-_RUNTIME_GUARDS_ROOT = str(Path(__file__).resolve().parent.parent)
-if _RUNTIME_GUARDS_ROOT not in sys.path:
+_RUNTIME_GUARDS_ROOT = str(Path(__file__).resolve().parents[1])
+if _RUNTIME_GUARDS_ROOT not in sys.path and "/.citc/stream_" in _RUNTIME_GUARDS_ROOT:
+    sys.path.insert(0, _RUNTIME_GUARDS_ROOT)
+elif _RUNTIME_GUARDS_ROOT not in sys.path and not any("/.citc/stream_" in p for p in sys.path):
     sys.path.insert(0, _RUNTIME_GUARDS_ROOT)
 
 # Strict canonical allowlist for metric labels (Pillar 17)

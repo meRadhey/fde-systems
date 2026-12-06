@@ -346,7 +346,7 @@ def execute_step_1_unit_tests(
             if candidate_dir.is_dir():
                 start_dir = str(candidate_dir)
 
-    cmd = [sys.executable, "-m", "unittest", "discover", "-s", start_dir, "-p", test_pattern]
+    cmd = [sys.executable, "-m", "unittest", "discover", "-s", start_dir, "-t", str(repo_root), "-p", test_pattern]
     try:
         proc = subprocess.run(
             cmd,

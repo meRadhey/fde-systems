@@ -18,7 +18,12 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-FSM_FILE = Path(__file__).resolve().parent / "dispute_fsm_state.json"
+_base_dir = Path(__file__).resolve().parent
+FSM_FILE = _base_dir / "dispute_fsm_state.json"
+if not FSM_FILE.is_file() and _base_dir.parents[1].name.startswith("stream_"):
+    _trunk_fsm = _base_dir.parents[3] / "services" / "idfc_dispute" / "dispute_fsm_state.json"
+    if _trunk_fsm.is_file():
+        FSM_FILE = _trunk_fsm
 
 BANK_CASE_PATTERN = re.compile(r"(?:Case\s*(?:#|ID|Ref)?\s*[:\-]?\s*)(\d{10})", re.IGNORECASE)
 RBI_COMPLAINT_PATTERN = re.compile(r"\b(N202627\d{8,9}|RB-IOS-N202627\d{8,9})\b", re.IGNORECASE)

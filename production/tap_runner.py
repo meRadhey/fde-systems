@@ -99,13 +99,21 @@ def run_tap(
         sys.executable,
         "-m",
         "pytest",
+        f"--rootdir={root}",
         *canonical_packages,
         "-n",
         str(cores),
         "--disable-socket",
     ]
 
-    res_p = subprocess.run(cmd_pytest, cwd=root, capture_output=True, text=True, check=False)
+    res_p = subprocess.run(
+        cmd_pytest,
+        cwd=root,
+        env={**os.environ, "PYTHONPATH": str(root)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     output_p = (res_p.stdout or "") + (res_p.stderr or "")
 
     # Parse tests passed count

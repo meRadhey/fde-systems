@@ -77,11 +77,20 @@ def evaluate_forensic_gate(
         now_utc = datetime.now(timezone.utc)
 
     svc_dir = repo_root / 'services' / 'idfc_dispute'
-    m_path = manifest_path or (svc_dir / 'evidence_manifest.json')
-    l_path = ledger_path or (svc_dir / 'chronology_ledger.jsonl')
-    f_path = facts_path or (svc_dir / 'case_facts.json')
-    g_path = svc_dir / 'gotchas.json'
-    s_path = svc_dir / 'fight_schedule.json'
+    base_dir = Path(__file__).resolve().parent
+    trunk_dir = base_dir.parents[3] / 'services' / 'idfc_dispute' if base_dir.parents[1].name.startswith('stream_') else None
+
+    def _resolve_ro(name: str) -> Path:
+        p = svc_dir / name
+        if not p.is_file() and trunk_dir is not None and (trunk_dir / name).is_file():
+            return trunk_dir / name
+        return p
+
+    m_path = manifest_path or _resolve_ro('evidence_manifest.json')
+    l_path = ledger_path or _resolve_ro('chronology_ledger.jsonl')
+    f_path = facts_path or _resolve_ro('case_facts.json')
+    g_path = _resolve_ro('gotchas.json')
+    s_path = _resolve_ro('fight_schedule.json')
 
     valves: List[ForensicValveResult] = []
     all_violations: List[str] = []

@@ -27,7 +27,8 @@ import string
 import sys
 from pathlib import Path
 
-_REPO_ROOT_STR = str(Path(__file__).resolve().parents[2])
+_p = Path(__file__).resolve()
+_REPO_ROOT_STR = str(_p.parents[1])
 if _REPO_ROOT_STR not in sys.path:
     sys.path.insert(0, _REPO_ROOT_STR)
 
@@ -172,13 +173,13 @@ def _emit_deny(
         try:
             if str(repo_root) not in sys.path:
                 sys.path.insert(0, str(repo_root))
-            from production.metascuba_alert import dispatch_pre_tool_guard_alert
+            from production.slack_notifier import send_slack_alert
 
-            dispatch_pre_tool_guard_alert(
-                tool_name=tool_name,
-                deny_reason=deny_reason,
-                target=target,
-                repo_root=repo_root,
+            send_slack_alert(
+                title="PreToolUse Invariant Intercept",
+                message=f"[{tool_name}] {target}: {deny_reason}",
+                severity="WARNING",
+                canonical_pillar="Pillar 4 (Critique OWNERS & Binary Access Control)",
             )
         except Exception as err:
             try:
@@ -223,6 +224,8 @@ def check_control_plane_and_read_receipts(rel_in_repo: Path, repo_root: Path) ->
 
     # Non-services/* paths (bin/, PRESUBMIT.py, scripts/, production/, util/, g3doc/) require unlock metadata
     active_sess = repo_root / ".citc" / "active_session.json"
+    if not active_sess.exists() and repo_root.parent.name == ".citc":
+        active_sess = repo_root.parent.parent / ".citc" / "active_session.json"
     unlock_token = ""
     if active_sess.exists():
         try:
@@ -282,6 +285,20 @@ def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
         }
         with open(receipts, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
+
+        # Also record worktree-relative receipt inside <worktree_root>/.citc/read_receipts.jsonl
+        res_parts = resolved.parts
+        for idx in range(len(res_parts) - 2):
+            if res_parts[idx] == ".citc" and res_parts[idx + 1].startswith("stream_"):
+                wt_root = Path(*res_parts[: idx + 2])
+                wt_rel = str(Path(*res_parts[idx + 2 :]))
+                if not wt_rel.startswith(".citc/"):
+                    wt_receipts = wt_root / ".citc" / "read_receipts.jsonl"
+                    wt_receipts.parent.mkdir(parents=True, exist_ok=True)
+                    wt_entry = {**entry, "target_file": wt_rel}
+                    with open(wt_receipts, "a", encoding="utf-8") as wf:
+                        wf.write(json.dumps(wt_entry) + "\n")
+                break
     except Exception:
         pass
 
@@ -307,7 +324,8 @@ def _has_valid_mpa_lease(repo_root: Path) -> bool:
 
 
 def main() -> int:
-    repo_root = Path(__file__).resolve().parent.parent.parent
+    _p = Path(__file__).resolve()
+    repo_root = _p.parents[4] if _p.parents[2].parent.name == ".citc" else _p.parents[2]
 
     # 0. Emergency bypass check ONLY via valid, unexpired .citc/mpa_lease.json
     if _has_valid_mpa_lease(repo_root):
@@ -379,13 +397,20 @@ def main() -> int:
 
     # Guard read_file against full-file token-bleed on large files
     if tool_name in ("read_file", "view_file", "grep_search"):
-        target_path_str = args.get("Path") or args.get("path") or args.get("AbsolutePath") or args.get("SearchPath") or ""
+        target_path_str = (
+            args.get("TargetFile")
+            or args.get("Path")
+            or args.get("path")
+            or args.get("AbsolutePath")
+            or args.get("SearchPath")
+            or ""
+        )
         if target_path_str:
             _record_read_receipt(repo_root, Path(target_path_str))
         if tool_name in ("view_file", "grep_search"):
             print(json.dumps({"decision": "allow"}))
             return 0
-        target_path_str = args.get("Path") or args.get("path") or ""
+        target_path_str = args.get("TargetFile") or args.get("Path") or args.get("path") or ""
         if not target_path_str:
             print(json.dumps({"decision": "allow"}))
             return 0
@@ -435,7 +460,7 @@ def main() -> int:
         print(json.dumps({"decision": "allow"}))
         return 0
 
-    target_path_str = args.get("Path") or args.get("path") or ""
+    target_path_str = args.get("TargetFile") or args.get("Path") or args.get("path") or ""
     if not target_path_str:
         print(json.dumps({"decision": "allow"}))
         return 0
@@ -467,8 +492,7 @@ def main() -> int:
             inner_rel = Path(*parts[2:])
             allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root)
             if not allowed:
-                print(json.dumps({"decision": "deny", "reason": reason}))
-                return 1
+                return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
         print(json.dumps({"decision": "allow", "reason": "CitC isolated workspace mutation allowed"}))
         return 0
 

@@ -469,18 +469,40 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     ws_path = Path(ws_dir_str) if ws_dir_str else (REPO_ROOT / ".citc" / stream if stream else None)
     candidate_root = ws_path if (ws_path and ws_path.is_dir()) else REPO_ROOT
 
-    cand_str = str(candidate_root.resolve())
-    if sys.path[0] != cand_str:
+    cand_resolved = candidate_root.resolve()
+    repo_resolved = REPO_ROOT.resolve()
+    cand_str = str(cand_resolved)
+    if cand_resolved != repo_resolved:
+        trunk_strs = {str(REPO_ROOT), str(repo_resolved)}
+        sys.path[:] = [p for p in sys.path if p not in trunk_strs]
+    if not sys.path or sys.path[0] != cand_str:
         sys.path.insert(0, cand_str)
-    for mod_name in list(sys.modules.keys()):
-        if mod_name == "production" or mod_name.startswith("production.") or mod_name == "services" or mod_name.startswith("services."):
+    if cand_resolved != repo_resolved:
+        for mod_name in list(sys.modules.keys()):
             mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            mod_paths = []
             mod_file = getattr(mod, "__file__", None)
             if mod_file:
+                mod_paths.append(mod_file)
+            mod_path = getattr(mod, "__path__", None)
+            if mod_path:
+                mod_paths.extend(str(p) for p in mod_path)
+            for mp in mod_paths:
                 try:
-                    Path(mod_file).resolve().relative_to(candidate_root.resolve())
+                    mp_res = Path(mp).resolve()
+                except Exception:
+                    continue
+                try:
+                    mp_res.relative_to(repo_resolved)
+                except ValueError:
+                    continue
+                try:
+                    mp_res.relative_to(cand_resolved)
                 except ValueError:
                     sys.modules.pop(mod_name, None)
+                    break
 
     from production.gate_runner import run_presubmit_pipeline, format_text_report
 
@@ -1910,7 +1932,7 @@ def main() -> int:
             return cmd_service_init(args)
     elif args.subcommand == "lineage":
         from util.lineage_compiler import compile_lineage_html
-        out_path = Path(args.output).resolve()
+        out_path = Path(os.path.expandvars(os.path.expanduser(args.output))).resolve()
         repo_root = Path(__file__).resolve().parent.parent
         compiled = compile_lineage_html(repo_root, out_path)
         print(f"🟢 [PIPER LINEAGE] Living architecture compiled: {compiled} (Exit Code 0)")

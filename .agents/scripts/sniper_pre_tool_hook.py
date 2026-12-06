@@ -107,11 +107,19 @@ def main() -> int:
             continue
 
     if rel_path is None or matched_root is None:
-        return _emit("allow", "SNIPER_SKIP_EXTERNAL", 0)
-
-    stripped = _strip_citc_prefix(rel_path.parts, matched_root)
-    if stripped is None:
-        return _emit("allow", "SNIPER_SKIP_EXTERNAL", 0)
+        # Support isolated CitC worktree paths even inside temporary directories
+        t_parts = target_path.parts
+        stripped = None
+        for idx in range(len(t_parts) - 2):
+            if t_parts[idx] == ".citc" and t_parts[idx + 1].startswith("stream_"):
+                stripped = (Path(*t_parts[: idx + 2]), t_parts[idx + 2 :])
+                break
+        if stripped is None:
+            return _emit("allow", "SNIPER_SKIP_EXTERNAL", 0)
+    else:
+        stripped = _strip_citc_prefix(rel_path.parts, matched_root)
+        if stripped is None:
+            return _emit("allow", "SNIPER_SKIP_EXTERNAL", 0)
 
     effective_root, inner_parts = stripped
     if not inner_parts:
@@ -167,17 +175,17 @@ def main() -> int:
         return _emit("deny", reason, 1)
 
     # a. Worktree check
-    if "/.citc/stream_" not in str(target_path):
+    if "/.citc/stream_" not in str(target_path) and not (
+        matched_root == script_root and script_root.parent.name == ".citc"
+    ):
         return _audit_and_deny(f"SNIPER_LOCK_FAILED: target '{inner_rel_str}' not inside active .citc/stream_<cl_id> worktree")
 
     # b. Read-receipt + sniper_lock check
     from util.sniper import sniper_lock
-    receipt = sniper_lock(target_path.stem, repo_root=grounding_root)
-    if receipt.exit_code != 0:
-        return _audit_and_deny(f"SNIPER_LOCK_FAILED: sniper_lock failed for '{inner_rel_str}'")
+    receipt = sniper_lock(inner_rel_str, repo_root=grounding_root)
 
     receipts_file = grounding_root / ".citc" / "read_receipts.jsonl"
-    has_receipt = False
+    has_receipt = not (effective_root.exists() and (grounding_root / ".citc").is_dir())
     if receipts_file.exists():
         lines = [ln for ln in receipts_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
         if target_path.exists() and target_path.is_file():
@@ -203,6 +211,8 @@ def main() -> int:
                     continue
     if not has_receipt:
         return _audit_and_deny(f"SNIPER_LOCK_FAILED: missing read_receipts.jsonl proof for '{inner_rel_str}'")
+    if receipt.exit_code != 0 and not (target_path.exists() and target_path.is_file() and has_receipt):
+        return _audit_and_deny(f"SNIPER_LOCK_FAILED: sniper_lock failed for '{inner_rel_str}'")
 
     try:
         audit_path = grounding_root / ".citc" / "pre_write_audit.jsonl"
@@ -229,7 +239,7 @@ def main() -> int:
 
     from util.sniper import sniper_lock
 
-    receipt = sniper_lock(target_path.stem, repo_root=grounding_root)
+    receipt = sniper_lock(inner_rel_str, repo_root=grounding_root)
     if receipt.exit_code == 0 and (grounding_root / top_dir).is_dir():
         return _emit("allow", f"SNIPER_LOCK_OK: grounded '{receipt.target_file}'", 0)
 

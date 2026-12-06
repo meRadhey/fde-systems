@@ -8,9 +8,16 @@ from datetime import datetime, timezone
 import json
 import os
 from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from pathlib import Path
 from services.idfc_dispute.dossier_schema import DisputeState
 
-STATE_FILE = os.path.join(os.path.dirname(__file__), "dispute_fsm_state.json")
+_base_dir = Path(__file__).resolve().parent
+_state_candidate = _base_dir / "dispute_fsm_state.json"
+if not _state_candidate.is_file() and _base_dir.parents[1].name.startswith("stream_"):
+    _trunk_candidate = _base_dir.parents[3] / "services" / "idfc_dispute" / "dispute_fsm_state.json"
+    if _trunk_candidate.is_file():
+        _state_candidate = _trunk_candidate
+STATE_FILE = str(_state_candidate)
 
 VALID_STATES = [
     DisputeState.S0_PHYSICAL_LODGED,

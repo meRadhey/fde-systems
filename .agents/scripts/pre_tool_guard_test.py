@@ -12,12 +12,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-GUARD_SCRIPT = REPO_ROOT / ".agents" / "scripts" / "pre_tool_guard.py"
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-if str(REPO_ROOT / ".agents" / "scripts") not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT / ".agents" / "scripts"))
+_p = Path(__file__).resolve()
+WORKTREE_ROOT = _p.parents[2]
+REPO_ROOT = _p.parents[4] if _p.parents[2].name.startswith("stream_") else _p.parents[2]
+GUARD_SCRIPT = WORKTREE_ROOT / ".agents" / "scripts" / "pre_tool_guard.py"
+if str(WORKTREE_ROOT) not in sys.path:
+    sys.path.insert(0, str(WORKTREE_ROOT))
+if str(WORKTREE_ROOT / ".agents" / "scripts") not in sys.path:
+    sys.path.insert(0, str(WORKTREE_ROOT / ".agents" / "scripts"))
 
 import pre_tool_guard  # noqa: E402
 
@@ -73,17 +75,95 @@ class PreToolGuardTest(unittest.TestCase):
 
     def test_citc_isolated_worktree_write_is_allowed(self):
         """Writing inside .citc/stream_<cl_id>/ must return Exit 0 and allow."""
-        payload = {
-            "toolCall": {
-                "name": "edit_file",
-                "args": {
-                    "Path": str(REPO_ROOT / ".citc" / "stream_cl_123" / "services" / "vqlake" / "whatsapp_daemon.py"),
-                },
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"unlock_metadata": "POSTMORTEM-20261206"})
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/whatsapp_daemon.py"}) + "\n"
+            )
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {
+                        "Path": str(tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "whatsapp_daemon.py"),
+                    },
+                }
             }
-        }
-        ret, out = self._run_guard(payload)
-        self.assertEqual(ret, 0)
-        self.assertEqual(out.get("decision"), "allow")
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+            self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
+            self.assertEqual(out.get("decision"), "allow")
+
+    def test_target_file_read_receipt_and_stream_deny_audit(self):
+        """read_file with TargetFile records .citc/read_receipts.jsonl and stream_* deny emits audit."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            target_file = tmp_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            target_file.parent.mkdir(parents=True)
+            target_file.write_text("print('ok')\n")
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            # 1. read_file with TargetFile must record .citc/read_receipts.jsonl
+            read_payload = {
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {
+                        "TargetFile": str(target_file),
+                        "StartLine": 1,
+                        "EndLine": 1,
+                    },
+                }
+            }
+            res_read = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(read_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_read.returncode, 0, f"stderr={res_read.stderr}")
+            receipts = (tmp_root / ".citc" / "read_receipts.jsonl").read_text()
+            self.assertIn("services/vqlake/whatsapp_daemon.py", receipts)
+
+            # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
+            deny_payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {
+                        "Path": str(tmp_root / ".citc" / "stream_cl_123" / "production" / "gate_runner.py"),
+                    },
+                }
+            }
+            res_deny = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(deny_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_deny.returncode, 1)
+            deny_out = json.loads(res_deny.stdout.strip())
+            self.assertEqual(deny_out.get("decision"), "deny")
+            self.assertIn("CONTROL_PLANE_FREEZE", deny_out.get("reason", ""))
 
     def test_agents_metadata_write_is_allowed(self):
         """Writing inside .agents/ (handoff, sessions, CL metadata) must be allowed."""
@@ -170,7 +250,7 @@ class PreToolGuardTest(unittest.TestCase):
             self.assertEqual(out.get("decision"), "allow")
 
     def test_bypass_with_env_flag(self):
-        """PIPER_PERMIT_TRUNK_WRITE=1 permits emergency migrations."""
+        """PIPER_PERMIT_TRUNK_WRITE=1 is strictly blocked (no unauthenticated bypass)."""
         payload = {
             "toolCall": {
                 "name": "edit_file",
@@ -180,8 +260,8 @@ class PreToolGuardTest(unittest.TestCase):
             }
         }
         ret, out = self._run_guard(payload, env_override={"PIPER_PERMIT_TRUNK_WRITE": "1"})
-        self.assertEqual(ret, 0)
-        self.assertEqual(out.get("decision"), "allow")
+        self.assertEqual(ret, 1)
+        self.assertEqual(out.get("decision"), "deny")
 
     def test_direct_trunk_write_to_subagents_is_denied(self):
         """Writing to .agents/subagents/ on trunk must return Exit 1 and deny."""
@@ -221,17 +301,95 @@ class PreToolGuardTest(unittest.TestCase):
 
     def test_citc_worktree_subagents_write_is_allowed(self):
         """Writing inside .citc/stream_cl_123/.agents/subagents/ must return Exit 0 and allow."""
-        payload = {
-            "toolCall": {
-                "name": "write_file",
-                "args": {
-                    "Path": str(REPO_ROOT / ".citc" / "stream_cl_123" / ".agents" / "subagents" / "fde-verifier.md"),
-                },
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"unlock_metadata": "POSTMORTEM-20261206"})
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": ".agents/subagents/fde-verifier.md"}) + "\n"
+            )
+            payload = {
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": str(tmp_root / ".citc" / "stream_cl_123" / ".agents" / "subagents" / "fde-verifier.md"),
+                    },
+                }
             }
-        }
-        ret, out = self._run_guard(payload)
-        self.assertEqual(ret, 0)
-        self.assertEqual(out.get("decision"), "allow")
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+            self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
+            self.assertEqual(out.get("decision"), "allow")
+
+    def test_target_file_read_receipt_and_stream_deny_audit(self):
+        """read_file with TargetFile records .citc/read_receipts.jsonl and stream_* deny emits audit."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            target_file = tmp_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            target_file.parent.mkdir(parents=True)
+            target_file.write_text("print('ok')\n")
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            # 1. read_file with TargetFile must record .citc/read_receipts.jsonl
+            read_payload = {
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {
+                        "TargetFile": str(target_file),
+                        "StartLine": 1,
+                        "EndLine": 1,
+                    },
+                }
+            }
+            res_read = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(read_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_read.returncode, 0, f"stderr={res_read.stderr}")
+            receipts = (tmp_root / ".citc" / "read_receipts.jsonl").read_text()
+            self.assertIn("services/vqlake/whatsapp_daemon.py", receipts)
+
+            # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
+            deny_payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {
+                        "Path": str(tmp_root / ".citc" / "stream_cl_123" / "production" / "gate_runner.py"),
+                    },
+                }
+            }
+            res_deny = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(deny_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_deny.returncode, 1)
+            deny_out = json.loads(res_deny.stdout.strip())
+            self.assertEqual(deny_out.get("decision"), "deny")
+            self.assertIn("CONTROL_PLANE_FREEZE", deny_out.get("reason", ""))
 
     def test_run_command_cat_large_file_is_denied(self):
         """run_command with cat <large_file> (>250 lines) must return Exit 1 and deny."""

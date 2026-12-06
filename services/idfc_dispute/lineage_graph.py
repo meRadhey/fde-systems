@@ -74,8 +74,13 @@ class LineageGraphEngine:
         upstream_hashes: Dict[str, str] = {}
         combined_hasher = hashlib.sha256()
 
+        base_dir = Path(__file__).resolve().parent
+        trunk_dir = base_dir.parents[3] / "services" / "idfc_dispute" if base_dir.parents[1].name.startswith("stream_") else None
+
         for filename in sorted(UPSTREAM_FILES):
             path = self.dispute_dir / filename
+            if not path.is_file() and trunk_dir is not None and (trunk_dir / filename).is_file():
+                path = trunk_dir / filename
             if not path.is_file():
                 raise FileNotFoundError(f"Missing upstream lineage file: {path}")
             content = path.read_bytes()
@@ -90,10 +95,19 @@ class LineageGraphEngine:
         """Constructs the canonical DAG connecting FACT -> EXHIBIT -> EVENT -> RBI -> DRAFT."""
         root_sha256, upstream_hashes = self.compute_upstream_root_hash()
 
+        base_dir = Path(__file__).resolve().parent
+        trunk_dir = base_dir.parents[3] / "services" / "idfc_dispute" if base_dir.parents[1].name.startswith("stream_") else None
+
+        def _resolve_ro(name: str) -> Path:
+            p = self.dispute_dir / name
+            if not p.is_file() and trunk_dir is not None and (trunk_dir / name).is_file():
+                return trunk_dir / name
+            return p
+
         # Load input structures
-        facts_data = json.loads((self.dispute_dir / "case_facts.json").read_text(encoding="utf-8"))
-        manifest_data = json.loads((self.dispute_dir / "evidence_manifest.json").read_text(encoding="utf-8"))
-        dossier_data = json.loads((self.dispute_dir / "research_dossier.json").read_text(encoding="utf-8"))
+        facts_data = json.loads(_resolve_ro("case_facts.json").read_text(encoding="utf-8"))
+        manifest_data = json.loads(_resolve_ro("evidence_manifest.json").read_text(encoding="utf-8"))
+        dossier_data = json.loads(_resolve_ro("research_dossier.json").read_text(encoding="utf-8"))
 
         nodes: List[Dict[str, Any]] = []
         edges: List[Dict[str, Any]] = []

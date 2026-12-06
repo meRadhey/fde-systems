@@ -77,11 +77,20 @@ class LegalDraftCompiler:
     def __init__(self, repo_root: Optional[Path] = None):
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent.parent
         self.dispute_dir = self.repo_root / "services/idfc_dispute"
-        self.ledger_path = self.dispute_dir / "chronology_ledger.jsonl"
-        self.facts_path = self.dispute_dir / "case_facts.json"
-        self.dossier_path = self.dispute_dir / "research_dossier.json"
-        self.gotchas_path = self.dispute_dir / "gotchas.json"
-        self.schedule_path = self.dispute_dir / "fight_schedule.json"
+        base_dir = Path(__file__).resolve().parent
+        trunk_dir = base_dir.parents[3] / "services" / "idfc_dispute" if base_dir.parents[1].name.startswith("stream_") else None
+
+        def _resolve_ro(name: str) -> Path:
+            p = self.dispute_dir / name
+            if not p.is_file() and trunk_dir is not None and (trunk_dir / name).is_file():
+                return trunk_dir / name
+            return p
+
+        self.ledger_path = _resolve_ro("chronology_ledger.jsonl")
+        self.facts_path = _resolve_ro("case_facts.json")
+        self.dossier_path = _resolve_ro("research_dossier.json")
+        self.gotchas_path = _resolve_ro("gotchas.json")
+        self.schedule_path = _resolve_ro("fight_schedule.json")
         
         self.watchdog = SLAWatchdog(repo_root=self.repo_root)
         self.lineage_engine = LineageGraphEngine(repo_root=self.repo_root)

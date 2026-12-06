@@ -502,8 +502,8 @@ def heal_service_parity(
     sub_env["_HEADLESS_HEAL_ACTIVE"] = "1"
     # Gate A: buildifier --mode=check -r .
     chk_code, chk_out, chk_err = run_cmd(["/opt/homebrew/bin/buildifier", "--mode=check", "-r", "."], cwd=root, env=sub_env)
-    # Gate B: python3 -m unittest discover -s . -p "*_test.py"
-    ut_code, ut_out, ut_err = run_cmd([sys.executable, "-m", "unittest", "discover", "-s", ".", "-p", "*_test.py"], cwd=root, env=sub_env)
+    # Gate B: python3 -m unittest discover -s <root> -t <root> -p "*_test.py"
+    ut_code, ut_out, ut_err = run_cmd([sys.executable, "-m", "unittest", "discover", "-s", str(root), "-t", str(root), "-p", "*_test.py"], cwd=root, env=sub_env)
     # Gate C: python3 -m production.gate_runner
     gr_code, gr_out, gr_err = run_cmd([sys.executable, "-m", "production.gate_runner"], cwd=root, env=sub_env)
 

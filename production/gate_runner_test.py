@@ -734,3 +734,68 @@ class TestModelRouterGateIntegration(unittest.TestCase):
         self.assertEqual(len(router_results), 1)
         self.assertEqual(router_results[0].exit_code, 1)
         self.assertEqual(router_results[0].status, "BLOCKED")
+
+    def test_execute_step_1_unit_tests_passes_top_level_dir(self) -> None:
+        """execute_step_1_unit_tests must pass -t <repo_root> to unittest discover."""
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from production.gate_runner import execute_step_1_unit_tests
+
+        with patch("production.gate_runner.subprocess.run") as mock_run:
+            mock_run.return_value = SimpleNamespace(returncode=0, stdout="OK", stderr="")
+            res = execute_step_1_unit_tests(repo_root=self.repo_root)
+            self.assertEqual(res.exit_code, 0)
+            cmd = mock_run.call_args[0][0]
+            self.assertIn("-t", cmd)
+            t_idx = cmd.index("-t")
+            self.assertEqual(cmd[t_idx + 1], str(self.repo_root))
+
+    def test_worktree_isolation_evicts_trunk_modules_and_isolates_sys_path(self) -> None:
+        """Worktree isolation must evict trunk tools/base modules and remove trunk from sys.path."""
+        import sys
+        import tempfile
+        from types import ModuleType
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            trunk = root / "trunk"
+            worktree = trunk / ".citc" / "stream_cl_test"
+            (trunk / "tools").mkdir(parents=True)
+            (worktree / "tools").mkdir(parents=True)
+            trunk_mod_file = trunk / "tools" / "dummy_mod.py"
+            trunk_mod_file.write_text("X = 1\n")
+
+            fake_mod = ModuleType("tools.dummy_mod")
+            fake_mod.__file__ = str(trunk_mod_file)
+            sys.modules["tools.dummy_mod"] = fake_mod
+            orig_sys_path = list(sys.path)
+            try:
+                sys.path.insert(0, str(trunk))
+                cand_resolved = worktree.resolve()
+                repo_resolved = trunk.resolve()
+                cand_str = str(cand_resolved)
+                if cand_resolved != repo_resolved:
+                    trunk_strs = {str(trunk), str(repo_resolved)}
+                    sys.path[:] = [p for p in sys.path if p not in trunk_strs]
+                if not sys.path or sys.path[0] != cand_str:
+                    sys.path.insert(0, cand_str)
+                for mod_name in list(sys.modules.keys()):
+                    mod = sys.modules.get(mod_name)
+                    mod_file = getattr(mod, "__file__", None) if mod else None
+                    if mod_file:
+                        mp_res = Path(mod_file).resolve()
+                        try:
+                            mp_res.relative_to(repo_resolved)
+                            try:
+                                mp_res.relative_to(cand_resolved)
+                            except ValueError:
+                                sys.modules.pop(mod_name, None)
+                        except ValueError:
+                            pass
+
+                self.assertNotIn("tools.dummy_mod", sys.modules)
+                self.assertNotIn(str(trunk), sys.path)
+                self.assertEqual(sys.path[0], cand_str)
+            finally:
+                sys.modules.pop("tools.dummy_mod", None)
+                sys.path[:] = orig_sys_path

@@ -162,12 +162,19 @@ class TestLitigationGateAndCompiler(unittest.TestCase):
         for v in report.valves:
             self.assertEqual(v.exit_code, 0, f"{v.valve_name} failed: {v.violations}")
 
+def _dispute_asset(filename: str) -> Path:
+    local = Path(__file__).resolve().parent / filename
+    if local.exists():
+        return local
+    return Path(__file__).resolve().parents[4] / "services" / "idfc_dispute" / filename
+
+
     def test_case_8_forensic_gate_exit_1_on_missing_pdf(self):
         """Case 8: evaluate_forensic_gate fails Exit 1 if a PDF exhibit is missing."""
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             tmp_manifest = tmp_root / "evidence_manifest.json"
-            with open(Path("services/idfc_dispute/evidence_manifest.json"), "r") as f:
+            with open(_dispute_asset("evidence_manifest.json"), "r") as f:
                 data = json.load(f)
             data["pdf_exhibits"].append({
                 "exhibit_id": "EXHIBIT:999",
@@ -188,7 +195,7 @@ class TestLitigationGateAndCompiler(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             tmp_manifest = tmp_root / "evidence_manifest.json"
-            with open(Path("services/idfc_dispute/evidence_manifest.json"), "r") as f:
+            with open(_dispute_asset("evidence_manifest.json"), "r") as f:
                 data = json.load(f)
             data["email_records"][0]["subject"] = "TAMPERED SUBJECT"
             with open(tmp_manifest, "w") as f:
@@ -202,7 +209,7 @@ class TestLitigationGateAndCompiler(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             tmp_manifest = tmp_root / "evidence_manifest.json"
-            with open(Path("services/idfc_dispute/evidence_manifest.json"), "r") as f:
+            with open(_dispute_asset("evidence_manifest.json"), "r") as f:
                 data = json.load(f)
             data["email_records"][0]["key_legal_fact"] += " Extension held until 02-Dec."
             with open(tmp_manifest, "w") as f:
@@ -216,7 +223,7 @@ class TestLitigationGateAndCompiler(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_root = Path(tmp_dir)
             tmp_manifest = tmp_root / "evidence_manifest.json"
-            with open(Path("services/idfc_dispute/evidence_manifest.json"), "r") as f:
+            with open(_dispute_asset("evidence_manifest.json"), "r") as f:
                 data = json.load(f)
             data["paise_accounting"]["residual_demand_paise"] = 3616800
             with open(tmp_manifest, "w") as f:
@@ -295,7 +302,7 @@ class TestLitigationGateAndCompiler(unittest.TestCase):
                 "case_facts.json", "chronology_ledger.jsonl", "evidence_manifest.json",
                 "fight_schedule.json", "gotchas.json", "research_dossier.json", "lineage_graph.json"
             ]:
-                shutil.copy(Path("services/idfc_dispute") / f_name, tmp_dispute / f_name)
+                shutil.copy(_dispute_asset(f_name), tmp_dispute / f_name)
             
             # Create outbox inside temporary dispute dir and write unsealed rogue draft
             tmp_outbox = tmp_dispute / "outbox"

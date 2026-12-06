@@ -54,9 +54,18 @@ class SLAWatchdog:
 
     def __init__(self, repo_root: Optional[Path] = None):
         self.repo_root = repo_root or Path(__file__).resolve().parent.parent.parent
-        self.facts_path = self.repo_root / "services/idfc_dispute/case_facts.json"
-        self.fsm_state_path = self.repo_root / "services/idfc_dispute/dispute_fsm_state.json"
-        self.schedule_path = self.repo_root / "services/idfc_dispute/fight_schedule.json"
+        base_dir = Path(__file__).resolve().parent
+        trunk_dir = base_dir.parents[3] / "services" / "idfc_dispute" if base_dir.parents[1].name.startswith("stream_") else None
+
+        def _resolve_ro(name: str) -> Path:
+            p = self.repo_root / "services/idfc_dispute" / name
+            if not p.is_file() and trunk_dir is not None and (trunk_dir / name).is_file():
+                return trunk_dir / name
+            return p
+
+        self.facts_path = _resolve_ro("case_facts.json")
+        self.fsm_state_path = _resolve_ro("dispute_fsm_state.json")
+        self.schedule_path = _resolve_ro("fight_schedule.json")
         self.case_facts = self._load_json(self.facts_path)
         self.fsm_state = self._load_json(self.fsm_state_path)
         self.fight_schedule = self._load_json(self.schedule_path)

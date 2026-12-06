@@ -68,3 +68,10 @@
 - **Canonical Session Taxonomy Regex:**
   `^\[(base|production|infra|services/[a-z0-9_]+)\] CL_\d{8}_[a-f0-9]{8} :: (FEAT|FIX|HARDEN|HOTFIX|PERF|AUDIT): [a-z0-9][a-z0-9-]{2,58}[a-z0-9]$`
 - **Exit Codes:** `0` = Certified Green, `1` = Fatal Breach / Test Failure, `2` = CLI Boundary Failure.
+
+---
+
+## 8. Canonical Model-Routed Execution Pipeline
+
+- **Pipeline:** `1-Liner -> Researcher (flash_lite) -> Builder (flash) -> Verifier (flash_lite)`
+- **Definitions:** `.agents/agents/{researcher,builder,verifier}.md` paired with `.agents/skills/{ground-truth,builder,verifier}/SKILL.md`.
