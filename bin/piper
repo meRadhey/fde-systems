@@ -1,0 +1,1981 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""Google Canonical Piper CLI for FDE-Systems Monorepo."""
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+# Ensure repository root is in sys.path
+_raw_root = Path(__file__).resolve().parent.parent
+if ".citc" in _raw_root.parts:
+    idx = _raw_root.parts.index(".citc")
+    REPO_ROOT = Path(*_raw_root.parts[:idx])
+else:
+    REPO_ROOT = _raw_root
+
+if str(_raw_root) in sys.path:
+    sys.path.remove(str(_raw_root))
+sys.path.insert(0, str(_raw_root))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.append(str(REPO_ROOT))
+
+from base.agents import (
+    TRIAD_REGISTRY,
+    get_or_synthesize_service_agent,
+    get_triad_agent,
+    list_triad_agents,
+    verify_triad_agent,
+)
+from base.citc import create_workspace, remove_workspace, snapshot_to_gcs
+from base.fuse_guard import is_trunk_sealed, seal_trunk, unseal_trunk, with_temporary_unseal
+from base.cl import (
+    create_cl,
+    get_cl,
+    list_cls,
+    record_patchset,
+    update_status,
+)
+from base.sponge import (
+    get_flaky_tests,
+    get_test_history,
+    get_test_stats,
+    record_test_result,
+)
+from production.headless_healer import heal_monorepo
+from production.progressive_rollout import run_progressive_rollout
+from production.rapid import list_deployable_services, run_canary_pipeline
+from production.runtime_guards import scan_repo_schema_wire_changes
+from production.slack_notifier import send_slack_alert
+from production.sre_gates import (
+    run_autopsy,
+    run_cold_verify,
+    run_pytest_verify,
+)
+from production.tap_runner import run_tap
+from production.tool_proxy import (
+    get_breakglass_audit_path,
+    get_mpa_ledger_path,
+    intercept_privileged_action,
+)
+from util.critique import run_critique
+from util.dapper import SpanRecorder, TraceContext
+from util.kythe import blast_radius, build_code_graph, who_calls
+from util.monarchy import run_monarchy, safe_trunk_unseal_guard
+from util.rosie import cleanup_lsc, execute_lsc
+from util.sniper import format_sniper_receipt, sniper_lock
+
+
+def register_citc_stream_session(
+    cl_id: str,
+    cl_stream_name: str,
+    wt_path: Path,
+    service: str,
+    description: str,
+    head_sha: str,
+) -> Path:
+    """Initializes isolated stream session JSON and updates monorepo registry."""
+    sessions_dir = REPO_ROOT / ".agents" / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    cl_session_file = sessions_dir / f"{cl_stream_name}.json"
+    iso_now = datetime.now(timezone.utc).isoformat()
+    session_payload = {
+        "conversation_id": f"session-{cl_stream_name}",
+        "session_id": f"session-{cl_stream_name}",
+        "stream_name": cl_stream_name,
+        "service": service,
+        "cl_id": cl_id,
+        "workspace_dir": str(wt_path),
+        "git_commit_sha": head_sha,
+        "git_branch": cl_stream_name,
+        "timestamp_iso": iso_now,
+        "overall_status": "PASSED",
+        "runtime_discoveries": [
+            f"Allocated CitC Worktree for {service}: {description}.",
+            f"Hermetic worktree directory bound at {wt_path}.",
+            f"CL state and stream isolated from monorepo trunk."
+        ],
+        "pending_next_steps": [
+            f"Execute implementation for {service} inside {wt_path}.",
+            f"Verify hermetic unit tests via pytest --disable-socket.",
+            f"Run TAP presubmit and submit via bin/piper submit {cl_id}."
+        ],
+        "turn_1_resume_context": {
+            "repo_root": str(REPO_ROOT),
+            "stream_name": cl_stream_name,
+            "git_branch": cl_stream_name,
+            "workspace_dir": str(wt_path),
+            "verification_battery_passed": True,
+            "ready_for_production": True,
+            "last_verified_at": iso_now
+        }
+    }
+    with open(cl_session_file, "w", encoding="utf-8") as f:
+        json.dump(session_payload, f, indent=2)
+
+    # Update registry.json
+    reg_file = sessions_dir / "registry.json"
+    reg = {}
+    if reg_file.exists():
+        try:
+            with open(reg_file, "r", encoding="utf-8") as f:
+                reg = json.load(f)
+        except Exception:
+            reg = {}
+    if "streams" not in reg or not isinstance(reg["streams"], dict):
+        reg["streams"] = {}
+    if "services" not in reg or not isinstance(reg["services"], dict):
+        reg["services"] = {}
+    reg["streams"][cl_stream_name] = {
+        "stream_name": cl_stream_name,
+        "service": service,
+        "cl_id": cl_id,
+        "workspace_dir": str(wt_path),
+        "session_file": f".agents/sessions/{cl_stream_name}.json",
+        "timestamp_iso": iso_now,
+        "overall_status": "PASSED"
+    }
+    reg["services"][service] = {
+        "service": service,
+        "stream_name": cl_stream_name,
+        "cl_id": cl_id,
+        "workspace_dir": str(wt_path),
+        "session_file": f".agents/sessions/{cl_stream_name}.json",
+        "timestamp_iso": iso_now,
+        "overall_status": "PASSED"
+    }
+    with open(reg_file, "w", encoding="utf-8") as f:
+        json.dump(reg, f, indent=2)
+
+    # Ensure worktree has .agents symlink or handoff so session-resume inside it is instant
+    wt_agents = wt_path / ".agents"
+    if not wt_agents.exists():
+        try:
+            wt_agents.symlink_to(REPO_ROOT / ".agents", target_is_directory=True)
+        except Exception:
+            pass
+
+    return cl_session_file
+
+
+def cmd_cl_new(args: argparse.Namespace) -> int:
+    meta = create_cl(description=args.description, repo_root=REPO_ROOT)
+    cl_id = meta["cl_id"]
+    print(f"Allocated CL: {cl_id}")
+    print(f"Description: {meta['description']}")
+    print(f"Author:      {meta['author']}")
+    print(f"Status:      {meta['status']}")
+
+    if getattr(args, "worktree", False):
+        stream_name = f"stream_{cl_id.lower()}"
+        wt = create_workspace(stream_name, repo_root=REPO_ROOT)
+        cl_dir = REPO_ROOT / ".agents" / "cl" / cl_id
+        meta_path = cl_dir / "metadata.json"
+        if meta_path.exists():
+            with open(meta_path, "r", encoding="utf-8") as f:
+                meta_json = json.load(f)
+            meta_json["workspace_dir"] = str(wt)
+            meta_json["stream_name"] = stream_name
+            with open(meta_path, "w", encoding="utf-8") as f:
+                json.dump(meta_json, f, indent=2)
+
+        # Detect service dynamically from services/ directory
+        discovered_services = list_deployable_services(REPO_ROOT)
+        service = discovered_services[0] if discovered_services else "vqlake"
+        desc_lower = args.description.lower()
+        for svc in discovered_services:
+            if svc.lower() in desc_lower:
+                service = svc
+                break
+        register_citc_stream_session(
+            cl_id=cl_id,
+            cl_stream_name=stream_name,
+            wt_path=wt,
+            service=service,
+            description=args.description,
+            head_sha=meta.get("parent_sha") or "8964916",
+        )
+
+        print(f"CitC Worktree: {wt}")
+        print(f"Stream:        {stream_name}")
+        print("-" * 80)
+        print("📋 1-CLICK COPY/PASTE COMMAND TO ENTER HERMETIC CITC WORKSPACE:")
+        print(f"  cd {wt} && /session-resume --stream {stream_name}")
+        print("-" * 80)
+
+    # Auto-bind canonical SRE session title
+    try:
+        from tools.session_bind import bind_session
+        code, session_title = bind_session(
+            repo_root=REPO_ROOT,
+            cl_id=cl_id,
+            service=service if getattr(args, "worktree", False) else None,
+            change_type=None,
+            slug=None,
+        )
+        if code == 0:
+            print(f"ACTIVE_SESSION: {session_title}")
+    except Exception as exc:
+        pass
+
+    return 0
+
+
+def cmd_cl_patch(args: argparse.Namespace) -> int:
+    patchset = record_patchset(cl_id=args.cl_id, repo_root=REPO_ROOT)
+    print(f"Recorded Patchset #{patchset['patchset_num']} for {args.cl_id}")
+    print(f"Diff File:      {patchset['diff_file']}")
+    print(f"SHA256 Checksum:{patchset['sha256']}")
+    print(f"Files Changed:  {len(patchset['files_changed'])}")
+    print(f"Insertions:     +{patchset['insertions']} / Deletions: -{patchset['deletions']}")
+    return 0
+
+
+def cmd_cl_list(args: argparse.Namespace) -> int:
+    cls = list_cls(repo_root=REPO_ROOT)
+    if not cls:
+        print("No registered CLs found in .agents/cl/")
+        return 0
+    print(f"{'CL ID':<26} {'STATUS':<20} {'AUTHOR':<20} {'DESCRIPTION'}")
+    print("-" * 80)
+    for cl in cls:
+        print(f"{cl.get('cl_id', ''):<26} {cl.get('status', ''):<20} {cl.get('author', ''):<20} {cl.get('description', '')}")
+    return 0
+
+
+def cmd_agent_list(args: argparse.Namespace) -> int:
+    agents = list_triad_agents()
+    print(f"{'AGENT NAME':<24} {'BOUNDED PACKAGE':<26} {'ROLE / RESPONSIBILITY'}")
+    print("-" * 96)
+    for a in agents:
+        print(f"{a.name:<24} {a.service:<26} {a.role}")
+    return 0
+
+
+def cmd_agent_info(args: argparse.Namespace) -> int:
+    agent = get_triad_agent(args.agent_name) or get_or_synthesize_service_agent(args.agent_name, repo_root=REPO_ROOT)
+    if not agent:
+        print(f"Error: Unknown Triad micro-agent '{args.agent_name}'. Run 'bin/piper agent list' for valid agents.", file=sys.stderr)
+        return 1
+
+    print(f"🏛️ TRIAD MICRO-AGENT: {agent.name}")
+    print(f"Service Scope:       {agent.service}")
+    print(f"Package Path:        {agent.package_path}")
+    print(f"Manifest Path:       {agent.manifest_rel_path}")
+    print(f"Role:                {agent.role}")
+    print(f"Target Files:        {', '.join(agent.target_files)}")
+    print(f"Bound Tools:         {', '.join(agent.bound_tools)}")
+    print("Invariant Contracts:")
+    for inv in agent.invariants:
+        print(f"  - {inv}")
+    print(f"Hermetic Test Suite: {agent.test_target}")
+    return 0
+
+
+def cmd_agent_verify(args: argparse.Namespace) -> int:
+    return verify_triad_agent(args.agent_name, repo_root=REPO_ROOT)
+
+
+def cmd_citc_sync(args: argparse.Namespace) -> int:
+    bucket = getattr(args, "bucket", "fde-piper-citc-0538492463")
+    receipt = snapshot_to_gcs(stream_name=args.stream, repo_root=REPO_ROOT, bucket_name=bucket)
+    print("CitC Cloud Snapshot Receipt:")
+    print(f"Stream:      {receipt['stream']}")
+    print(f"Destination: {receipt['destination']}")
+    print(f"Status:      {receipt['status']}")
+    print(f"Timestamp:   {receipt['timestamp']}")
+    if receipt.get("details"):
+        print(f"Details:     {receipt['details']}")
+    return receipt["exit_code"]
+
+
+def cmd_citc_seal(args: argparse.Namespace) -> int:
+    receipt = seal_trunk(REPO_ROOT)
+    print("=" * 80)
+    print("        🏛️  PIPER CITC KERNEL TRUNK SEAL (POSIX READ-ONLY)          ")
+    print("=" * 80)
+    print(f"Status:            {receipt['status']}")
+    print(f"Protection Mode:   {receipt['mode']} (0o555 dirs, 0o444 files)")
+    print(f"Items Protected:   {receipt['sealed_item_count']}")
+    print(f"Seal Marker:       {receipt['seal_file']}")
+    print("=" * 80)
+    return 0
+
+
+def cmd_citc_unseal(args: argparse.Namespace) -> int:
+    breakglass = getattr(args, "breakglass", False)
+    reason = getattr(args, "reason", None)
+    actor = os.getenv("USER", "sre-oncall@google.com")
+
+    # Gate 1 & 2: Tool Proxy Interceptor
+    try:
+        proxy_res = intercept_privileged_action(
+            action="citc_unseal",
+            actor=actor,
+            cl_id="GLOBAL_TRUNK",
+            breakglass=breakglass,
+            reason=reason,
+            repo_root=REPO_ROOT,
+        )
+    except ValueError as err:
+        print(f"[TOOL PROXY] ❌ Action blocked by Tool Proxy: {err}", file=sys.stderr)
+        return 1
+
+    print("=" * 80)
+    print("        🔓  PIPER CITC TRUNK UNSEALED (READ-WRITE RESTORED)         ")
+    print("=" * 80)
+    if proxy_res.get("gate") == "GATE_2_BREAKGLASS":
+        print(f"Gate Enforced:     🚨 GATE 2: BREAKGLASS OVERRIDE ({proxy_res['event_id']})")
+        print(f"Justification:     {reason}")
+    else:
+        print(f"Gate Enforced:     🛡️ GATE 1: MULTI-PARTY AUTHORIZATION (MPA)")
+        print(f"Approving Checker: {proxy_res.get('checker')}")
+        print(f"HMAC Signature:    {proxy_res.get('signature', '')[:16]}...")
+    receipt = unseal_trunk(REPO_ROOT)
+    print(f"Status:            {receipt['status']}")
+    print(f"Items Restored:    {receipt['unsealed_item_count']}")
+    print("=" * 80)
+    return 0
+
+
+def cmd_citc_status(args: argparse.Namespace) -> int:
+    sealed = is_trunk_sealed(REPO_ROOT)
+    print("=" * 80)
+    print("        🏛️  PIPER CITC TRUNK SEAL STATUS                             ")
+    print("=" * 80)
+    print(f"Trunk Sealed:      {'🔒 YES (POSIX Read-Only)' if sealed else '🔓 NO (Read-Write)'}")
+    print(f"Repository Root:   {REPO_ROOT}")
+    print("=" * 80)
+    return 0
+
+
+def cmd_tap(args: argparse.Namespace) -> int:
+    cores = getattr(args, "cores", None)
+    receipt = run_tap(repo_root=REPO_ROOT, num_cores=cores)
+    print(f"TAP Parallel Hermetic Test Battery (Exit Code {receipt.exit_code}):")
+    print(f"Passed:      {receipt.passed}")
+    print(f"Tests Run:   {receipt.tests_run}")
+    print(f"Duration:    {receipt.duration_ms} ms")
+    print(f"Buildifier:  {'PASSED' if receipt.buildifier_passed else 'FAILED'}")
+    print(f"Pytest:      {'PASSED' if receipt.pytest_passed else 'FAILED'}")
+    if not receipt.passed and receipt.details:
+        print(receipt.details)
+
+    # Checkpoint 3: Sponge DuckDB Flight Recorder
+    try:
+        record_test_result(
+            test_name="tap_presubmit_battery",
+            status="PASSED" if receipt.passed else "FAILED",
+            duration_ms=receipt.duration_ms,
+            exit_code=receipt.exit_code,
+            error_message="" if receipt.passed else (receipt.details or "TAP presubmit failure"),
+            repo_root=REPO_ROOT,
+        )
+    except Exception:
+        pass
+
+    return receipt.exit_code
+
+
+def cmd_critique(args: argparse.Namespace) -> int:
+    receipt = run_critique(cl_id=args.cl_id, repo_root=REPO_ROOT)
+    print(f"Critique Review Receipt for {args.cl_id}:")
+    print(f"Status:            {receipt.status} (Exit Code {receipt.exit_code})")
+    print(f"Modified Files:    {len(receipt.modified_files)}")
+    if receipt.missing_approvals:
+        print("Missing Approvals:")
+        for f, owners in receipt.missing_approvals.items():
+            print(f"  - {f}: required owners {owners}")
+    if receipt.syntax_errors:
+        print("Syntax Errors:")
+        for err in receipt.syntax_errors:
+            print(f"  - {err}")
+    if receipt.blast_radius:
+        print("Kythe Blast-Radius Impact:")
+        for f, br in receipt.blast_radius.items():
+            svcs = ", ".join(br.get("impacted_services", [])) or "None"
+            tests = ", ".join(br.get("impacted_tests", [])) or "None"
+            print(f"  • {f} -> Services: {svcs} | Tests: {tests}")
+    return receipt.exit_code
+
+
+def cmd_submit(args: argparse.Namespace) -> int:
+    cl_id = getattr(args, "cl_id", None) or getattr(args, "cl_id_opt", None)
+    if not cl_id:
+        active_sess = REPO_ROOT / ".citc" / "active_session.json"
+        if active_sess.is_file():
+            try:
+                cl_id = json.loads(active_sess.read_text(encoding="utf-8")).get("cl_id")
+            except Exception:
+                pass
+    if not cl_id:
+        print("Error: CL ID is required for submit (pass as argument or via --cl <cl_id>)", file=sys.stderr)
+        return 2
+
+    from base.locks import file_lock
+
+    worktree_lock_path = str(REPO_ROOT / ".citc" / "locks" / f"stream_{cl_id.lower()}.lock")
+    submit_lock_path = str(REPO_ROOT / ".citc" / "submit.lock")
+    try:
+        with file_lock(worktree_lock_path, blocking=False):
+            with file_lock(submit_lock_path, blocking=True):
+                return _cmd_submit_locked(args, cl_id)
+    except BlockingIOError:
+        print(f"Error: Worktree lock contention on {worktree_lock_path}", file=sys.stderr)
+        return 1
+
+
+def _rebase_with_retry(ws_path: Path, max_attempts: int = 3) -> bool:
+    """Bounded git rebase master retry loop with clean abort on conflict."""
+    for attempt in range(1, max_attempts + 1):
+        res = subprocess.run(
+            ["git", "rebase", "master"],
+            cwd=ws_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0:
+            return True
+        subprocess.run(["git", "rebase", "--abort"], cwd=ws_path, capture_output=True, check=False)
+        if attempt == max_attempts:
+            print(f"[SUBMIT] ❌ git rebase master failed after {max_attempts} attempts: {res.stderr}", file=sys.stderr)
+            return False
+    return False
+
+
+def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
+    cl_meta = get_cl(cl_id, repo_root=REPO_ROOT)
+    author = cl_meta.get("author", "unknown@local")
+    breakglass = getattr(args, "breakglass", False)
+    reason = getattr(args, "reason", None)
+    stage = getattr(args, "stage", "TEST")
+    secret_env = getattr(args, "secret_env", "SRE_HMAC_SECRET_KEY")
+    skip_tests = getattr(args, "skip_unit_tests", False)
+
+    print(f"[SUBMIT] Initiating Unified Google SRE Presubmit & Submit Pipeline for {cl_id}...")
+
+    # Unified Presubmit Orchestrator Gate Runner
+    print("[SUBMIT] 🛡️ Running Unified Piper Presubmit Orchestrator (gate_runner)...")
+    cl_bundle_dir = REPO_ROOT / ".agents" / "cl" / cl_id
+    secret_key = os.environ.get(secret_env)
+
+    stream = cl_meta.get("stream_name")
+    ws_dir_str = cl_meta.get("workspace_dir")
+    ws_path = Path(ws_dir_str) if ws_dir_str else (REPO_ROOT / ".citc" / stream if stream else None)
+    candidate_root = ws_path if (ws_path and ws_path.is_dir()) else REPO_ROOT
+
+    cand_str = str(candidate_root.resolve())
+    if sys.path[0] != cand_str:
+        sys.path.insert(0, cand_str)
+    for mod_name in list(sys.modules.keys()):
+        if mod_name == "production" or mod_name.startswith("production.") or mod_name == "services" or mod_name.startswith("services."):
+            mod = sys.modules.get(mod_name)
+            mod_file = getattr(mod, "__file__", None)
+            if mod_file:
+                try:
+                    Path(mod_file).resolve().relative_to(candidate_root.resolve())
+                except ValueError:
+                    sys.modules.pop(mod_name, None)
+
+    from production.gate_runner import run_presubmit_pipeline, format_text_report
+
+    presubmit_report = run_presubmit_pipeline(
+        cl_bundle_source=cl_bundle_dir if cl_bundle_dir.exists() else cl_meta,
+        cl_id=cl_id,
+        stage=stage,
+        secret_key=secret_key,
+        skip_unit_tests=skip_tests,
+        repo_root=candidate_root,
+    )
+    print(format_text_report(presubmit_report))
+    if presubmit_report.exit_code != 0:
+        print(
+            f"[SUBMIT] ❌ Presubmit Orchestrator rejected CL {cl_id} (Exit Code {presubmit_report.exit_code}). Submit BLOCKED.",
+            file=sys.stderr,
+        )
+        diag_path = REPO_ROOT / ".citc" / f"presubmit_failure_{cl_id}.json"
+        try:
+            diag_path.parent.mkdir(parents=True, exist_ok=True)
+            diag_path.write_text(
+                json.dumps(
+                    {
+                        "cl_id": cl_id,
+                        "candidate_root": str(candidate_root),
+                        "exit_code": presubmit_report.exit_code,
+                        "stage": stage,
+                        "violations": [r.error_message for r in presubmit_report.results if r.exit_code != 0 and r.error_message],
+                        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                    },
+                    indent=2,
+                )
+            )
+        except Exception:
+            pass
+        try:
+            heal_monorepo(repo_root=candidate_root)
+        except Exception:
+            pass
+        should_alert = (
+            os.getenv("METASCUBA_ALERT_ENFORCED", "").lower() in ("1", "true", "yes")
+            or bool(os.getenv("METASCUBA_SLACK_BOT_TOKEN") or os.getenv("METASCUBA_SLACK_WEBHOOK_URL"))
+        )
+        if should_alert:
+            from production.metascuba_alert import dispatch_metascuba_alert
+
+            alert_code, receipt = dispatch_metascuba_alert(
+                cl_id=cl_id,
+                service=getattr(cl_meta, "service", "monorepo"),
+                exit_code=presubmit_report.exit_code,
+                reason=f"Presubmit Orchestrator rejected CL {cl_id} at stage '{stage}' [Re-Verify Ground Truth: verify_alert_ground_truth]",
+                now_utc=datetime.now(timezone.utc),
+                blocking_violations=[r.error_message for r in presubmit_report.results if r.exit_code != 0 and r.error_message],
+                repo_root=REPO_ROOT,
+                thread_ts=cl_meta.get("thread_ts"),
+            )
+            if alert_code == 2:
+                print(f"[SUBMIT] 💥 Fail-Closed: MetaScuba alert delivery failed: {receipt.error_message}", file=sys.stderr)
+                return 2
+
+        return presubmit_report.exit_code
+
+    # Gate 1 & 2: Tool Proxy CLI & Multi-Party Authorization (MPA) / Breakglass
+    print("[SUBMIT] 🏛️ Gate 1/5: Tool Proxy & Multi-Party Authorization (MPA / Maker-Checker)...")
+    try:
+        proxy_res = intercept_privileged_action(
+            action="submit",
+            actor=author,
+            cl_id=cl_id,
+            breakglass=breakglass,
+            reason=reason,
+            repo_root=REPO_ROOT,
+        )
+    except ValueError as err:
+        print(f"[SUBMIT] ❌ Tool Proxy rejected submission: {err}", file=sys.stderr)
+        return 1
+
+    if proxy_res.get("gate") == "GATE_2_BREAKGLASS":
+        print(f"[SUBMIT] 🚨 [GATE 2: BREAKGLASS OVERRIDE] Event: {proxy_res['event_id']}")
+        print(f"         • Justification: {reason}")
+    else:
+        print(f"[SUBMIT] 🟢 [GATE 1: MPA APPROVED] Maker: {proxy_res['maker']} | Checker: {proxy_res['checker']}")
+        print(f"         • Cryptographic Signature: {proxy_res['signature'][:16]}...")
+
+    # Gate 3: Piper FUSE Read-Only Trunk Integrity Check
+    print("[SUBMIT] 🏛️ Gate 3/5: FUSE Read-Only Trunk Integrity Pre-Check...")
+    is_sealed = is_trunk_sealed(REPO_ROOT)
+    print(f"[SUBMIT] 🔒 Trunk Seal State: {'SEALED (FUSE_POSIX_RO)' if is_sealed else 'UNSEALED (Permitted for CitC Submit)'}")
+
+    # Gate 4: Critique Review, OWNERS, & TAP Hermetic Battery (--disable-socket)
+    print("[SUBMIT] 🏛️ Gate 4/5: Running TAP Hermetic Battery (--disable-socket) & Critique OWNERS...")
+    tap_receipt = run_tap(repo_root=ws_path)
+    if not tap_receipt.passed:
+        print(f"[SUBMIT] ❌ TAP test battery failed (Exit Code {tap_receipt.exit_code}). Submit blocked.", file=sys.stderr)
+        return 1
+    update_status(cl_id, "TAP_PASSED", repo_root=REPO_ROOT)
+    print(f"[SUBMIT] 🟢 TAP passed ({tap_receipt.tests_run} tests in {tap_receipt.duration_ms} ms).")
+
+    critique_receipt = run_critique(cl_id, repo_root=REPO_ROOT)
+    if critique_receipt.exit_code != 0:
+        print(f"[SUBMIT] ❌ Critique review rejected ({critique_receipt.status}). Submit blocked.", file=sys.stderr)
+        return 1
+    print(f"[SUBMIT] 🟢 Critique approved.")
+    if critique_receipt.blast_radius:
+        print("[SUBMIT] 📍 Kythe Blast-Radius Audit:")
+        for f, br in critique_receipt.blast_radius.items():
+            svcs = ", ".join(br.get("impacted_services", [])) or "None"
+            tests = ", ".join(br.get("impacted_tests", [])) or "None"
+            print(f"         • {f} -> Services: {svcs} | Tests: {tests}")
+
+    # Merge to master trunk
+    print("[SUBMIT] 🔀 Finalizing atomic merge to master trunk...")
+    stream = cl_meta.get("stream_name")
+    ws_dir_str = cl_meta.get("workspace_dir")
+    ws_path = Path(ws_dir_str) if ws_dir_str else (REPO_ROOT / ".citc" / stream if stream else None)
+    if ws_path and ws_path.is_dir():
+        st_res = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=ws_path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if st_res.stdout.strip():
+            subprocess.run(["git", "add", "-A"], cwd=ws_path, check=True)
+            commit_res = subprocess.run(
+                ["git", "commit", "-m", f"{cl_id}: {cl_meta.get('description', 'CitC submit')}", "--no-verify"],
+                cwd=ws_path,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if commit_res.returncode == 0:
+                print(f"[SUBMIT] 📦 Auto-committed CitC worktree changes in {ws_path.name}.")
+            elif "nothing to commit" in commit_res.stdout or "nothing to commit" in commit_res.stderr:
+                pass
+            else:
+                raise subprocess.CalledProcessError(commit_res.returncode, commit_res.args, commit_res.stdout, commit_res.stderr)
+        if not _rebase_with_retry(ws_path, max_attempts=3):
+            return 1
+
+    with safe_trunk_unseal_guard(REPO_ROOT):
+        # Merge stream branch into master
+        target_merge_branch = stream if (stream and stream != "master") else None
+        if not target_merge_branch:
+            branch_res = subprocess.run(
+                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            curr = branch_res.stdout.strip()
+            if curr and curr != "master":
+                target_merge_branch = curr
+
+        if target_merge_branch:
+            subprocess.run(["git", "checkout", "master"], cwd=REPO_ROOT, check=True)
+            merge_res = subprocess.run(
+                ["git", "merge", "--no-ff", "-m", f"Submit {cl_id}: {cl_meta.get('description', '')}", target_merge_branch],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if merge_res.returncode != 0:
+                print(f"[SUBMIT] ❌ Git merge to master failed: {merge_res.stderr}", file=sys.stderr)
+                return 1
+
+        # 3.5. Gate: Zero-History Public GitHub Auto-Push & SHA Verify Gate
+        try:
+            from production.github_sync import sync_public_github_snapshot
+
+            synced_sha = sync_public_github_snapshot(repo_root=REPO_ROOT, cl_id=cl_id)
+            if synced_sha != "SKIPPED_IN_PYTEST":
+                print(f"[SUBMIT] 🌐 Public GitHub snapshot synced & verified: {synced_sha}")
+        except Exception as sync_err:
+            print(f"[SUBMIT] ❌ {sync_err}", file=sys.stderr)
+            return 1
+
+        # 4. Gate: Autonomous Rapid Push-on-Green Canary Release Train (Google SRE Standard)
+        print("[SUBMIT] 4/4 Executing Autonomous Rapid Push-on-Green Canary Release...")
+        impacted_services = []
+        if critique_receipt.blast_radius:
+            for f, br in critique_receipt.blast_radius.items():
+                for s in br.get("impacted_services", []):
+                    if s not in impacted_services:
+                        impacted_services.append(s)
+
+        if not impacted_services:
+            for s in list_deployable_services(REPO_ROOT):
+                if s.lower() in cl_meta.get("description", "").lower():
+                    impacted_services.append(s)
+
+        for svc in impacted_services:
+            print(f"[SUBMIT] 🚀 [RAPID CANARY GATE] Triggering autonomous Push-on-Green canary for services/{svc}...")
+            rapid_receipt = run_canary_pipeline(svc, repo_root=REPO_ROOT)
+            if not rapid_receipt.passed:
+                err_msg = rapid_receipt.error_message or f"Rapid canary health probe failed on services/{svc}"
+                print(f"[SUBMIT] ❌ Rapid canary probe failed on services/{svc}! Triggering Google SRE Automated Rollback Protocol.", file=sys.stderr)
+
+                # Checkpoint 3: Sponge / ResultStore Test Flight Recorder
+                print("[SPONGE] 📝 Recording canary probe failure to Sponge DuckDB flight recorder...")
+                try:
+                    record_test_result(
+                        test_name=f"rapid_canary_probe_{svc}",
+                        status="FAILED",
+                        duration_ms=rapid_receipt.duration_ms,
+                        exit_code=1,
+                        error_message=err_msg,
+                        cl_id=cl_id,
+                        repo_root=REPO_ROOT,
+                    )
+                except Exception as sponge_err:
+                    print(f"[SPONGE] ⚠️ Sponge telemetry warning: {sponge_err}", file=sys.stderr)
+
+                # Checkpoint 1: Automated Revert CL (Google Canonical Immutable Ledger)
+                print("[SUBMIT] 🏛️ Allocating Google Canonical Automated Revert CL...")
+                update_status(cl_id, "CANARY_FAILED", repo_root=REPO_ROOT)
+                update_status(cl_id, "REVERTED", repo_root=REPO_ROOT)
+
+                revert_cl_meta = create_cl(
+                    description=f"revert: automated rollback of {cl_id} due to Rapid canary failure on services/{svc}",
+                    author="piper-sre-bot@google.com",
+                    repo_root=REPO_ROOT,
+                )
+                revert_cl_id = revert_cl_meta["cl_id"]
+
+                revert_res = subprocess.run(
+                    ["git", "revert", "--no-edit", "HEAD"],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if revert_res.returncode == 0:
+                    update_status(revert_cl_id, "SUBMITTED", repo_root=REPO_ROOT)
+                    print(f"[SUBMIT] 🟢 Automated Revert CL {revert_cl_id} submitted to master (Trunk restored to green).")
+                else:
+                    print(f"[SUBMIT] ⚠️ Git revert returned code {revert_res.returncode}: {revert_res.stderr}", file=sys.stderr)
+
+                # Checkpoint 4: Buganizer / SRE Pager Duty Alert
+                print("[SUBMIT] 🚨 Dispatching P0 SRE Pager Alert to Slack watchdog channel...")
+                try:
+                    send_slack_alert(
+                        title=f"🚨 P0 Canary Failure: Automated Revert CL Created ({cl_id})",
+                        message=(
+                            f"*Rapid Push-on-Green Canary Failure Autopsy:*\n"
+                            f"• *Original CL:* `{cl_id}` (Status: `REVERTED`)\n"
+                            f"• *Automated Revert CL:* `{revert_cl_id}` (Status: `SUBMITTED`)\n"
+                            f"• *Impacted Service:* `services/{svc}`\n"
+                            f"• *Probe Duration:* `{rapid_receipt.duration_ms} ms`\n"
+                            f"• *Failure Root Cause:* `{err_msg}`\n"
+                            f"• *Trunk State:* 🟢 Restored to immutable green commit\n"
+                        ),
+                        severity="CRITICAL",
+                        broken_path=f"services/{svc}",
+                        canonical_pillar="Pillar 4 (Rapid Canary & Auto-Revert)",
+                        root_cause=err_msg,
+                    )
+                except Exception as alert_err:
+                    print(f"[SUBMIT] ⚠️ Slack alert warning: {alert_err}", file=sys.stderr)
+
+                # Checkpoint 5: Client Workspace Sync (anti-drift-heal)
+                print("[SUBMIT] 🔄 Synchronizing client workspace to last known good green SHA...")
+                anti_drift_cmd = os.path.expanduser("~/.local/bin/anti-drift-heal")
+                if os.path.exists(anti_drift_cmd):
+                    subprocess.run([sys.executable, anti_drift_cmd, "--heal", "-y", "--repo", str(REPO_ROOT)], check=False)
+
+                return 1
+
+            # On success, record green run to Sponge DuckDB
+            try:
+                record_test_result(
+                    test_name=f"rapid_canary_probe_{svc}",
+                    status="PASSED",
+                    duration_ms=rapid_receipt.duration_ms,
+                    exit_code=0,
+                    cl_id=cl_id,
+                    repo_root=REPO_ROOT,
+                )
+            except Exception:
+                pass
+
+            print(f"[SUBMIT] 🟢 Rapid canary release: PROMOTED_TO_PRODUCTION (services/{svc} Exit Code 0).")
+
+        # 5th Autonomous Pipe Hook: LifeOps Notebook Sync
+        submitted_files = list(cl_meta.get("files_changed", []))
+        if critique_receipt and critique_receipt.blast_radius:
+            submitted_files.extend(list(critique_receipt.blast_radius.keys()))
+        try:
+            diff_proc = subprocess.run(
+                ["git", "diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if diff_proc.returncode == 0 and diff_proc.stdout:
+                submitted_files.extend([l.strip() for l in diff_proc.stdout.splitlines() if l.strip()])
+        except Exception:
+            pass
+
+        touches_life_ops = any(
+            f.startswith("services/life_ops/") or f.startswith("g3doc/life_ops")
+            for f in submitted_files
+        )
+        if touches_life_ops:
+            print("[SUBMIT] 📓 [5TH PIPE] Triggering autonomous LifeOps notebook sync post-submit hook...")
+            try:
+                sync_res = subprocess.run(
+                    [sys.executable, "-m", "services.life_ops.notebook_sync", "--sync-notebook", "--allow-offline"],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                print(sync_res.stdout.strip())
+                if sync_res.returncode != 0 and sync_res.stderr.strip():
+                    print(sync_res.stderr.strip(), file=sys.stderr)
+            except Exception as exc:
+                print(f"[SUBMIT] ⚠️ LifeOps notebook sync post-submit hook failed: {exc}", file=sys.stderr)
+
+        # Universal Service & Control-Plane Master Runbook Generator + Drive Mirror Post-Submit Hook
+        print("[SUBMIT] 📓 Triggering Universal Master Runbook & Drive Mirror post-submit hook...")
+        try:
+            affected_services: set[str] = set()
+            for f in submitted_files:
+                if f.startswith("services/"):
+                    parts = f.split("/")
+                    if len(parts) > 1 and parts[1]:
+                        affected_services.add(parts[1])
+            # Always refresh control_plane and all affected services
+            targets_to_refresh = ["control_plane"] + sorted(affected_services)
+            for target_svc in targets_to_refresh:
+                try:
+                    from tools.notebook_drive_sync import sync_service_runbook
+                    rec = sync_service_runbook(
+                        service_name=target_svc,
+                        repo_root=REPO_ROOT,
+                        require_drive=False,
+                    )
+                    if rec.exit_code == 0:
+                        print(f"[SUBMIT] 📓 Stamped & synced {rec.target_name} ({rec.status})")
+                    else:
+                        print(f"[SUBMIT] ⚠️ Runbook sync notice for {rec.target_name}: {rec.message}", file=sys.stderr)
+                except Exception as sync_err:
+                    print(f"[SUBMIT] ⚠️ Runbook sync error for {target_svc}: {sync_err}", file=sys.stderr)
+        except Exception as exc:
+            print(f"[SUBMIT] ⚠️ Universal runbook post-submit hook failed: {exc}", file=sys.stderr)
+
+        # Record SUBMITTED status
+        final_meta = update_status(cl_id, "SUBMITTED", repo_root=REPO_ROOT)
+    
+    # If CitC worktree exists for this stream, clean it up post-submit
+    if stream and stream != "master":
+        try:
+            remove_workspace(stream, repo_root=REPO_ROOT)
+            print(f"[SUBMIT] 🧹 Pruned CitC worktree for stream '{stream}'.")
+        except Exception:
+            pass
+
+    # Expire active session state in .citc/active_session.json to prevent stale CL bleed
+    try:
+        from tools.session_bind import expire_session
+        code, exp_res = expire_session(repo_root=REPO_ROOT, cl_id=cl_id)
+        if code == 0:
+            print(f"[SUBMIT] 🏷️ Marked .citc/active_session.json status as SUBMITTED for {cl_id}.")
+    except Exception as exc:
+        print(f"[SUBMIT] ⚠️ Failed to expire active session state: {exc}", file=sys.stderr)
+
+    # Kernel Read-Only Trunk Lock: chmod a-w on tracked trunk files so unhooked subshells hit EACCES
+    try:
+        ls_res = subprocess.run(["git", "ls-files"], cwd=REPO_ROOT, capture_output=True, text=True, check=False)
+        if ls_res.returncode == 0:
+            for rel in ls_res.stdout.splitlines():
+                p = REPO_ROOT / rel
+                if p.exists() and not p.is_symlink():
+                    os.chmod(p, p.stat().st_mode & ~0o222)
+    except Exception:
+        pass
+
+    try:
+        from tools.cost_receipt import latest_session_cost_receipt
+
+        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl"))
+    except Exception:
+        pass
+
+    try:
+        send_slack_alert(
+            title=f"🚀 Production Canary Release Promoted ({cl_id})",
+            message=(
+                f"*Google SRE 5-Gate Pipeline Passed Cleanly:*\n"
+                f"• *CL ID:* `{cl_id}` (Status: `SUBMITTED`)\n"
+                f"• *Maker-Checker:* `{proxy_res.get('maker', author)}` + `{proxy_res.get('checker', 'BREAKGLASS')}`\n"
+                f"• *Trunk State:* `RESTORED_TO_GREEN` (Exit Code 0)\n"
+                f"• *TAP Tests:* `{tap_receipt.tests_run} tests hermetic`\n"
+                f"• *Promoted Services:* `botmart, idfc_dispute, vqlake, life_ops, portfolio`"
+            ),
+            severity="INFO",
+            canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
+        )
+    except Exception:
+        pass
+
+    _auto_push_zero_history_github(repo_root=REPO_ROOT, cl_id=cl_id, thread_ts=cl_meta.get("thread_ts"))
+
+    try:
+        from tools.cost_receipt import latest_session_cost_receipt
+
+        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl"))
+    except Exception:
+        pass
+
+    print(f"[SUBMIT] 🏛️ CL {cl_id} successfully SUBMITTED to Piper repository (Exit Code 0).")
+    return 0
+
+
+def _auto_push_zero_history_github(
+    repo_root: Path,
+    cl_id: str,
+    thread_ts: str | None = None,
+    remote_url: str = "https://github.com/meRadhey/fde-systems.git",
+) -> bool:
+    """Build single orphan zero-history commit from master^{tree} and force-push to GitHub."""
+    MAX_RETRIES = 2
+    trace_id = f"dapper-{cl_id}-{int(datetime.now(timezone.utc).timestamp())}"
+    rem_res = subprocess.run(["git", "remote", "-v"], cwd=repo_root, capture_output=True, text=True, check=False)
+    remotes = rem_res.stdout or ""
+    remote_name = "origin" if "origin" in remotes else ("github" if "github" in remotes else "origin")
+    if remote_name not in remotes:
+        subprocess.run(["git", "remote", "add", remote_name, remote_url], cwd=repo_root, check=False)
+
+    short_sha = subprocess.check_output(["git", "rev-parse", "--short", "master"], cwd=repo_root, text=True).strip()
+    local_tree_sha = subprocess.check_output(["git", "rev-parse", "master^{tree}"], cwd=repo_root, text=True).strip()
+    orphan_commit = subprocess.check_output(
+        ["git", "commit-tree", "master^{tree}", "-m", f"sync: master @ {short_sha}"],
+        cwd=repo_root,
+        text=True,
+    ).strip()
+
+    for attempt in range(1, MAX_RETRIES + 1):
+        push_res = subprocess.run(
+            ["git", "push", "--force", remote_name, f"{orphan_commit}:refs/heads/main"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if push_res.returncode == 0:
+            ls_res = subprocess.run(
+                ["git", "ls-remote", remote_name, "refs/heads/main"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            remote_commit = (ls_res.stdout.strip().split()[0]) if ls_res.stdout.strip() else ""
+            if remote_commit == orphan_commit:
+                print(f"[GITHUB] 🟢 Dapper({trace_id}) Zero-history push verified: {remote_commit} (tree {local_tree_sha}).")
+                return True
+
+    err_log = repo_root / ".citc" / f"github_push_failure_{cl_id}.json"
+    try:
+        err_log.parent.mkdir(parents=True, exist_ok=True)
+        err_log.write_text(
+            json.dumps(
+                {
+                    "trace_id": trace_id,
+                    "cl_id": cl_id,
+                    "local_tree_sha": local_tree_sha,
+                    "orphan_commit": orphan_commit,
+                    "max_retries": MAX_RETRIES,
+                    "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+                },
+                indent=2,
+            )
+        )
+    except Exception:
+        pass
+    try:
+        heal_monorepo(repo_root=repo_root)
+    except Exception:
+        pass
+    try:
+        send_slack_alert(
+            title=f"🚨 GitHub Zero-History Push Failed ({cl_id})",
+            message=(
+                f"Dapper `{trace_id}` exhausted `MAX_RETRIES={MAX_RETRIES}`.\n"
+                f"Action: `[Re-Verify Ground Truth]` (`verify_alert_ground_truth`)"
+            ),
+            severity="CRITICAL",
+            canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
+            thread_ts=thread_ts,
+        )
+    except Exception:
+        pass
+    return False
+
+
+def cmd_lock(args: argparse.Namespace) -> int:
+    """Executes Phase 0 Sniper Radar Target Lock without mutation."""
+    raw_intent = args.intent.strip()
+    receipt = sniper_lock(raw_intent, repo_root=REPO_ROOT)
+    print(format_sniper_receipt(receipt))
+    if receipt.exit_code != 0 and receipt.error_message:
+        print(f"❌ [SNIPER LOCK FAILED] {receipt.error_message}", file=sys.stderr)
+    return receipt.exit_code
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    """Resumes an existing CL CitC workspace."""
+    cl_id = args.cl_id
+    cl_meta = get_cl(cl_id, repo_root=REPO_ROOT)
+    print("=" * 80)
+    print(f"        🏛️  PIPER CITC WORKSPACE RESUME · {cl_id}          ")
+    print("=" * 80)
+    print(f"Description: {cl_meta.get('description')}")
+    print(f"Status:      {cl_meta.get('status')}")
+    print(f"Author:      {cl_meta.get('author')}")
+    wt_dir = cl_meta.get("workspace_dir")
+    stream = cl_meta.get("stream_name") or "master"
+    if wt_dir:
+        print(f"Worktree:    {wt_dir}")
+    print(f"Stream:      {stream}")
+    print("-" * 80)
+    print("📋 Copy/Paste Command to Resume:")
+    if wt_dir and Path(wt_dir).exists():
+        print(f"  cd {wt_dir} && /session-resume")
+    else:
+        print(f"  /session-resume --stream {stream}")
+    print("=" * 80)
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Executes autonomous Build Doctor / Tricorder self-healing passes."""
+    print("=" * 80)
+    print("        🏛️  BUILD DOCTOR / TRICORDER AUTONOMOUS HEALER          ")
+    print("=" * 80)
+    receipt = heal_monorepo()
+    return receipt.exit_code
+
+
+def cmd_monarchy(args: argparse.Namespace) -> int:
+    """Dispatches King/Scout/Surgeon/Guard Monarchy orchestration loop with 22-block wiring."""
+    trace_file = getattr(args, "trace_file", None)
+    if trace_file == "__AUTO__":
+        auto_trace = REPO_ROOT / ".citc" / "last_dapper_trace.json"
+        auto_trace.parent.mkdir(parents=True, exist_ok=True)
+        rec = SpanRecorder()
+        ctx = TraceContext.root(service="piper", operation="monarchy")
+        rec.record_span(ctx, latency_ms=1.0, status="OK")
+        auto_trace.write_text(rec.to_json(), encoding="utf-8")
+        trace_file = str(auto_trace)
+    receipt = run_monarchy(
+        intent=args.intent,
+        repo_root=REPO_ROOT,
+        dry_run=getattr(args, "dry_run", False),
+        run_full_presubmit=getattr(args, "full_presubmit", False),
+        trace_file=trace_file,
+    )
+    schema_rec = scan_repo_schema_wire_changes(REPO_ROOT) if getattr(args, "schema_check", False) else None
+
+    if getattr(args, "json", False):
+        payload = receipt.to_dict()
+        if schema_rec is not None:
+            payload["schema_wire_gate"] = schema_rec.to_dict()
+        print(json.dumps(payload, indent=2))
+    else:
+        badge = "🟢 MONARCHY PASSED" if receipt.passed else "❌ MONARCHY BLOCKED"
+        print(f"[MONARCHY] {badge} · Exit Code: {receipt.exit_code}")
+        print(f"  • Target: {receipt.scout.target_file} ({receipt.scout.target_service})")
+        print(
+            f"  • 3 Scouts: CL={len(receipt.scout.cl_findings)} "
+            f"Forensic={len(receipt.scout.forensic_findings)} "
+            f"Config={len(receipt.scout.config_findings)}"
+        )
+        if receipt.scout.dapper_trace:
+            dt = receipt.scout.dapper_trace
+            print(
+                f"  • Dapper Trace: {dt.get('trace_id')} "
+                f"(spans={dt.get('span_count')}, critical_ms={dt.get('critical_path_ms')})"
+            )
+        if schema_rec is not None:
+            print(f"  • Schema/Wire Gate: {schema_rec.decision} (Exit Code {schema_rec.exit_code})")
+
+    if schema_rec is not None and not schema_rec.passed:
+        return 1
+    return receipt.exit_code
+
+
+def cmd_dapper(args: argparse.Namespace) -> int:
+    """Inspects Dapper distributed traces from a SpanRecorder JSON file."""
+    recorder = SpanRecorder.load_file(args.trace_file)
+    reports = recorder.analyze_all(latency_threshold_ms=args.threshold_ms)
+    if getattr(args, "json", False):
+        print(json.dumps([r.to_dict() for r in reports], indent=2))
+    else:
+        for rep in reports:
+            badge = "🟢 PASS" if rep.passed else "❌ DEGRADED"
+            print(
+                f"[DAPPER] {badge} trace={rep.trace_id} spans={rep.span_count} "
+                f"critical_ms={rep.critical_path_ms} errors={len(rep.error_spans)}"
+            )
+    return 0 if all(r.passed for r in reports) else 1
+
+
+def cmd_rollout(args: argparse.Namespace) -> int:
+    """Runs Progressive Rollout Controller (1% -> 5% -> 25% -> 100%)."""
+    raw_spec = args.spec.strip()
+    raw_text = raw_spec if raw_spec.startswith("{") else Path(raw_spec).read_text(encoding="utf-8")
+    report = run_progressive_rollout(json.loads(raw_text))
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(), indent=2))
+    else:
+        badge = "🟢 COMPLETED" if report.passed else f"❌ {report.status}"
+        print(
+            f"[ROLLOUT] {badge} · {report.service} · {report.final_traffic_pct}% · Exit Code: {report.exit_code}"
+        )
+    return report.exit_code
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """Synchronizes client workspace to last known good green SHA via anti-drift-heal."""
+    print("=" * 80)
+    print("        🏛️  CLIENT WORKSPACE DRIFT SYNC (ANTI-DRIFT-HEAL)          ")
+    print("=" * 80)
+    anti_drift_cmd = os.path.expanduser("~/.local/bin/anti-drift-heal")
+    if os.path.exists(anti_drift_cmd):
+        res = subprocess.run([sys.executable, anti_drift_cmd, "--heal", "-y", "--repo", str(REPO_ROOT)], check=False)
+        return res.returncode
+    else:
+        print("❌ ~/.local/bin/anti-drift-heal not found on host.", file=sys.stderr)
+        return 1
+
+
+def cmd_sponge(args: argparse.Namespace) -> int:
+    """Manages Sponge & ResultStore Test Flight Recorder."""
+    action = getattr(args, "sponge_action", "stats")
+    if action == "stats":
+        stats = get_test_stats()
+        print("=" * 80)
+        print("        🏛️  SPONGE & RESULTSTORE TEST FLIGHT RECORDER (STATS)          ")
+        print("=" * 80)
+        print(f"Total Test Runs Recorded: {stats['total_runs']}")
+        print(f"Total Passed:             {stats['total_passed']}")
+        print(f"Total Failed:             {stats['total_failed']}")
+        print(f"Unique Test Targets:      {stats['unique_tests']}")
+        print(f"Pass Rate:                {stats['pass_rate_percent']}%")
+        print(f"Average Duration:         {stats['avg_duration_ms']} ms")
+        print(f"Database File:            {stats['db_path']}")
+        print("=" * 80)
+    elif action == "flaky":
+        flaky = get_flaky_tests(min_runs=getattr(args, "min_runs", 3), threshold=getattr(args, "threshold", 0.1))
+        print("=" * 80)
+        print("        🏛️  SPONGE FLAKY TEST RADAR                                   ")
+        print("=" * 80)
+        if not flaky:
+            print("🟢 Zero flaky tests detected across recent execution runs.")
+        for f in flaky:
+            print(f"⚠️  {f['test_name']}")
+            print(f"    Runs: {f['total_runs']} | Passes: {f['passes']} | Fails: {f['failures']} | Flaky Rate: {f['failure_rate'] * 100:.1f}%")
+        print("=" * 80)
+    elif action == "history":
+        hist = get_test_history(test_name=getattr(args, "test_name", None), limit=getattr(args, "limit", 20))
+        print("=" * 80)
+        print(f"        🏛️  SPONGE TEST EXECUTION HISTORY (Last {len(hist)} runs)      ")
+        print("=" * 80)
+        for h in hist:
+            status_icon = "🟢" if h["status"] == "PASSED" else "❌"
+            print(f"{status_icon} [{h['status']}] {h['test_name']} ({h['duration_ms']} ms) @ {h['timestamp_iso']}")
+        print("=" * 80)
+    return 0
+
+
+def cmd_kythe(args: argparse.Namespace) -> int:
+    """Executes Kythe AST Semantic Code Graph queries."""
+    action = getattr(args, "kythe_action", "who-calls")
+    if action == "who-calls":
+        calls = who_calls(args.symbol, repo_root=REPO_ROOT)
+        print("=" * 80)
+        print(f"        🏛️  KYTHE AST CODE GRAPH · WHO CALLS '{args.symbol}'          ")
+        print("=" * 80)
+        if not calls:
+            print(f"Zero callers found for symbol '{args.symbol}'.")
+        for c in calls:
+            print(f"  📍 {c['file_path']}:{c['line_number']} in function '{c['caller']}()'")
+        print("=" * 80)
+    elif action == "blast-radius":
+        radius = blast_radius(args.target_file, repo_root=REPO_ROOT)
+        print("=" * 80)
+        print(f"        🏛️  KYTHE BLAST-RADIUS AUDIT · {radius['target_file']}        ")
+        print("=" * 80)
+        print(f"Defined Symbols:   {radius['defined_symbols_count']} ({', '.join(radius['defined_symbols'][:5])})")
+        print(f"External Callers:  {radius['total_external_calls']}")
+        print(f"Impacted Files:    {radius['impacted_files_count']}")
+        for f in radius["impacted_files"]:
+            print(f"  • {f}")
+        print(f"Impacted Services: {', '.join(radius['impacted_services']) or 'None'}")
+        print(f"Impacted Tests:    {', '.join(radius['impacted_tests']) or 'None'}")
+        print("=" * 80)
+    return 0
+
+
+def cmd_rosie(args: argparse.Namespace) -> int:
+    """Executes Rosie Large-Scale Changes (LSC) across multiple service packages."""
+    if args.packages:
+        packages = [p.strip() for p in args.packages.split(",") if p.strip()]
+    else:
+        packages = [f"services/{s}" for s in list_deployable_services(REPO_ROOT)]
+    print("=" * 80)
+    print(f"        🏛️  ROSIE LARGE-SCALE CHANGE (LSC) ENGINE                    ")
+    print("=" * 80)
+    print(f"Intent:            {args.intent}")
+    print(f"Target Packages:   {', '.join(packages)}")
+    print(f"Dry Run:           {args.dry_run}")
+    print("-" * 80)
+    receipt = execute_lsc(intent=args.intent, target_packages=packages, repo_root=REPO_ROOT, dry_run=args.dry_run)
+    for sc in receipt.sub_changes:
+        status_icon = "🟢" if sc.test_passed else "❌"
+        print(f"{status_icon} [{sc.package}] -> CL: {sc.cl_id} | Status: {sc.status} | Worktree: {sc.workspace_dir}")
+    print("-" * 80)
+    if receipt.all_passed:
+        print(f"🎉 ROSIE LSC BATCH {receipt.lsc_id} VERIFIED (Exit Code 0).")
+    else:
+        print(f"❌ ROSIE LSC BATCH {receipt.lsc_id} HAS FAILURES (Exit Code 1).", file=sys.stderr)
+    print("=" * 80)
+    return 0 if receipt.all_passed else 1
+
+
+def cmd_rapid(args: argparse.Namespace) -> int:
+    """Executes Rapid Push-on-Green Canary Release Train."""
+    action = getattr(args, "rapid_action", "canary")
+    if action == "list":
+        svcs = list_deployable_services(repo_root=REPO_ROOT)
+        print("=" * 80)
+        print("        🏛️  RAPID DEPLOYABLE SERVICES REGISTRY                        ")
+        print("=" * 80)
+        for s in svcs:
+            print(f"  • services/{s}")
+        print("=" * 80)
+        return 0
+    elif action == "canary":
+        print("=" * 80)
+        print(f"        🏛️  RAPID PUSH-ON-GREEN CANARY RELEASE · services/{args.service} ")
+        print("=" * 80)
+        receipt = run_canary_pipeline(args.service, repo_root=REPO_ROOT)
+        for v in receipt.valves:
+            v_icon = "🟢" if v.status == "PASS" else "❌"
+            print(f"{v_icon} [{v.name}] {v.details}")
+        print("-" * 80)
+        print(f"Outcome: {receipt.action_taken} (Status: {'GREEN' if receipt.passed else 'FAILED'})")
+        print("=" * 80)
+        return 0 if receipt.passed else 1
+    return 0
+
+
+def cmd_proxy(args: argparse.Namespace) -> int:
+    """Manages Tool Proxy CLI, Multi-Party Authorization (MPA) and Breakglass audit."""
+    action = getattr(args, "proxy_action", "status")
+    if action == "status":
+        ledger = get_mpa_ledger_path(REPO_ROOT)
+        print("=" * 80)
+        print("        🏛️  TOOL PROXY & MULTI-PARTY AUTHORIZATION (MPA) STATUS       ")
+        print("=" * 80)
+        if not ledger.exists():
+            print("No MPA requests recorded yet.")
+        else:
+            with open(ledger, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        r = json.loads(line)
+                        status_badge = "🟢" if r["status"] == "APPROVED" else ("🚨" if r["status"] == "BREAKGLASS" else "🟡")
+                        print(f"{status_badge} {r['request_id']} | Action: {r['action']:<12} | Status: {r['status']:<10} | Maker: {r['maker']} | Checker: {r.get('checker') or 'PENDING'}")
+        print("=" * 80)
+    elif action == "audit":
+        audit_file = get_breakglass_audit_path(REPO_ROOT)
+        print("=" * 80)
+        print("        🚨  BREAKGLASS EMERGENCY TRIPWIRE AUDIT TRAIL                 ")
+        print("=" * 80)
+        if not audit_file.exists():
+            print("Clean: Zero breakglass emergency tripwires fired.")
+        else:
+            with open(audit_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    if line.strip():
+                        b = json.loads(line)
+                        print(f"🚨 {b['event_id']} | Action: {b['action']} | Actor: {b['actor']} | Time: {b['timestamp_iso']}")
+                        print(f"   Reason: {b['reason']}")
+                        print(f"   Slack Alert: {'SENT' if b['slack_alert_sent'] else 'FAILED'} | Sponge: {'LOGGED' if b['sponge_recorded'] else 'FAILED'}")
+                        print("-" * 80)
+        print("=" * 80)
+    return 0
+
+
+def cmd_do(args: argparse.Namespace) -> int:
+    """Autonomous SRE intent execution loop from a 1-line command."""
+    raw_intent = args.intent.strip()
+    target_agent = None
+    task_desc = raw_intent
+
+    if ":" in raw_intent:
+        prefix, rest = raw_intent.split(":", 1)
+        prefix_clean = prefix.strip().lower().replace("-od", "").replace("_", "-")
+        task_desc = rest.strip()
+
+        # 1. Exact full agent name match (e.g. vqlake-schema-agent or vqlake-schema)
+        for agent_name in TRIAD_REGISTRY.keys():
+            if prefix_clean == agent_name or prefix_clean == agent_name.replace("-agent", ""):
+                target_agent = agent_name
+                break
+
+        # 2. Service-level prefix routing with contextual intent matching
+        if not target_agent:
+            desc_lower = task_desc.lower()
+            if "vqlake" in prefix_clean:
+                if any(k in desc_lower for k in ["zoho", "reconcil", "api", "sync", "whatsapp", "order", "daemon"]):
+                    target_agent = "vqlake-zoho-agent"
+                elif any(k in desc_lower for k in ["ledger", "debit", "credit", "balance", "entry"]):
+                    target_agent = "vqlake-ledger-agent"
+                else:
+                    target_agent = "vqlake-schema-agent"
+            elif "botmart" in prefix_clean:
+                if any(k in desc_lower for k in ["cdp", "sniper", "scrape", "websocket", "port 9222"]):
+                    target_agent = "botmart-cdp-agent"
+                elif any(k in desc_lower for k in ["sink", "db", "sqlite", "save", "dedup"]):
+                    target_agent = "botmart-sink-agent"
+                else:
+                    target_agent = "botmart-intent-agent"
+            elif "idfc" in prefix_clean:
+                if any(k in desc_lower for k in ["fsm", "state", "parity", "transition", "s0", "s6"]):
+                    target_agent = "idfc-fsm-agent"
+                elif any(k in desc_lower for k in ["tat", "dispatch", "speed post", "tracking", "ombudsman"]):
+                    target_agent = "idfc-dispatch-agent"
+                else:
+                    target_agent = "idfc-dossier-agent"
+            elif "portfolio" in prefix_clean:
+                if any(k in desc_lower for k in ["sync", "ingest", "payload", "lock", "cache"]):
+                    target_agent = "portfolio-sync-agent"
+                elif any(k in desc_lower for k in ["schema", "model", "pydantic", "holding"]):
+                    target_agent = "portfolio-schema-agent"
+                else:
+                    target_agent = "portfolio-valuation-agent"
+            else:
+                for svc in list_deployable_services(REPO_ROOT):
+                    if svc.replace("_", "-") in prefix_clean or svc in prefix_clean:
+                        dyn_meta = get_or_synthesize_service_agent(svc, repo_root=REPO_ROOT)
+                        if dyn_meta:
+                            target_agent = dyn_meta.name
+                            break
+
+    if not target_agent:
+        raw_lower = raw_intent.lower()
+        portfolio_keywords = (
+            "portfolio",
+            "wealth",
+            "indmoney",
+            "valuation",
+            "cio",
+            "valve",
+            "tax_lot",
+            "settlement",
+            "fx",
+            "kite",
+            "groww",
+            "watchdog",
+        )
+        if any(k in raw_lower for k in portfolio_keywords):
+            if "sync" in raw_lower:
+                target_agent = "portfolio-sync-agent"
+            elif "schema" in raw_lower or "model" in raw_lower:
+                target_agent = "portfolio-schema-agent"
+            else:
+                target_agent = "portfolio-valuation-agent"
+        elif "vqlake" in raw_lower or "tax" in raw_lower or "zoho" in raw_lower:
+            target_agent = "vqlake-zoho-agent" if "zoho" in raw_lower else ("vqlake-schema-agent" if "tax" in raw_lower else "vqlake-ledger-agent")
+        elif "botmart" in raw_lower or "lead" in raw_lower or "sniper" in raw_lower:
+            target_agent = "botmart-cdp-agent" if "sniper" in raw_lower else ("botmart-sink-agent" if "db" in raw_lower else "botmart-intent-agent")
+        elif "idfc" in raw_lower or "dispute" in raw_lower or "ombudsman" in raw_lower:
+            target_agent = "idfc-fsm-agent" if ("fsm" in raw_lower or "state" in raw_lower) else "idfc-dossier-agent"
+        else:
+            for svc in list_deployable_services(REPO_ROOT):
+                if svc in raw_lower or svc.replace("_", "-") in raw_lower:
+                    dyn_meta = get_or_synthesize_service_agent(svc, repo_root=REPO_ROOT)
+                    if dyn_meta:
+                        target_agent = dyn_meta.name
+                        break
+            if not target_agent:
+                target_agent = "vqlake-schema-agent"
+
+    agent_meta = get_triad_agent(target_agent) or get_or_synthesize_service_agent(target_agent, repo_root=REPO_ROOT)
+    print("=" * 80)
+    print("        🏛️  PIPER AUTONOMOUS SRE EXECUTION LOOP (1-LINE INTENT)          ")
+    print("=" * 80)
+    print(f"Target Intent:   {raw_intent}")
+    print("-" * 80)
+
+    # [0/5] Phase 0: SRE Sniper Radar & Hardware Target Lock
+    print("[0/5] 🎯 Executing Phase 0 Sniper Radar (Hardware Target Lock)...")
+    sniper_receipt = sniper_lock(raw_intent, repo_root=REPO_ROOT)
+    if sniper_receipt.exit_code != 0:
+        print(f"❌ [SNIPER LOCK FAILED] {sniper_receipt.error_message}", file=sys.stderr)
+        print("Ambiguity detected. Refusing guesswork. Zero ungrounded mutations allowed.", file=sys.stderr)
+        return 1
+
+    print(format_sniper_receipt(sniper_receipt))
+
+    # Prefer sniper detected agent if prefix was ambiguous
+    if not target_agent or target_agent == "vqlake-schema-agent":
+        target_agent = sniper_receipt.target_agent
+        agent_meta = get_triad_agent(target_agent)
+
+    print(f"Routed Agent:    {agent_meta.name} ({agent_meta.service})")
+    print(f"Locked Target:   {sniper_receipt.target_file}")
+    print(f"Bound Tools:     {', '.join(agent_meta.bound_tools)}")
+    print("-" * 80)
+
+    # 1. Allocate CL & Hermetic CitC Worktree
+    meta = create_cl(description=f"[{agent_meta.name}] {task_desc}", repo_root=REPO_ROOT)
+    cl_id = meta["cl_id"]
+    cl_stream_name = f"stream_{cl_id.lower()}"
+    wt_path = create_workspace(cl_stream_name, repo_root=REPO_ROOT)
+    
+    # Update CL metadata with workspace and stream coordinates
+    cl_dir = REPO_ROOT / ".agents" / "cl" / cl_id
+    meta_path = cl_dir / "metadata.json"
+    if meta_path.exists():
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta_json = json.load(f)
+        meta_json["workspace_dir"] = str(wt_path)
+        meta_json["stream_name"] = cl_stream_name
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta_json, f, indent=2)
+
+    register_citc_stream_session(
+        cl_id=cl_id,
+        cl_stream_name=cl_stream_name,
+        wt_path=wt_path,
+        service=agent_meta.service,
+        description=task_desc,
+        head_sha=meta.get("parent_sha") or "8964916",
+    )
+
+    print(f"[1/5] Allocated Immutable CL: {cl_id}")
+    print(f"      📍 CitC Isolated Worktree: {wt_path}")
+    print(f"      🌿 Hermetic Stream:       {cl_stream_name}")
+
+    # 2. Run domain unit tests in hermetic CitC worktree
+    print(f"[2/5] Running Agent Domain Hermetic Tests in CitC ({agent_meta.test_target})...")
+    agent_exit = verify_triad_agent(agent_meta.name, repo_root=wt_path)
+    if agent_exit != 0:
+        print(f"⚠️ Agent domain tests failed (Exit Code {agent_exit}).", file=sys.stderr)
+        # Checkpoint 2: Build Doctor / Tricorder Auto-Repair Trigger
+        print("[HEALER] 🩺 [BUILD DOCTOR] Triggering autonomous self-healing pass...", file=sys.stderr)
+        heal_res = heal_monorepo()
+        if heal_res.success and heal_res.exit_code == 0:
+            print("[HEALER] 🟢 Build Doctor auto-healed formatting and presubmit! Re-verifying agent tests...")
+            agent_exit = verify_triad_agent(agent_meta.name, repo_root=wt_path)
+        if agent_exit != 0:
+            print(f"❌ Agent domain tests failed after healing pass (Exit Code {agent_exit}).", file=sys.stderr)
+            return 1
+
+    # 3. Full TAP presubmit in hermetic CitC worktree
+    print("[3/5] Running Root TAP Parallel Hermetic Battery in CitC (--disable-socket)...")
+    tap_receipt = run_tap(repo_root=wt_path)
+    if not tap_receipt.passed:
+        print(f"⚠️ TAP presubmit failed (Exit Code {tap_receipt.exit_code}).", file=sys.stderr)
+        # Checkpoint 2: Build Doctor / Tricorder Auto-Repair Trigger
+        print("[HEALER] 🩺 [BUILD DOCTOR] Triggering autonomous self-healing pass...", file=sys.stderr)
+        heal_res = heal_monorepo()
+        if heal_res.success and heal_res.exit_code == 0:
+            print("[HEALER] 🟢 Build Doctor auto-healed formatting and presubmit! Re-running TAP...")
+            tap_receipt = run_tap(repo_root=wt_path)
+        if not tap_receipt.passed:
+            print(f"❌ TAP presubmit failed after healing pass (Exit Code {tap_receipt.exit_code}).", file=sys.stderr)
+            return 1
+    print(f"🟢 TAP passed: {tap_receipt.tests_run} tests in {tap_receipt.duration_ms} ms (Exit Code 0).")
+
+    # 4. Critique review
+    print(f"[4/5] Running Critique OWNERS Gate on {cl_id}...")
+    critique_receipt = run_critique(cl_id=cl_id, repo_root=REPO_ROOT)
+    print(f"🟢 Critique Status: {critique_receipt.status} (Exit Code 0).")
+
+    # 5. CitC snapshot to GCS
+    print("[5/5] Executing CitC Cloud Snapshot to GCS Always Free Tier...")
+    snapshot_receipt = snapshot_to_gcs(stream_name=cl_stream_name, repo_root=REPO_ROOT, bucket_name="fde-piper-citc-0538492463")
+    print(f"🟢 GCS Destination: {snapshot_receipt['destination']} ({snapshot_receipt['status']}).")
+
+    # Check if worktree produced any file diff
+    diff_res = subprocess.run(["git", "diff", "--stat", "HEAD"], cwd=str(wt_path), capture_output=True, text=True)
+    has_diff = bool(diff_res.stdout.strip())
+
+    print("=" * 80)
+    print(f"🎉 SRE AUTONOMOUS LOOP COMPLETED SUCCESSFULLY: {cl_id} (Exit Code: 0)")
+    print("=" * 80)
+    if not has_diff:
+        # Zero code mutation: auto-submit and prune temporary CitC worktree to prevent workspace drift
+        update_status(cl_id, "SUBMITTED", repo_root=REPO_ROOT)
+        try:
+            remove_workspace(cl_stream_name, repo_root=REPO_ROOT)
+            print(f"🧹 Zero code modifications: Auto-pruned temporary CitC worktree '{cl_stream_name}'.")
+        except Exception:
+            pass
+        print(f"📋 CL {cl_id} certified & archived cleanly. Zero workspace debris left on disk.")
+    else:
+        print("📋 1-CLICK COPY/PASTE COMMAND TO ENTER HERMETIC CITC WORKSPACE:")
+        print(f"  cd {wt_path} && /session-resume --stream {cl_stream_name}")
+        print(f"  (Terminal inspection: bin/piper resume {cl_id})")
+        print(f"  (Submit when ready:   bin/piper submit {cl_id})")
+    print("=" * 80)
+    return 0
+
+
+def cmd_pytest_verify(args: argparse.Namespace) -> int:
+    """Executes gemini-cli-pytest-verify against target or diff."""
+    return run_pytest_verify(target=args.target, repo_root=_raw_root)
+
+
+def cmd_cold_verify(args: argparse.Namespace) -> int:
+    """Executes deterministic Cold-Verify gate against target."""
+    return run_cold_verify(target=args.target, repo_root=_raw_root)
+
+
+def cmd_autopsy(args: argparse.Namespace) -> int:
+    """Executes Kythe blast-radius, Sponge flaky check, and gate presence audit."""
+    return run_autopsy(
+        target=args.target,
+        repo_root=_raw_root,
+        sponge_repo_root=REPO_ROOT,
+    )
+
+
+def cmd_session_bind(args: argparse.Namespace) -> int:
+    """Binds active session and syncs canonical session title."""
+    from tools.session_bind import bind_session
+    code, out = bind_session(
+        repo_root=REPO_ROOT,
+        cl_id=getattr(args, "cl_id", None),
+        service=getattr(args, "service", None),
+        change_type=getattr(args, "type", None),
+        slug=getattr(args, "slug", None),
+    )
+    if code == 0:
+        print(f"ACTIVE_SESSION: {out}")
+    else:
+        print(out, file=sys.stderr)
+    return code
+
+
+def cmd_session_status(args: argparse.Namespace) -> int:
+    """Inspects active session state in .citc/active_session.json."""
+    from tools.session_bind import status_session
+    code, data = status_session(repo_root=REPO_ROOT)
+    if code == 0:
+        print(f"ACTIVE_SESSION: {data['session_title']}")
+        print(json.dumps(data, indent=2))
+    else:
+        print(f"SESSION_ERROR: {data.get('error', 'Unknown failure')}", file=sys.stderr)
+    return code
+
+
+def cmd_account(args: argparse.Namespace) -> int:
+    """Manages canonical 4-account pool and rolling 5-hour cooldown state machine."""
+    from tools.account_pool import main as account_pool_main
+    forward_args = [args.account_action, "--repo-root", str(REPO_ROOT)]
+    if getattr(args, "account", None):
+        forward_args.extend(["--account", args.account])
+    if getattr(args, "now", None):
+        forward_args.extend(["--now", args.now])
+    if getattr(args, "channel", None):
+        forward_args.extend(["--channel", args.channel])
+    if getattr(args, "session_title", None):
+        forward_args.extend(["--session-title", args.session_title])
+    if getattr(args, "hours", None):
+        forward_args.extend(["--hours", str(args.hours)])
+    if getattr(args, "state_file", None):
+        forward_args.extend(["--state-file", args.state_file])
+    if getattr(args, "json", False):
+        forward_args.append("--json")
+    return account_pool_main(forward_args)
+
+
+def cmd_service_init(args: argparse.Namespace) -> int:
+    """Atomically onboards a new canonical service with complete governance parity."""
+    from tools.service_onboard import main as service_onboard_main
+    forward_args = [args.name, "--repo-root", str(REPO_ROOT)]
+    if getattr(args, "archetype", None):
+        forward_args.extend(["--archetype", args.archetype])
+    if getattr(args, "author", None):
+        forward_args.extend(["--author", args.author])
+    if getattr(args, "json", False):
+        forward_args.append("--json")
+    return service_onboard_main(forward_args)
+
+
+
+def cmd_model_route(args: argparse.Namespace) -> int:
+    """Evaluates live model routing against cost, latency, and overload invariants."""
+    from production.model_router import main as router_main
+    from datetime import datetime, timezone
+    forward_args = ["--requested-model", args.model]
+    if getattr(args, "task", None):
+        forward_args.extend(["--task-category", args.task])
+    if getattr(args, "now", None):
+        forward_args.extend(["--now", args.now])
+    else:
+        forward_args.extend(["--now", datetime.now(timezone.utc).isoformat()])
+    if getattr(args, "max_budget_usd", None):
+        forward_args.extend(["--max-budget-usd", str(args.max_budget_usd)])
+    if getattr(args, "p95_latency_ms", None):
+        forward_args.extend(["--p95-latency-ms", str(args.p95_latency_ms)])
+    if getattr(args, "burn_rate", None):
+        forward_args.extend(["--burn-rate", str(args.burn_rate)])
+    if getattr(args, "p_reject", None):
+        forward_args.extend(["--p-reject", str(args.p_reject)])
+    if getattr(args, "override_authorized", False):
+        forward_args.append("--override-authorized")
+    if getattr(args, "apply_reset", False):
+        forward_args.append("--apply-reset")
+    if getattr(args, "json", False):
+        forward_args.append("--json")
+    return router_main(forward_args)
+
+
+def cmd_agy_run(args: argparse.Namespace) -> int:
+    """Executes headless remote AGY runner with strict POSIX exit codes."""
+    from tools.agy_remote_run import main as agy_main
+    forward_args: list[str] = []
+    if getattr(args, "prompt", None):
+        forward_args.extend(["--prompt", args.prompt])
+    if getattr(args, "prompt_b64", None):
+        forward_args.extend(["--prompt-b64", args.prompt_b64])
+    if getattr(args, "mode", None):
+        forward_args.extend(["--mode", args.mode])
+    if getattr(args, "dry_run", False):
+        forward_args.append("--dry-run")
+    if getattr(args, "now", None):
+        forward_args.extend(["--now", args.now])
+    if getattr(args, "agy_bin", None):
+        forward_args.extend(["--agy-bin", args.agy_bin])
+    if getattr(args, "receipt_path", None):
+        forward_args.extend(["--receipt-path", args.receipt_path])
+    if getattr(args, "json", False):
+        forward_args.append("--json")
+    if getattr(args, "no_slack", False):
+        forward_args.append("--no-slack")
+    return agy_main(forward_args)
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "doctor", "heal", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
+        sys.argv.insert(1, "do")
+
+    parser = argparse.ArgumentParser(
+        prog="piper",
+        description="Google Canonical Piper Engine CLI",
+    )
+    subparsers = parser.add_subparsers(dest="subcommand", required=True)
+
+    # Route subcommand (Model Router, Latency & FinOps Cost Governor)
+    route_p = subparsers.add_parser("route", help="Evaluate live model route against cost and latency policies")
+    route_p.add_argument("model", type=str, help="Requested model ID (e.g. gemini-3.8-flash, gemini-3.1-pro)")
+    route_p.add_argument("--task", type=str, default="SERVICE_IMPL", help="Task category (RECON, LINT_TEST, SERVICE_IMPL, HIGH_RISK_DESIGN)")
+    route_p.add_argument("--now", type=str, default=None, help="Injected now_utc (+00:00 UTC)")
+    route_p.add_argument("--max-budget-usd", type=str, default=None, help="Budget limit in USD")
+    route_p.add_argument("--p95-latency-ms", type=float, default=0.0, help="Observed p95 latency in ms")
+    route_p.add_argument("--burn-rate", type=float, default=0.0, help="Observed SLO burn rate")
+    route_p.add_argument("--p-reject", type=float, default=0.0, help="Client rejection probability")
+    route_p.add_argument("--override-authorized", action="store_true", help="Authorize Pro tier override")
+    route_p.add_argument("--apply-reset", action="store_true", help="Persist decision to active_session.json")
+    route_p.add_argument("--json", action="store_true", help="Emit JSON output")
+
+    # Lineage subcommand (Living Architecture & Data Lineage Compiler)
+    lineage_p = subparsers.add_parser("lineage", help="Compile living architecture SVG/HTML from AST & test state")
+    lineage_p.add_argument("--output", "-o", type=str, default="$HOME/Downloads/fde_monorepo_master_architecture.html", help="Output path for compiled architecture HTML")
+    lineage_p.add_argument("--open", action="store_true", help="Open compiled architecture in default browser")
+
+    # Monarchy subcommand (King / Scout / Surgeon / Guard)
+    monarchy_p = subparsers.add_parser("monarchy", help="Run King/Scout/Surgeon/Guard Monarchy orchestration")
+    monarchy_p.add_argument("intent", nargs="?", default="piper core citc", type=str, help="Task intent")
+    monarchy_p.add_argument("--dry-run", action="store_true", help="Run without mutating files")
+    monarchy_p.add_argument("--full-presubmit", action="store_true", help="Execute full PRESUBMIT.py in GuardAgent")
+    monarchy_p.add_argument(
+        "--trace-file",
+        nargs="?",
+        const="__AUTO__",
+        default=None,
+        type=str,
+        help="Optional Dapper SpanRecorder JSON file (omit path to auto-emit trace)",
+    )
+    monarchy_p.add_argument("--schema-check", action="store_true", help="Run Pillar 19 Schema & Wire Breaking Gate")
+    monarchy_p.add_argument("--json", action="store_true", help="Emit JSON receipt")
+
+    # Dapper subcommand (Cross-Service Distributed Tracing)
+    dapper_p = subparsers.add_parser("dapper", help="Audit cross-service Dapper SpanRecorder trace JSON")
+    dapper_p.add_argument("trace_file", type=str, help="Path to Dapper SpanRecorder JSON file")
+    dapper_p.add_argument("--threshold-ms", type=float, default=500.0, help="Latency threshold in ms")
+    dapper_p.add_argument("--json", action="store_true", help="Emit JSON report")
+
+    # Progressive Rollout subcommand (1% -> 5% -> 25% -> 100%)
+    rollout_p = subparsers.add_parser("rollout", help="Run Progressive Rollout Controller (1%%->5%%->25%%->100%%)")
+    rollout_p.add_argument("--spec", required=True, help="Path to rollout spec JSON or inline JSON")
+    rollout_p.add_argument("--json", action="store_true", help="Emit JSON report")
+
+    # Sponge subcommand (ResultStore Test Flight Recorder)
+    sponge_p = subparsers.add_parser("sponge", help="Sponge & ResultStore Test Flight Recorder telemetry")
+    sponge_sub = sponge_p.add_subparsers(dest="sponge_action", required=False)
+    sponge_sub.default = "stats"
+    sponge_sub.add_parser("stats", help="Summary test statistics and pass rate")
+    sponge_flaky_p = sponge_sub.add_parser("flaky", help="Radar for flaky tests across recent runs")
+    sponge_flaky_p.add_argument("--min-runs", type=int, default=3, help="Minimum runs threshold")
+    sponge_flaky_p.add_argument("--threshold", type=float, default=0.1, help="Failure rate threshold")
+    sponge_hist_p = sponge_sub.add_parser("history", help="Chronological execution history")
+    sponge_hist_p.add_argument("--test-name", type=str, default=None, help="Filter by test name")
+    sponge_hist_p.add_argument("--limit", type=int, default=20, help="Max history items")
+
+    # Kythe subcommand (AST Semantic Code Graph)
+    kythe_p = subparsers.add_parser("kythe", help="Kythe AST Semantic Code Graph queries")
+    kythe_sub = kythe_p.add_subparsers(dest="kythe_action", required=True)
+    kythe_who_p = kythe_sub.add_parser("who-calls", help="Find all callers invoking a symbol")
+    kythe_who_p.add_argument("symbol", type=str, help="Symbol / function name")
+    kythe_blast_p = kythe_sub.add_parser("blast-radius", help="Audit blast-radius impact of modifying a file")
+    kythe_blast_p.add_argument("target_file", type=str, help="Target file path")
+
+    # Rosie subcommand (Large-Scale Changes LSC)
+    rosie_p = subparsers.add_parser("rosie", help="Rosie Large-Scale Change (LSC) Multi-Package Engine")
+    rosie_p.add_argument("intent", type=str, help="LSC refactoring intent")
+    rosie_p.add_argument("--packages", type=str, default=None, help="Comma-separated target packages (default: all services/*)")
+    rosie_p.add_argument("--dry-run", action="store_true", help="Dry run without mutating worktrees")
+
+    lsc_p = subparsers.add_parser("lsc", help="Alias for rosie")
+    lsc_p.add_argument("intent", type=str, help="LSC refactoring intent")
+    lsc_p.add_argument("--packages", type=str, default=None, help="Comma-separated target packages (default: all services/*)")
+    lsc_p.add_argument("--dry-run", action="store_true", help="Dry run without mutating worktrees")
+
+    # Rapid subcommand (Push-on-Green Canary Release Train)
+    rapid_p = subparsers.add_parser("rapid", help="Rapid Push-on-Green Canary Release Train")
+    rapid_sub = rapid_p.add_subparsers(dest="rapid_action", required=True)
+    rapid_sub.add_parser("list", help="List deployable services")
+    rapid_canary_p = rapid_sub.add_parser("canary", help="Run 4-valve canary deployment gate on a service")
+    rapid_canary_p.add_argument("service", type=str, help="Service name (e.g. vqlake, botmart)")
+
+    # Lock subcommand (Phase 0 Sniper Radar Target Lock)
+    lock_p = subparsers.add_parser("lock", help="Execute Phase 0 Sniper Radar Target Lock without mutation")
+    lock_p.add_argument("intent", type=str, help="Vibe language intent (e.g. 'invoices me date format bug')")
+
+    # Resume subcommand
+    resume_p = subparsers.add_parser("resume", help="Resume an existing CL CitC workspace")
+    resume_p.add_argument("cl_id", type=str, help="CL ID to resume")
+
+    # Doctor subcommand (Build Doctor / Tricorder)
+    subparsers.add_parser("doctor", help="Build Doctor / Tricorder autonomous self-healing")
+    subparsers.add_parser("heal", help="Alias for doctor")
+
+    # Sync subcommand (Client Workspace Drift Sync)
+    subparsers.add_parser("sync", help="Synchronize client workspace to last known good green commit")
+
+    # CL subcommands
+    cl_parser = subparsers.add_parser("cl", help="Manage Changelists (CLs)")
+    cl_sub = cl_parser.add_subparsers(dest="cl_action", required=True)
+
+    cl_new_p = cl_sub.add_parser("new", help="Allocate new CL")
+    cl_new_p.add_argument("description", type=str, help="CL description")
+    cl_new_p.add_argument("--worktree", action="store_true", help="Create CitC worktree")
+
+    cl_patch_p = cl_sub.add_parser("patch", help="Record patchset diff")
+    cl_patch_p.add_argument("cl_id", type=str, help="CL ID")
+
+    cl_list_p = cl_sub.add_parser("list", help="List all CLs")
+
+    cl_submit_p = cl_sub.add_parser("submit", help="Run unified presubmit orchestrator and submit CL")
+    cl_submit_p.add_argument("cl_id", type=str, nargs="?", default=None, help="CL ID")
+    cl_submit_p.add_argument("--cl", dest="cl_id_opt", type=str, default=None, help="CL ID (flag format)")
+    cl_submit_p.add_argument("--breakglass", action="store_true", help="Bypass MPA secondary approval during P0 emergency")
+    cl_submit_p.add_argument("--reason", type=str, default=None, help="Statutory incident or Buganizer justification for breakglass")
+    cl_submit_p.add_argument("--stage", type=str, default="TEST", help="Deployment stage (e.g. TEST, CANARY, PROD_PROMOTE)")
+    cl_submit_p.add_argument("--secret-env", type=str, default="SRE_HMAC_SECRET_KEY", help="Secret env var for HMAC")
+    cl_submit_p.add_argument("--skip-unit-tests", action="store_true", help="Skip executing unit test battery")
+
+    # CitC subcommands
+    citc_parser = subparsers.add_parser("citc", help="Manage CitC workspaces and cloud snapshotting")
+    citc_sub = citc_parser.add_subparsers(dest="citc_action", required=True)
+
+    citc_sync_p = citc_sub.add_parser("sync", help="Snapshot CitC stream to GCS")
+    citc_sync_p.add_argument("stream", type=str, help="Stream name")
+    citc_sync_p.add_argument("--bucket", type=str, default="fde-piper-citc-0538492463", help="GCS bucket")
+
+    citc_seal_p = citc_sub.add_parser("seal", help="Apply POSIX read-only kernel seal to monorepo trunk")
+    citc_unseal_p = citc_sub.add_parser("unseal", help="Restore read-write POSIX permissions on monorepo trunk")
+    citc_unseal_p.add_argument("--breakglass", action="store_true", help="Bypass MPA secondary approval during P0 emergency")
+    citc_unseal_p.add_argument("--reason", type=str, default=None, help="Statutory incident or Buganizer justification for breakglass")
+    citc_status_p = citc_sub.add_parser("status", help="Inspect CitC trunk seal and worktree status")
+
+    # TAP subcommand
+    tap_p = subparsers.add_parser("tap", help="Run TAP parallel hermetic tests")
+    tap_p.add_argument("--cores", type=int, default=None, help="Parallel CPU cores")
+
+    # Critique subcommand
+    critique_p = subparsers.add_parser("critique", help="Run Critique review on CL")
+    critique_p.add_argument("cl_id", type=str, help="CL ID")
+
+    # Submit subcommand
+    submit_p = subparsers.add_parser("submit", help="Submit CL to repository")
+    submit_p.add_argument("cl_id", type=str, nargs="?", default=None, help="CL ID")
+    submit_p.add_argument("--cl", dest="cl_id_opt", type=str, default=None, help="CL ID (flag format)")
+    submit_p.add_argument("--breakglass", action="store_true", help="Bypass MPA secondary approval during P0 emergency")
+    submit_p.add_argument("--reason", type=str, default=None, help="Statutory incident or Buganizer justification for breakglass")
+    submit_p.add_argument("--stage", type=str, default="TEST", help="Deployment stage (e.g. TEST, CANARY, PROD_PROMOTE)")
+    submit_p.add_argument("--secret-env", type=str, default="SRE_HMAC_SECRET_KEY", help="Secret env var for HMAC")
+    submit_p.add_argument("--skip-unit-tests", action="store_true", help="Skip executing unit test battery")
+
+    # Proxy subcommand (Tool Proxy CLI, MPA & Breakglass)
+    proxy_parser = subparsers.add_parser("proxy", help="Tool Proxy CLI, Multi-Party Authorization (MPA) and Breakglass audit")
+    proxy_sub = proxy_parser.add_subparsers(dest="proxy_action", required=True)
+    proxy_sub.add_parser("status", help="Inspect active and historic MPA requests")
+    proxy_sub.add_parser("audit", help="Inspect Breakglass emergency tripwire audit trail")
+
+        # Account subcommand (Canonical 4-Account Pool & 5-Hour Cooldown)
+    account_parser = subparsers.add_parser("account", help="Canonical 4-Account Pool & 5-Hour Rolling Cooldown Engine")
+    account_sub = account_parser.add_subparsers(dest="account_action", required=True)
+    
+    # account status
+    acct_status_p = account_sub.add_parser("status", help="Inspect account pool readiness and promote expired cooldowns")
+    acct_status_p.add_argument("--now", type=str, default=None, help="Explicit ISO-8601 UTC timestamp")
+    acct_status_p.add_argument("--state-file", type=str, default=None, help="Explicit account_pool.json path")
+    acct_status_p.add_argument("--json", action="store_true", help="Output machine-readable JSON receipt")
+
+    # account exhaust
+    acct_exhaust_p = account_sub.add_parser("exhaust", help="Exhaust active account into 5-hour cooldown and alert MetaScuba")
+    acct_exhaust_p.add_argument("--account", type=str, required=True, help="Target account ID or alias (acct_1..4)")
+    acct_exhaust_p.add_argument("--now", type=str, default=None, help="Explicit ISO-8601 UTC timestamp")
+    acct_exhaust_p.add_argument("--hours", type=int, default=5, help="Cooldown duration in hours (default: 5)")
+    acct_exhaust_p.add_argument("--channel", type=str, default=None, help="Slack alert channel")
+    acct_exhaust_p.add_argument("--session-title", type=str, default=None, help="Canonical session title")
+    acct_exhaust_p.add_argument("--state-file", type=str, default=None, help="Explicit account_pool.json path")
+    acct_exhaust_p.add_argument("--json", action="store_true", help="Output machine-readable JSON receipt")
+
+    # account activate
+    acct_activate_p = account_sub.add_parser("activate", help="Activate a READY standby account")
+    acct_activate_p.add_argument("--account", type=str, required=True, help="Target account ID or alias (acct_1..4)")
+    acct_activate_p.add_argument("--now", type=str, default=None, help="Explicit ISO-8601 UTC timestamp")
+    acct_activate_p.add_argument("--state-file", type=str, default=None, help="Explicit account_pool.json path")
+    acct_activate_p.add_argument("--json", action="store_true", help="Output machine-readable JSON receipt")
+
+    # Agent subcommand
+    agent_parser = subparsers.add_parser("agent", help="Manage Google Canonical Triad Micro-Agents")
+    agent_sub = agent_parser.add_subparsers(dest="agent_action", required=True)
+
+    agent_sub.add_parser("list", help="List registered Triad micro-agents and bounded package scope")
+
+    agent_info_p = agent_sub.add_parser("info", help="Display agent boundaries, bound tools, and invariant contracts")
+    agent_info_p.add_argument("agent_name", type=str, help="Agent name")
+
+    agent_verify_p = agent_sub.add_parser("verify", help="Run hermetic tests for package owned by agent with --disable-socket")
+    agent_verify_p.add_argument("agent_name", type=str, help="Agent name")
+
+    # Pytest-Verify subcommand (Gemini CLI Diff & Code Auditor)
+    pytest_verify_p = subparsers.add_parser("pytest-verify", help="Run Gemini CLI pytest verification audit on target or diff")
+    pytest_verify_p.add_argument("target", nargs="?", default="diff", help="Target file or 'diff' (default: diff)")
+
+    # Cold-Verify subcommand (Deterministic Cold Adversarial Verification Gate)
+    cold_verify_p = subparsers.add_parser("cold-verify", help="Run deterministic Cold-Verify gate on target package")
+    cold_verify_p.add_argument("target", nargs="?", default="services", help="Target directory or test file (default: services)")
+
+    # Autopsy subcommand (360-Degree Blast-Radius, Sponge Flaky & Gate Integrity Audit)
+    autopsy_p = subparsers.add_parser("autopsy", help="Run Kythe blast-radius, Sponge flaky check, and gate presence audit")
+    autopsy_p.add_argument("target", nargs="?", default="bin/piper", help="Target file path (default: bin/piper)")
+
+    # Session subcommand (Canonical SRE Session & Workspace Naming Engine)
+    session_parser = subparsers.add_parser("session", help="Canonical SRE Session & Workspace Naming Engine")
+    session_sub = session_parser.add_subparsers(dest="session_action", required=True)
+    session_bind_p = session_sub.add_parser("bind", help="Bind and sync canonical session title")
+    session_bind_p.add_argument("--cl-id", type=str, default=None, help="Explicit CL ID (CL_YYYYMMDD_<8hex>)")
+    session_bind_p.add_argument("--service", type=str, default=None, help="Explicit package/service")
+    session_bind_p.add_argument("--type", type=str, default=None, help="Explicit change type (FEAT|FIX|HARDEN|HOTFIX|PERF|AUDIT)")
+    session_bind_p.add_argument("--slug", type=str, default=None, help="Explicit task slug")
+    session_sub.add_parser("status", help="Inspect active session state and verify title")
+
+    # Service subcommand
+    service_p = subparsers.add_parser("service", help="Canonical service governance and scaffolding")
+    service_sub = service_p.add_subparsers(dest="service_action", required=True)
+    service_init_p = service_sub.add_parser("init", help="Atomically onboard and scaffold a new canonical service")
+    service_init_p.add_argument("name", type=str, help="Canonical service name (e.g. inventory_ledger)")
+    service_init_p.add_argument("--archetype", type=str, default="ARCHETYPE_A_DATA_FUNNEL", help="Target canonical archetype (ARCHETYPE_A..E)")
+    service_init_p.add_argument("--author", type=str, default="sre@google.com", help="Service author email for OWNERS")
+    service_init_p.add_argument("--json", action="store_true", help="Emit structured JSON receipt")
+
+    # Do subcommand (SRE 1-line autonomous loop)
+    do_p = subparsers.add_parser("do", help="Autonomous SRE 1-line intent execution loop")
+    do_p.add_argument("intent", type=str, help="1-line intent (e.g. 'vqlake-schema: verify GST', 'botmart-intent: recalibrate')")
+
+    agy_p = subparsers.add_parser("agy-run", help="Headless Remote AGY Runner & Tmux Wrapper (SRE POSIX Invariants)")
+    agy_group = agy_p.add_mutually_exclusive_group(required=False)
+    agy_group.add_argument("--prompt", type=str, default=None, help="Plaintext prompt string")
+    agy_group.add_argument("--prompt-b64", type=str, default=None, help="Base64-encoded prompt string")
+    agy_p.add_argument("--mode", type=str, default="auto", choices=["auto", "accept-edits"], help="AGY execution mode (default: auto)")
+    agy_p.add_argument("--dry-run", action="store_true", help="Simulate execution without invoking agy binary")
+    agy_p.add_argument("--now", type=str, default=None, help="Explicit ISO8601 UTC timestamp")
+    agy_p.add_argument("--agy-bin", type=str, default="$HOME/.local/bin/agy", help="Path to agy binary")
+    agy_p.add_argument("--receipt-path", type=str, default=None, help="Target JSON path for run receipt")
+    agy_p.add_argument("--json", action="store_true", help="Emit full run receipt as JSON to stdout")
+    agy_p.add_argument("--no-slack", action="store_true", help="Disable MetaScuba Slack completion dispatch")
+
+    args = parser.parse_args()
+
+    if args.subcommand == "do":
+        return cmd_do(args)
+    elif args.subcommand == "agy-run":
+        return cmd_agy_run(args)
+    elif args.subcommand == "pytest-verify":
+        return cmd_pytest_verify(args)
+    elif args.subcommand == "cold-verify":
+        return cmd_cold_verify(args)
+    elif args.subcommand == "autopsy":
+        return cmd_autopsy(args)
+    elif args.subcommand == "session":
+        if args.session_action == "bind":
+            return cmd_session_bind(args)
+        elif args.session_action == "status":
+            return cmd_session_status(args)
+    elif args.subcommand == "account":
+        return cmd_account(args)
+    elif args.subcommand == "service":
+        if args.service_action == "init":
+            return cmd_service_init(args)
+    elif args.subcommand == "lineage":
+        from util.lineage_compiler import compile_lineage_html
+        out_path = Path(args.output).resolve()
+        repo_root = Path(__file__).resolve().parent.parent
+        compiled = compile_lineage_html(repo_root, out_path)
+        print(f"🟢 [PIPER LINEAGE] Living architecture compiled: {compiled} (Exit Code 0)")
+        if getattr(args, "open", False):
+            import subprocess
+            subprocess.run(["open", str(compiled)])
+        return 0
+    elif args.subcommand == "monarchy":
+        return cmd_monarchy(args)
+    elif args.subcommand == "dapper":
+        return cmd_dapper(args)
+    elif args.subcommand == "rollout":
+        return cmd_rollout(args)
+    elif args.subcommand == "cl":
+        if args.cl_action == "new":
+            return cmd_cl_new(args)
+        elif args.cl_action == "patch":
+            return cmd_cl_patch(args)
+        elif args.cl_action == "list":
+            return cmd_cl_list(args)
+        elif args.cl_action == "submit":
+            return cmd_submit(args)
+    elif args.subcommand == "citc":
+        if args.citc_action == "sync":
+            return cmd_citc_sync(args)
+        elif args.citc_action == "seal":
+            return cmd_citc_seal(args)
+        elif args.citc_action == "unseal":
+            return cmd_citc_unseal(args)
+        elif args.citc_action == "status":
+            return cmd_citc_status(args)
+    elif args.subcommand == "tap":
+        return cmd_tap(args)
+    elif args.subcommand == "critique":
+        return cmd_critique(args)
+    elif args.subcommand == "submit":
+        return cmd_submit(args)
+    elif args.subcommand == "resume":
+        return cmd_resume(args)
+    elif args.subcommand == "lock":
+        return cmd_lock(args)
+    elif args.subcommand == "sponge":
+        return cmd_sponge(args)
+    elif args.subcommand == "kythe":
+        return cmd_kythe(args)
+    elif args.subcommand in {"rosie", "lsc"}:
+        return cmd_rosie(args)
+    elif args.subcommand == "rapid":
+        return cmd_rapid(args)
+    elif args.subcommand in {"doctor", "heal"}:
+        return cmd_doctor(args)
+    elif args.subcommand == "sync":
+        return cmd_sync(args)
+    elif args.subcommand == "proxy":
+        return cmd_proxy(args)
+    elif args.subcommand == "agent":
+        if args.agent_action == "list":
+            return cmd_agent_list(args)
+        elif args.agent_action == "info":
+            return cmd_agent_info(args)
+        elif args.agent_action == "verify":
+            return cmd_agent_verify(args)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

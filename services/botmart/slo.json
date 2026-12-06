@@ -1,0 +1,28 @@
+{
+  "service": "botmart",
+  "version": "1.0.0",
+  "slo_targets": [
+    {
+      "name": "lead_schema_validation_ratio",
+      "metric": "botmart_pydantic_v2_validation_ratio",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "100% of ingress buy-leads must pass strict Pydantic V2 model validation."
+    },
+    {
+      "name": "sniper_freshness_sla",
+      "metric": "botmart_lead_freshness_under_30m_ratio",
+      "target_percent": 99.5,
+      "window_days": 7,
+      "description": "99.5% of processed buy-leads must be within the 30-minute freshness window."
+    },
+    {
+      "name": "intent_scoring_latency_p95",
+      "metric": "botmart_intent_scoring_p95_ms",
+      "target_percent": 95.0,
+      "window_days": 7,
+      "description": "95% of intent scoring runs must complete within 200ms."
+    }
+  ],
+  "archetype": "A: Data/Funnel"
+}

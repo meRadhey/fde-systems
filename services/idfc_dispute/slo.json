@@ -1,0 +1,28 @@
+{
+  "service": "idfc_dispute",
+  "version": "1.0.0",
+  "slo_targets": [
+    {
+      "name": "ledger_and_lineage_integrity",
+      "metric": "sha256_lineage_and_hash_chain_compliance",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "100% of dispute chronology records and compiled drafts must have unbroken SHA-256 hash chains and match the live lineage root."
+    },
+    {
+      "name": "mathematical_identity_invariant",
+      "metric": "paise_accounting_zero_drift",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "Zero tolerance for mathematical drift: gross (5228600) - conceded (2611800) == residual (2616800) and net_payable == 0."
+    },
+    {
+      "name": "forensic_gate_pass_rate",
+      "metric": "forensic_gate_exit_0_ratio",
+      "target_percent": 100.0,
+      "window_days": 7,
+      "description": "All 4 forensic gate valves must verify Exit 0 on presubmit and commit."
+    }
+  ],
+  "archetype": "C: Transactional Core"
+}

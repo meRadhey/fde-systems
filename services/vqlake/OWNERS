@@ -1,0 +1,9 @@
+# OWNERS
+
+# Single-Writer Boundary for VQLake Package
+# Primary Maintainer: Forward Deployed Engineering (FDE-Systems)
+# Approval required for all mutations.
+
+set-owners:
+  - fde-systems-core
+  - vishaltuli

@@ -1,0 +1,181 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "dossier_schema",
+    srcs = ["dossier_schema.py"],
+)
+
+py_library(
+    name = "statutory_engine",
+    srcs = ["statutory_engine.py"],
+)
+
+py_library(
+    name = "ledger_reconciliation",
+    srcs = ["ledger_reconciliation.py"],
+    deps = [
+        "//util:currency",
+    ],
+)
+
+py_library(
+    name = "dispute_fsm",
+    srcs = ["dispute_fsm.py"],
+    deps = [
+        ":dossier_schema",
+    ],
+)
+
+py_library(
+    name = "dispatch_parser",
+    srcs = ["dispatch_parser.py"],
+)
+
+py_library(
+    name = "sovereign_voice_validator",
+    srcs = ["sovereign_voice_validator.py"],
+)
+
+py_library(
+    name = "draft_generator",
+    srcs = ["draft_generator.py"],
+    deps = [
+        ":sovereign_voice_validator",
+    ],
+)
+
+py_library(
+    name = "slack_alerter",
+    srcs = ["slack_alerter.py"],
+    deps = [
+        "//base:trace",
+        "//production:tool_proxy",
+    ],
+)
+
+py_library(
+    name = "lineage_graph",
+    srcs = ["lineage_graph.py"],
+    data = [
+        "case_facts.json",
+        "chronology_ledger.jsonl",
+        "evidence_manifest.json",
+        "fight_schedule.json",
+        "gotchas.json",
+        "research_dossier.json",
+    ],
+    deps = [
+        "//base:trace",
+    ],
+)
+
+py_library(
+    name = "sla_watchdog",
+    srcs = ["sla_watchdog.py"],
+    data = [
+        "case_facts.json",
+        "dispute_fsm_state.json",
+        "fight_schedule.json",
+    ],
+    deps = [
+        ":slack_alerter",
+        "//base:trace",
+    ],
+)
+
+py_library(
+    name = "legal_draft_compiler",
+    srcs = ["legal_draft_compiler.py"],
+    data = [
+        "case_facts.json",
+        "chronology_ledger.jsonl",
+        "fight_schedule.json",
+        "gotchas.json",
+        "research_dossier.json",
+    ],
+    deps = [
+        ":lineage_graph",
+        ":sla_watchdog",
+        ":slack_alerter",
+        "//base:trace",
+    ],
+)
+
+py_library(
+    name = "forensic_gate",
+    srcs = ["forensic_gate.py"],
+    data = [
+        "case_facts.json",
+        "chronology_ledger.jsonl",
+        "evidence_manifest.json",
+        "fight_schedule.json",
+        "gotchas.json",
+        "research_dossier.json",
+        "slo.json",
+    ],
+    deps = [
+        ":legal_draft_compiler",
+        ":lineage_graph",
+        ":slack_alerter",
+        "//base:trace",
+    ],
+)
+
+py_test(
+    name = "idfc_dispute_test",
+    srcs = ["idfc_dispute_test.py"],
+    data = [
+        "dispute_fsm_state.json",
+    ],
+    deps = [
+        ":dispatch_parser",
+        ":dispute_fsm",
+        ":dossier_schema",
+        ":draft_generator",
+        ":ledger_reconciliation",
+        ":sovereign_voice_validator",
+        ":statutory_engine",
+        "//util:currency",
+    ],
+)
+
+py_test(
+    name = "idfc_dispute_hardening_test",
+    srcs = ["idfc_dispute_hardening_test.py"],
+    data = [
+        "dispute_fsm_state.json",
+        "fight_schedule.json",
+    ],
+    deps = [
+        ":dispute_fsm",
+        ":dossier_schema",
+        ":draft_generator",
+        ":sla_watchdog",
+        ":sovereign_voice_validator",
+    ],
+)
+
+py_test(
+    name = "litigation_gate_test",
+    srcs = ["litigation_gate_test.py"],
+    data = [
+        "case_facts.json",
+        "chronology_ledger.jsonl",
+        "dispute_fsm_state.json",
+        "evidence_manifest.json",
+        "fight_schedule.json",
+        "gotchas.json",
+        "lineage_graph.json",
+        "research_dossier.json",
+    ],
+    deps = [
+        ":forensic_gate",
+        ":legal_draft_compiler",
+        ":lineage_graph",
+        ":sla_watchdog",
+        ":slack_alerter",
+        "//base:trace",
+    ],
+)

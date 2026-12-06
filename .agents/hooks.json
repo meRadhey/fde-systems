@@ -1,0 +1,57 @@
+{
+  "fde-monorepo-gates": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file|run_command|read_file|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env python3 scripts/pre_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      },
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env python3 scripts/sniper_pre_tool_hook.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/env python3 scripts/post_tool_format.py",
+            "timeout": 10
+          },
+          {
+            "type": "command",
+            "command": "/usr/bin/env python3 scripts/post_tool_lineage_sync.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/env python3 scripts/post_invocation_guard.py",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 PRESUBMIT.py",
+        "timeout": 60
+      }
+    ]
+  }
+}

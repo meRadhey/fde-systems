@@ -1,0 +1,972 @@
+{
+  "version": "1.0.0",
+  "generated_at_utc": "2026-11-28T08:48:21.966532+00:00",
+  "lineage_root_sha256": "8b86896145f6ea9b192233800ef12d20e806d4b0c92fefe1107454a606290d34",
+  "upstream_hashes": {
+    "case_facts.json": "14109f349309b4dd5fc6e39a9352a38942838b94eaab02ff42333d5ebd7d151f",
+    "chronology_ledger.jsonl": "6b04f67f555a477704b58af85e30cd3cd69b2d4d496d4fa5af0dd8ba16b79b88",
+    "evidence_manifest.json": "494495f669f3aa010f160427fd6dd51fff8ad2109fbd55d1f239d3c125fa808e",
+    "fight_schedule.json": "04b70b41afee8ddb2859b80ae66c76f7bb908d975c99d76f9f94fc1a4203adbe",
+    "gotchas.json": "7fecc8aae1be746838df585598f4893db708a27c2708e2f65074ff425feacfb2",
+    "research_dossier.json": "149afd941f20677b5750dc7505fa5cba0cb82a8dbac57e41e17f4ca4a0ea0961"
+  },
+  "nodes_count": 55,
+  "edges_count": 46,
+  "nodes": [
+    {
+      "node_id": "EXHIBIT:001",
+      "node_type": "EXHIBIT",
+      "label": "Exhibit_1_Sanction_Letter_Blank_Acceptance_Table.pdf",
+      "digest_sha256": "2439583f7ef71283b9947c561447bfc699ed0075da97bc153d7ae9301b366a34",
+      "metadata": {
+        "bytes": 51390,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/Exhibit_1_Sanction_Letter_Blank_Acceptance_Table.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:002",
+      "node_type": "EXHIBIT",
+      "label": "Exhibit_2_Bank_Senior_Grievance_Manager_Written_Admission.pdf",
+      "digest_sha256": "413387c0dd8c9ae9d64337b346d082a2f17fe8d62c0ea8a50252b63d93d474f2",
+      "metadata": {
+        "bytes": 282751,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/Exhibit_2_Bank_Senior_Grievance_Manager_Written_Admission.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:003",
+      "node_type": "EXHIBIT",
+      "label": "Exhibit_3_Branch_Stamped_Closure_Application_31Aug2026.pdf",
+      "digest_sha256": "d2476aba988dc372d89ed6bdbce2e3406a9a8110c2bfeeca4a8492a5081bbac9",
+      "metadata": {
+        "bytes": 67790,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/Exhibit_3_Branch_Stamped_Closure_Application_31Aug2026.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:004",
+      "node_type": "EXHIBIT",
+      "label": "Exhibit_4_Contemporaneous_Target_Coercion_Evidence_Trail.pdf",
+      "digest_sha256": "e0f251765a2cbb3642d02fac6ed20822647378c23d9243511633f029ca208420",
+      "metadata": {
+        "bytes": 318473,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/Exhibit_4_Contemporaneous_Target_Coercion_Evidence_Trail.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:005",
+      "node_type": "EXHIBIT",
+      "label": "FCL IDFC OD.pdf",
+      "digest_sha256": "3e5e161a5cc294ae28b46f30391b94442950c24bbf7026ce8c208a70d049feae",
+      "metadata": {
+        "bytes": 171376,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/FCL IDFC OD.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:006",
+      "node_type": "EXHIBIT",
+      "label": "Vanquiish-IDFC-Comprehensive-Dispute-Dossier-19-Oct-2026.pdf",
+      "digest_sha256": "4428461c5d8e1417153e1a325cb3069cb3174625e6bce03761a9f84485e6002a",
+      "metadata": {
+        "bytes": 501489,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/Vanquiish-IDFC-Comprehensive-Dispute-Dossier-19-Oct-2026.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:007",
+      "node_type": "EXHIBIT",
+      "label": "vanquiish-letter-to-idfc-grievance-2026-10-01.pdf",
+      "digest_sha256": "1489440832a302f7aaac5659890c470181331c184aae647a774398657e72cf13",
+      "metadata": {
+        "bytes": 44995,
+        "relative_path": "01_Regulatory_Notice_and_Dossiers/vanquiish-letter-to-idfc-grievance-2026-10-01.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:008",
+      "node_type": "EXHIBIT",
+      "label": "IDFCFIRSTBankstatement_10265860663.pdf",
+      "digest_sha256": "75db1032d886a5d8332ef78b62312ea4f69aa5501bc879ca7c8df039c78f1436",
+      "metadata": {
+        "bytes": 91488,
+        "relative_path": "00_Raw_Staging_Frames_Archive/IDFCFIRSTBankstatement_10265860663.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:009",
+      "node_type": "EXHIBIT",
+      "label": "Master_Consolidated_Evidence_Case_0009002746.pdf",
+      "digest_sha256": "9c9edd6ec4053ab2480398a3778ee9c23b0ca15cbecee7b9bd565224528673a3",
+      "metadata": {
+        "bytes": 1547453,
+        "relative_path": "08_RBI_Ombudsman_Submission_Package_Case_0009002746/Master_Consolidated_Evidence_Case_0009002746.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:010",
+      "node_type": "EXHIBIT",
+      "label": "Annexure_2_RM_Vishnu_Singh_Email_Directive_27_Jan_2026.pdf",
+      "digest_sha256": "8db98f15df63bf4c81159601b471cb6fb72ee7cb0802dac15515ec9b581da860",
+      "metadata": {
+        "bytes": 323944,
+        "relative_path": "08_RBI_Ombudsman_Submission_Package_Case_0009002746/Annexure_2_RM_Vishnu_Singh_Email_Directive_27_Jan_2026.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:011",
+      "node_type": "EXHIBIT",
+      "label": "Annexure_3_Retaliatory_Foreclosure_Letter_29_Oct_2026_Demand_146428.pdf",
+      "digest_sha256": "0432d29803f5f21d4699021ed40ce32162e4f9ab9e7a128d6408721d4792b106",
+      "metadata": {
+        "bytes": 99293,
+        "relative_path": "08_RBI_Ombudsman_Submission_Package_Case_0009002746/Annexure_3_Retaliatory_Foreclosure_Letter_29_Oct_2026_Demand_146428.pdf"
+      }
+    },
+    {
+      "node_id": "EXHIBIT:012",
+      "node_type": "EXHIBIT",
+      "label": "Annexure_5_Udyam_Registration_Certificate_MSE.pdf",
+      "digest_sha256": "ca5e23814d9f8979e3dab6b164fec1a8dcf1845ce80045a22fd76bcd1b2af6c7",
+      "metadata": {
+        "bytes": 403701,
+        "relative_path": "08_RBI_Ombudsman_Submission_Package_Case_0009002746/Annexure_5_Udyam_Registration_Certificate_MSE.pdf"
+      }
+    },
+    {
+      "node_id": "REC:001",
+      "node_type": "EMAIL_EVENT",
+      "label": "[27-Jan-2026] RM Vishnu Singh Mandatory Drawdown Directive",
+      "digest_sha256": "c77ae9ad07891cb99f2252437f3c640a0aba1d16c315450378ee3dcdd02a5928",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Branch RM (vishnu.singh1@idfcfirstbank.com)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:002",
+      "node_type": "EMAIL_EVENT",
+      "label": "[29-Jan-2026] Unsolicited Dropline OD Account Disbursal",
+      "digest_sha256": "4728fda985cb6312d622b613a9758d376458f81b81e51632fece7f9cfac066e5",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "IDFC Systems (no-reply@idfcfirstbank.com)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:003",
+      "node_type": "EMAIL_EVENT",
+      "label": "[31-Jan-2026] Month-End Branch Staff WhatsApp Coercion",
+      "digest_sha256": "c43657cab84060ad0b9b1ee54dd58bea6652964d4b0b19de67e9e6bff460a5db",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Branch Executive (Shubham & Payal Sharma)",
+        "recipients": [
+          "Vishal Tuli"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:004",
+      "node_type": "EMAIL_EVENT",
+      "label": "[31-Aug-2026] Hand-Delivered Physical Closure Letter Stamped RECEIVED",
+      "digest_sha256": "8b23512d740a7e3c5c61410fbff008c98f96326767c90cbece3dede91f9d81e0",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "Prashant Vihar Branch"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:005",
+      "node_type": "EMAIL_EVENT",
+      "label": "[18-Sep-2026] Online Grievance Case Logged (30-Day Clock Anchor)",
+      "digest_sha256": "1cef18ea738024cfcb37dfd232c392f20b224f5e9a17f1858d30462f4a9c14f0",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "Customer Care (customer.care@idfcfirstbank.com)"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:006",
+      "node_type": "EMAIL_EVENT",
+      "label": "[19-Sep-2026] Bank Official Foreclosure Letter (FCL) Issued",
+      "digest_sha256": "b7bacbda2817e73359525f028223142cb17cea1adb9b248c95647aeb8d043f4e",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "IDFC Central Operations",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:007",
+      "node_type": "EMAIL_EVENT",
+      "label": "[27-Sep-2026] Stealth Under-Utilisation Debit & Written Admission",
+      "digest_sha256": "73d0fcc8ccc2e47a033e4f383381678643a214f5057fdc3059c7ef42c9557a66",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Senior Grievance Manager (girija.dure@idfcfirstbank.com)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:008",
+      "node_type": "EMAIL_EVENT",
+      "label": "[01-Oct-2026] Hand-Delivered Escalation Representation Stamped at Branch",
+      "digest_sha256": "57766b2a21a25d9ca5a7c19fc810720e71a1a8f2701e575f6902ee95d8f03c7a",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "Prashant Vihar Branch"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:009",
+      "node_type": "EMAIL_EVENT",
+      "label": "[11-Oct-2026] Bank Furnished Unsigned Sanction Letter",
+      "digest_sha256": "161b2af80506d988ffaf9492433e11cb934d1562caf3934ee53036653fa0fd73",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Escalations Desk (Vaishali G)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:010",
+      "node_type": "EMAIL_EVENT",
+      "label": "[19-Oct-2026] Pre-Ombudsman Notice to PNO/CEO",
+      "digest_sha256": "0ca6abd26529eccd357b15ee0995d3381c5c6abd0ddec2cd3d01cc278735bb91",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:011",
+      "node_type": "EMAIL_EVENT",
+      "label": "[19-Oct-2026] Acknowledgement of RBI CMS Complaint N202627014022399",
+      "digest_sha256": "70990abacdcd9b50067338182fc0e4925840f8d3fca22e639e8302822cf72a56",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "RBI CMS Team (rbiteamcms@rbi.org.in)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:012",
+      "node_type": "EMAIL_EVENT",
+      "label": "[20-Oct-2026] Bank Escalation Support Apology & Active Review",
+      "digest_sha256": "638f6910785b7048d8470b3730788c7b263bc720099fec60edf25a2abf5da001",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Grievance Redressal Desk (Arif P)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:013",
+      "node_type": "EMAIL_EVENT",
+      "label": "[26-Oct-2026] Final 24-Hour Notice Dispatched to Bank Leadership",
+      "digest_sha256": "e4a4e9851f55436d1fbdb279e07b054c1d7d631ae41bbab83dc4661a71db5e6a",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "escalationsupport@idfcfirstbank.com",
+          "pno@idfcfirstbank.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:014",
+      "node_type": "EMAIL_EVENT",
+      "label": "[27-Oct-2026] Bank Holding Template (Utsav Verma)",
+      "digest_sha256": "af4219868bf748502dd51593ee633416f87b8a23c6dc3f87794e6136d939a668",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "IDFC Grievance Desk (Utsav Verma)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:015",
+      "node_type": "EMAIL_EVENT",
+      "label": "[29-Oct-2026] Complainant Final 12-Hour Ultimatum Dispatched",
+      "digest_sha256": "f2827b1453e8e1abb00538b2fb101c086147955e86f0930ce71334c17eca6e58",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:016",
+      "node_type": "EMAIL_EVENT",
+      "label": "[30-Oct-2026] Bank Stalling Template & Retaliatory Inflation to INR 146428",
+      "digest_sha256": "b3a5daacb494235c2717ede15148462dd9d03028230941e0eae9d555093ab8a3",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "IDFC Grievance Desk (Muskaan S)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:017",
+      "node_type": "EMAIL_EVENT",
+      "label": "[31-Oct-2026] Complainant Sequential Rebuttal & 7 Annexures to RBI Ombudsm",
+      "digest_sha256": "1ecd71dbf88fe8c91666be5be0961097dd35249919154717ee548eb9528563fe",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFAKc0iAAA="
+      }
+    },
+    {
+      "node_id": "REC:018",
+      "node_type": "EMAIL_EVENT",
+      "label": "[04-Nov-2026] Bank PNO Retreat & Retaliatory Charge Dropped to NIL",
+      "digest_sha256": "79d449c1cdfdf437177243de438069d323f049e89fa34137baa02462682f5a44",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Grievance Desk (Akshada J)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:019",
+      "node_type": "EMAIL_EVENT",
+      "label": "[05-Nov-2026] Bank Partial Reversal Offer of INR 26118",
+      "digest_sha256": "71cfa701b4ce6e70adb4bf23c1609fc69154032fbabd8ae041ad27d2f5b6b6ea",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Grievance Desk (Akshada J)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:020",
+      "node_type": "EMAIL_EVENT",
+      "label": "[05-Nov-2026] Complainant Closure Requisition & Rejection of Token Waiver ",
+      "digest_sha256": "4497846d2ca5812469adfccd5530634243d9412d934cf7fc457dca4238395a19",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFC7WuZAAA="
+      }
+    },
+    {
+      "node_id": "REC:021",
+      "node_type": "EMAIL_EVENT",
+      "label": "[05-Nov-2026] Additional Submission: Bank Partial Offer Rebuttal",
+      "digest_sha256": "25b9f45903aaf7fae416b9dc9c735ba34492a00bc01569f61321515abf536692",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFC7WuaAAA="
+      }
+    },
+    {
+      "node_id": "REC:022",
+      "node_type": "EMAIL_EVENT",
+      "label": "[06-Nov-2026] Bank False KYC Deflection",
+      "digest_sha256": "cd4ffb158350be631273d6c75d904e7ea620839ae119105567b8ce546bdb2de4",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "Escalations Desk (Kasturi L)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:023",
+      "node_type": "EMAIL_EVENT",
+      "label": "[06-Nov-2026] Rebuttal to False KYC Deflection & 12h Final Notice",
+      "digest_sha256": "f832b4df3f55295b11d47a3f60601ef3985eb5a2b55756856e42eddbcf52799f",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFETwvjAAA="
+      }
+    },
+    {
+      "node_id": "REC:024",
+      "node_type": "EMAIL_EVENT",
+      "label": "[06-Nov-2026] Supplementary Evidence: Persistent Bad-Faith Stalling",
+      "digest_sha256": "dbf5f73f5fef1489c72c1fe90a11030b233dc78bfe97b765fa84fa1fb9ef965e",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFETxHGAAA="
+      }
+    },
+    {
+      "node_id": "REC:025",
+      "node_type": "EMAIL_EVENT",
+      "label": "[09-Nov-2026] RBI Clause 14(8)(e) Conciliated Settlement Order",
+      "digest_sha256": "11bc01cae658086bf1092282c8103c2253b7ca3bdb4cd7e70a36c6f2e32e9a66",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "RBI CMS Team (rbiteamcms@rbi.org.in)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:026",
+      "node_type": "EMAIL_EVENT",
+      "label": "[10-Nov-2026] Stage 1 Settlement Requisition: 72h Window",
+      "digest_sha256": "d6e5627c2025c8086c271a064cff337d71b133f70baa8e7a60894fa2ed3558ee",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFGXwHoAAA="
+      }
+    },
+    {
+      "node_id": "REC:027",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Humble Supplementary Representation & Status Submission",
+      "digest_sha256": "fcf4f707daf763a071a7aa5292614b1c9490f578acdbf1c6c0d5bc4cb158cf85",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in",
+          "cms.bonewdelhi1@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFIHZ36AAA="
+      }
+    },
+    {
+      "node_id": "REC:028",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Undeliverable: Humble Supplementary Representation",
+      "digest_sha256": "5b990f6c1a6eecbb566f2724bf8eba225a8a3c026d534587ab07d5233f5fe551",
+      "metadata": {
+        "direction": "BOUNCED_DROPPED",
+        "sender": "Microsoft Outlook",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFIHKS9AAA="
+      }
+    },
+    {
+      "node_id": "REC:029",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Undeliverable: Humble Supplementary Representation",
+      "digest_sha256": "a8f82ec0785f28e7d915b2f87e36e3a99c25d9d1c096e39d89a49bd093e87717",
+      "metadata": {
+        "direction": "BOUNCED_DROPPED",
+        "sender": "postmaster@idfcfirstbank.com",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFIHKS_AAA="
+      }
+    },
+    {
+      "node_id": "REC:030",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Undeliverable: Humble Supplementary Representation",
+      "digest_sha256": "14426a8f5e2ef3a7e7a519bdd4b13811a558b141fe83b551dc1314ca1b9671b7",
+      "metadata": {
+        "direction": "BOUNCED_DROPPED",
+        "sender": "postmaster@idfcfirstbank.com",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFIHKTAAAA="
+      }
+    },
+    {
+      "node_id": "REC:031",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Resent Humble Supplementary Representation",
+      "digest_sha256": "275623870655f58006d4ea6b3b5126c3ed69398ca4a38499f58acfac28c91a8c",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFIHZ37AAA="
+      }
+    },
+    {
+      "node_id": "REC:032",
+      "node_type": "EMAIL_EVENT",
+      "label": "[13-Nov-2026] Remediated Visual Docket Dispatched (Zero-Bounce EML)",
+      "digest_sha256": "6c42666f48c53ebd3ade83ccb9175f777b91c3b2b4c8d4db77da615aab4475de",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "N/A"
+      }
+    },
+    {
+      "node_id": "REC:033",
+      "node_type": "EMAIL_EVENT",
+      "label": "[19-Nov-2026] Stage 2 Default Notice & Secondary Representation",
+      "digest_sha256": "a881833f3e0ab555a89ff59cde5b2cde8a1d76549496a3cb37a101b588a54247",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFL13NZAAA="
+      }
+    },
+    {
+      "node_id": "REC:034",
+      "node_type": "EMAIL_EVENT",
+      "label": "[19-Nov-2026] Acknowledgement of Complaint N202627014025914",
+      "digest_sha256": "0b6977278361d937f8047f05d546813eac73eedde76cf7ebe335b5459538e8ba",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "RBI CMS Team (rbiteamcms@rbi.org.in)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFL1np-AAA="
+      }
+    },
+    {
+      "node_id": "REC:035",
+      "node_type": "EMAIL_EVENT",
+      "label": "[23-Nov-2026] Bank Leadership Notice: Zero-Balance Closure Requisition",
+      "digest_sha256": "763f40742900eba3339b2a7c2ecb14398bb86489d9fbe0e637639de8271cb1b2",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "pno@idfcfirstbank.com",
+          "ceo@idfcfirstbank.com",
+          "compliance@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFOuxWCAAA="
+      }
+    },
+    {
+      "node_id": "REC:036",
+      "node_type": "EMAIL_EVENT",
+      "label": "[23-Nov-2026] Undeliverable: Bank Leadership Notice",
+      "digest_sha256": "78f2c7ccb8e88bba03e06a9ac64f7b0cf462ade61a6a578fb47c30fc35e79cca",
+      "metadata": {
+        "direction": "BOUNCED_DROPPED",
+        "sender": "Microsoft Outlook",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFOuo-aAAA="
+      }
+    },
+    {
+      "node_id": "REC:037",
+      "node_type": "EMAIL_EVENT",
+      "label": "[23-Nov-2026] Formal Evidentiary Representation under Clause 15",
+      "digest_sha256": "a297c2fd5ae31088e530ae2427efc4bef4d1486021594ce4108a63bf3134b0af",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFOuxWDAAA="
+      }
+    },
+    {
+      "node_id": "REC:038",
+      "node_type": "EMAIL_EVENT",
+      "label": "[23-Nov-2026] Bank Automated Intake Receipt (Case # 1173794506)",
+      "digest_sha256": "653cef3f9029d686a2ad158c23e99cb3453813e5263283564cc05ccc63b229c9",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "IDFC FIRST Bank (no-reply@idfcfirstbank.com)",
+        "recipients": [
+          "tuli@vanquishnutrition.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFOuo-iAAA="
+      }
+    },
+    {
+      "node_id": "REC:039",
+      "node_type": "EMAIL_EVENT",
+      "label": "[25-Nov-2026] Closure of Duplicate Complaint N202627014025914",
+      "digest_sha256": "f497a36aefa60878f5efe1c7eabc0c9992dc31ee096097b0cd2fb5827a3e9a04",
+      "metadata": {
+        "direction": "RECEIVED",
+        "sender": "RBI CMS Team (rbiteamcms@rbi.org.in)",
+        "recipients": [
+          "tuli@vanquishnutrition.com",
+          "vipul.raj@idfcfirst.bank.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEMAAAvIjNOVMfMSb_zCuvgPSFMAAFQZT3rAAA="
+      }
+    },
+    {
+      "node_id": "REC:040",
+      "node_type": "EMAIL_EVENT",
+      "label": "[25-Nov-2026] Follow-Up Requisition for Internal Netting & Zero-Balance Cl",
+      "digest_sha256": "0041d5a794c3db72643a394a84cd4e45d2d93f7966537b4712e8a054846682a5",
+      "metadata": {
+        "direction": "QUARANTINED_DRAFT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "ceo@idfcfirstbank.com",
+          "pno@idfcfirstbank.com",
+          "secretarial@idfcfirstbank.com"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEPAAAvIjNOVMfMSb_zCuvgPSFMAAFQxRzaAAA="
+      }
+    },
+    {
+      "node_id": "REC:041",
+      "node_type": "EMAIL_EVENT",
+      "label": "[25-Nov-2026] Formal Delinking of Duplicate & Clause 15 Enforcement Petiti",
+      "digest_sha256": "9073a4d919baf818e4e1b3beac4111d69e9d1d4c37d0c1a7accdd24034e2e1ba",
+      "metadata": {
+        "direction": "SENT",
+        "sender": "Vishal Tuli",
+        "recipients": [
+          "crpc@rbi.org.in"
+        ],
+        "m365_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEJAAAvIjNOVMfMSb_zCuvgPSFMAAFQyw5qAAA="
+      }
+    },
+    {
+      "node_id": "DRAFT_NODAL_REJOINDER",
+      "node_type": "DRAFT",
+      "label": "Formal Legal Representation to IDFC Nodal / PNO Desk",
+      "metadata": {
+        "target": "nodal"
+      }
+    },
+    {
+      "node_id": "DRAFT_RBI_PETITION",
+      "node_type": "DRAFT",
+      "label": "Formal Clause 15 Non-Implementation Petition to RBI CRPC",
+      "metadata": {
+        "target": "rbi"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "source_id": "EXHIBIT:010",
+      "target_id": "REC:001",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:002",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:003",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:004",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:005",
+      "target_id": "REC:006",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:007",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:007",
+      "target_id": "REC:008",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:006",
+      "target_id": "REC:010",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:011",
+      "target_id": "REC:016",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:009",
+      "target_id": "REC:017",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:027",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:027",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:027",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:031",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:031",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:031",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:009",
+      "target_id": "REC:032",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:033",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:033",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:033",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:033",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:005",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:006",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:008",
+      "target_id": "REC:035",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:005",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:006",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:008",
+      "target_id": "REC:037",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:040",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:040",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:040",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:040",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:001",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:002",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:003",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:004",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:005",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:006",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    },
+    {
+      "source_id": "EXHIBIT:008",
+      "target_id": "REC:041",
+      "relation": "TRANSMITTED_IN"
+    }
+  ]
+}

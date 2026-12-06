@@ -1,0 +1,76 @@
+{
+  "version": "1.1.0",
+  "updated_at_iso": "2026-11-28T00:00:00Z",
+  "rules": [
+    {
+      "id": "GOTCHA_01_BOUNCED_ADDRS",
+      "severity": "CRITICAL",
+      "rule_type": "RECIPIENT_DENYLIST",
+      "description": "Never send emails to known non-responsive or bounced addresses. Such dispatches cause delivery failure, silent drop, or administrative dead-ends.",
+      "denied_patterns": [
+        "compliance@idfcfirstbank.com",
+        "cms.bonewdelhi1@rbi.org.in",
+        "cepd@rbi.org.in"
+      ],
+      "approved_alternatives": {
+        "compliance@idfcfirstbank.com": "pno@idfcfirstbank.com / ceo@idfcfirstbank.com / secretarial@idfcfirstbank.com",
+        "cms.bonewdelhi1@rbi.org.in": "crpc@rbi.org.in",
+        "cepd@rbi.org.in": "crpc@rbi.org.in"
+      }
+    },
+    {
+      "id": "GOTCHA_02_PAYLOAD_CAP",
+      "severity": "CRITICAL",
+      "rule_type": "ATTACHMENT_SIZE_LIMIT",
+      "description": "Total combined attachment size must strictly never exceed 4.5 MB (4,500,000 bytes) due to RBI CMS portal and corporate mail relay payload drop thresholds.",
+      "max_bytes": 4500000,
+      "remediation": "Compress PDFs or deliver secondary exhibits via registered SHA-256 annexure citations."
+    },
+    {
+      "id": "GOTCHA_03_NO_DUPLICATE_CMS",
+      "severity": "CRITICAL",
+      "rule_type": "PROCEDURAL_BAR",
+      "description": "Never file a duplicate CMS complaint under RB-IOS 2021. Doing so triggers automatic summary rejection under Clause 10(1)(i) or Clause 12(5). Maintain all filings on primary docket 0009002746 under Clause 15 enforcement.",
+      "forbidden_clause_misuse": [
+        "RB-IOS Clause 10(1)(i) fresh filing on disposed conciliated matter",
+        "Clause 12(5) duplicate submission"
+      ],
+      "mandated_procedure": "Delinked Clause 15 non-implementation petition filed with CRPC citing primary docket 0009002746."
+    },
+    {
+      "id": "GOTCHA_04_UNILATERAL_BANK_HOLD",
+      "severity": "HIGH",
+      "rule_type": "TIMELINE_INTERPRETATION",
+      "description": "The date 02-Dec-2026 is an internal, unilateral bank hold date (Case 1173794506) and MUST NEVER be acknowledged or treated as an agreed extension or grace period. All date representations must be checked against normalized regex.",
+      "date_patterns": [
+        "02-dec-2026",
+        "2026-12-02",
+        "02/12/2026",
+        "2/12/2026",
+        "december 2, 2026",
+        "december 02, 2026",
+        "2nd december 2026"
+      ],
+      "prohibited_interpretations": [
+        "agreed extension",
+        "mutually granted grace period",
+        "extension of statutory tat",
+        "agreed grace",
+        "extension granted"
+      ],
+      "classification": "UNILATERAL_BANK_STALL"
+    },
+    {
+      "id": "GOTCHA_05_QUARANTINED_DRAFT",
+      "severity": "CRITICAL",
+      "rule_type": "DRAFT_QUARANTINE",
+      "description": "Unsent draft AFQxRzaAAA= on M365 is permanently quarantined due to premature grace date drift and unverified citations ('RB-IOS 2026', 'RBI-PROPERTY-PENALTY-2023'). It must never be sent or treated as active on-record.",
+      "quarantined_message_id": "AAMkAGVmZDBkYmY1LWM5M2QtNDZlNi1iNDFiLWVmZjI4M2YzY2ViNwBGAAAAAAA1TZtTqNXFTZxUFzQgujhtBwAvIjNOVMfMSb_zCuvgPSFMAAAAAAEPAAAvIjNOVMfMSb_zCuvgPSFMAAFQxRzaAAA=",
+      "unverified_citations": [
+        "RB-IOS 2026",
+        "RBI-PROPERTY-PENALTY-2023"
+      ],
+      "status": "QUARANTINED"
+    }
+  ]
+}

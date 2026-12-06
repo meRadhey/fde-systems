@@ -1,0 +1,28 @@
+{
+  "service": "vqlake",
+  "version": "1.0.0",
+  "slo_targets": [
+    {
+      "name": "double_entry_ledger_integrity",
+      "metric": "vqlake_double_entry_equality_ratio",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "100% of journal transactions must balance: sum(debits) == sum(credits) in integer paisa."
+    },
+    {
+      "name": "zero_float_compliance",
+      "metric": "vqlake_zero_float_ast_compliance",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "Zero floating-point arithmetic permitted in monetary pathways."
+    },
+    {
+      "name": "zoho_invoice_reconciliation_ratio",
+      "metric": "vqlake_zoho_invoice_recon_ratio",
+      "target_percent": 99.9,
+      "window_days": 7,
+      "description": "99.9% of WhatsApp SSOT orders must reconcile against Zoho Books tax invoices."
+    }
+  ],
+  "archetype": "B: Signal/Pattern Engine"
+}

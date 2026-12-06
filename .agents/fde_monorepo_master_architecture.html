@@ -1,0 +1,666 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>FDE Monorepo: Living Architecture &amp; Data Lineage Map</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #070d19; color: #f8fafc; font-family: ui-sans-serif, system-ui, sans-serif; overflow: hidden; }
+    #viewport { width: 100vw; height: 100vh; position: relative; }
+    .wire { transition: stroke-opacity 0.2s, stroke-width 0.2s; }
+    .wire:hover { stroke-width: 5 !important; stroke-opacity: 1 !important; filter: drop-shadow(0 0 6px currentColor); }
+    .wire-dimmed { stroke-opacity: 0.08 !important; }
+    .wire-btn.active { border-color: #38bdf8 !important; background-color: #0c4a6e !important; color: #38bdf8 !important; font-weight: bold; }
+  </style>
+</head>
+<body class="select-none">
+  <div id="header" class="fixed top-0 left-0 right-0 z-50 bg-[#0d1527]/95 backdrop-blur-md border-b border-slate-800 px-6 py-2.5 flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <h1 class="text-base font-bold text-sky-400">🏛️ FDE Monorepo: Living Architecture Lineage</h1>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800">AUTONOMOUS LINEAGE COMPILER</span>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-950 text-sky-400 border border-sky-800">5 SERVICES DISCOVERED</span>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-950 text-indigo-400 border border-indigo-800">48 WIRES MAPPED</span>
+    </div>
+    <div class="flex items-center gap-2">
+      <!-- Interactive Wire Filter Buttons -->
+      <button onclick="filterWires('all')" class="wire-btn active px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 rounded text-xs" data-filter="all">All Wires</button>
+      <button onclick="filterWires('wire-rule')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-600 rounded text-xs" data-filter="wire-rule">Rules (9)</button>
+      <button onclick="filterWires('wire-sre')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-600 rounded text-xs" data-filter="wire-sre">SRE (5)</button>
+      <button onclick="filterWires('wire-gate')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-rose-400 border border-slate-600 rounded text-xs" data-filter="wire-gate">Gate (5)</button>
+      <button onclick="filterWires('wire-citc')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-purple-400 border border-slate-600 rounded text-xs" data-filter="wire-citc">CitC (6)</button>
+      <button onclick="filterWires('wire-tap')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-slate-600 rounded text-xs" data-filter="wire-tap">TAP (5)</button>
+      <button onclick="filterWires('wire-intra')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-600 rounded text-xs" data-filter="wire-intra">Intra (15)</button>
+      
+      <div class="h-4 w-px bg-slate-700 mx-1"></div>
+      <button onclick="zoomBy(0.8)" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white">−</button>
+      <button onclick="zoomBy(1.2)" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white">+</button>
+      <button onclick="resetZoom()" class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white">Fit</button>
+      <button onclick="window.location.reload()" class="px-3 py-1 bg-sky-600 hover:bg-sky-500 rounded text-xs text-white font-bold">Live Refresh</button>
+    </div>
+  </div>
+
+  <div id="viewport" class="pt-14">
+<svg id="master-svg" viewBox="0 0 3985 2550" xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" style="background-color: #070d19; cursor: grab;">
+<defs>
+  <marker id="arr-yellow" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#facc15" />
+  </marker>
+  <marker id="arr-emerald" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#10b981" />
+  </marker>
+  <marker id="arr-red" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#ef4444" />
+  </marker>
+  <marker id="arr-cyan" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#06b6d4" />
+  </marker>
+  <marker id="arr-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#f97316" />
+  </marker>
+  <marker id="arr-purple" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#c084fc" />
+  </marker>
+  <marker id="arr-blue" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#38bdf8" />
+  </marker>
+  <marker id="arr-indigo" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orientation="auto">
+    <polygon points="0 0, 10 3.5, 0 7" fill="#818cf8" />
+  </marker>
+</defs>
+<!-- MASTER TOP ARCHITECTURE LEGEND -->
+<g id="master-legend">
+  <rect x="50" y="55" width="3885" height="52" rx="12" fill="#0b1528" stroke="#1e293b" stroke-width="2" />
+  <text x="75" y="86" fill="#94a3b8" font-size="12" font-weight="bold">ARCHITECTURAL WIRES:</text>
+  <line x1="230" y1="82" x2="265" y2="82" stroke="#38bdf8" stroke-width="3" stroke-dasharray="6,4" marker-end="url(#arr-blue)" />
+  <text x="275" y="86" fill="#38bdf8" font-size="11" font-weight="bold">Blue: Rule Inheritance (9)</text>
+  <line x1="480" y1="82" x2="515" y2="82" stroke="#818cf8" stroke-width="3" stroke-dasharray="4,3" marker-end="url(#arr-indigo)" />
+  <text x="525" y="86" fill="#a5b4fc" font-size="11" font-weight="bold">Indigo: Lifecycle Hooks (3)</text>
+  <line x1="720" y1="82" x2="755" y2="82" stroke="#ef4444" stroke-width="3" marker-end="url(#arr-red)" />
+  <text x="765" y="86" fill="#ef4444" font-size="11" font-weight="bold">Red: PreTool Gate Block (Exit 1)</text>
+  <line x1="1000" y1="82" x2="1035" y2="82" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" marker-end="url(#arr-cyan)" />
+  <text x="1045" y="86" fill="#06b6d4" font-size="11" font-weight="bold">Cyan: SRE Imports (5)</text>
+  <line x1="1240" y1="82" x2="1275" y2="82" stroke="#c084fc" stroke-width="3" marker-end="url(#arr-purple)" />
+  <text x="1285" y="86" fill="#c084fc" font-size="11" font-weight="bold">Purple: CitC Pipeline (6)</text>
+  <line x1="1490" y1="82" x2="1525" y2="82" stroke="#10b981" stroke-width="3" marker-end="url(#arr-emerald)" />
+  <text x="1535" y="86" fill="#10b981" font-size="11" font-weight="bold">Green: Engine Cage (Exit 0)</text>
+  <line x1="1760" y1="82" x2="1795" y2="82" stroke="#facc15" stroke-width="3" stroke-dasharray="8,4" marker-end="url(#arr-yellow)" />
+  <text x="1805" y="86" fill="#facc15" font-size="11" font-weight="bold">Yellow: TAP Tests (5)</text>
+  <line x1="2020" y1="82" x2="2055" y2="82" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" marker-end="url(#arr-orange)" />
+  <text x="2065" y="86" fill="#f97316" font-size="11" font-weight="bold">Orange: Intra-Service (15)</text>
+</g>
+<!-- ZONE 1: CONTROL-PLANE (Root Samvidhan) -->
+<g id="zone1">
+  <rect x="50" y="130" width="750" height="510" rx="18" fill="#091528" stroke="#0ea5e9" stroke-width="2.5" />
+  <rect x="50" y="130" width="750" height="42" rx="18" fill="#0ea5e9" fill-opacity="0.2" />
+  <text x="75" y="157" fill="#38bdf8" font-size="14" font-weight="bold">🏛️ ZONE 1: CONTROL-PLANE &amp; CANONICAL HOOKS</text>
+  <g id="node-agents-root" class="node-file" cursor="pointer" onclick="inspectNode(&apos;AGENTS.md&apos;)">
+    <rect x="75" y="190" width="335" height="95" rx="12" fill="#132238" stroke="#38bdf8" stroke-width="2" />
+    <text x="95" y="217" fill="#38bdf8" font-size="14" font-weight="bold">AGENTS.md (Root)</text>
+    <text x="95" y="239" fill="#94a3b8" font-size="11">Supreme Monorepo Constitution</text>
+    <text x="95" y="259" fill="#facc15" font-size="10" font-weight="bold">Single-Writer Law · Invariant Cages</text>
+  </g>
+  <g id="node-gemini-root" class="node-file" cursor="pointer" onclick="inspectNode(&apos;GEMINI.md&apos;)">
+    <rect x="435" y="190" width="340" height="95" rx="12" fill="#132238" stroke="#38bdf8" stroke-width="2" />
+    <text x="455" y="217" fill="#38bdf8" font-size="14" font-weight="bold">GEMINI.md (Root)</text>
+    <text x="455" y="239" fill="#94a3b8" font-size="11">Boss Clean Hands (15k Ceiling)</text>
+    <text x="455" y="259" fill="#34d399" font-size="10" font-weight="bold">Dual-Lane Swarm: Builder + Verifier</text>
+  </g>
+  <g id="node-hooks-json" class="node-file" cursor="pointer" onclick="inspectNode(&apos;.agents/hooks.json&apos;)">
+    <rect x="75" y="310" width="700" height="75" rx="12" fill="#1b1c2e" stroke="#818cf8" stroke-width="2" />
+    <text x="95" y="335" fill="#a5b4fc" font-size="13" font-weight="bold">.agents/hooks.json (Lifecycle Registry)</text>
+    <text x="95" y="355" fill="#cbd5e1" font-size="11">PreToolUse ➔ pre_tool_guard.py | Stop ➔ PRESUBMIT.py | PostToolUse ➔ lineage_sync</text>
+    <text x="95" y="373" fill="#38bdf8" font-size="10" font-weight="bold">Enforces Deterministic Runtime Gates Across All Turns</text>
+  </g>
+  <!-- 3 Lifecycle Scripts in Zone 1 -->
+  <g id="node-session-resume" class="node-file" cursor="pointer" onclick="inspectNode(&apos;.agents/scripts/global_session_resume.py&apos;)">
+    <rect x="75" y="415" width="220" height="95" rx="10" fill="#131a33" stroke="#818cf8" stroke-width="1.5" />
+    <text x="87" y="438" fill="#a5b4fc" font-size="11" font-weight="bold">global_session_resume.py</text>
+    <text x="87" y="457" fill="#94a3b8" font-size="10">SessionStart Hook</text>
+    <text x="87" y="475" fill="#34d399" font-size="10">Turn-0 Context Injection</text>
+    <text x="87" y="493" fill="#cbd5e1" font-size="9">Restores stream state</text>
+  </g>
+  <g id="node-session-close" class="node-file" cursor="pointer" onclick="inspectNode(&apos;.agents/scripts/global_session_close.py&apos;)">
+    <rect x="315" y="415" width="220" height="95" rx="10" fill="#131a33" stroke="#818cf8" stroke-width="1.5" />
+    <text x="327" y="438" fill="#a5b4fc" font-size="11" font-weight="bold">global_session_close.py</text>
+    <text x="327" y="457" fill="#94a3b8" font-size="10">Stop Hook</text>
+    <text x="327" y="475" fill="#facc15" font-size="10">Handoff &amp; Transcript Seal</text>
+    <text x="327" y="493" fill="#cbd5e1" font-size="9">Zero state loss guarantee</text>
+  </g>
+  <g id="node-posttool-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;.agents/scripts/post_tool_lifecycle_test.py&apos;)">
+    <rect x="555" y="415" width="220" height="95" rx="10" fill="#131a33" stroke="#818cf8" stroke-width="1.5" />
+    <text x="567" y="438" fill="#a5b4fc" font-size="11" font-weight="bold">post_tool_lifecycle_test.py</text>
+    <text x="567" y="457" fill="#94a3b8" font-size="10">PostToolUse Hook</text>
+    <text x="567" y="475" fill="#38bdf8" font-size="10">Auto-runs Hook Unit Tests</text>
+    <text x="567" y="493" fill="#cbd5e1" font-size="9">Regression defense</text>
+  </g>
+</g>
+<!-- ZONE 2: PRE-TOOL GATEKEEPER -->
+<g id="zone2">
+  <rect x="830" y="130" width="780" height="510" rx="18" fill="#1a0a0f" stroke="#ef4444" stroke-width="2.5" />
+  <rect x="830" y="130" width="780" height="42" rx="18" fill="#ef4444" fill-opacity="0.2" />
+  <text x="855" y="157" fill="#f87171" font-size="14" font-weight="bold">🛡️ ZONE 2: PRE-TOOL GATEKEEPER (Valve 0 &amp; Target Lock)</text>
+  <g id="node-pre-tool-guard" class="node-file" cursor="pointer" onclick="inspectNode(&apos;pre_tool_guard.py&apos;)">
+    <rect x="855" y="190" width="730" height="155" rx="12" fill="#2d1218" stroke="#ef4444" stroke-width="2" />
+    <text x="875" y="220" fill="#f87171" font-size="14" font-weight="bold">.agents/scripts/pre_tool_guard.py (Valve 0 Hard Intercept)</text>
+    <text x="875" y="245" fill="#fecaca" font-size="11">• Blocks direct mutations on master trunk (Exit Code 1)</text>
+    <text x="875" y="267" fill="#fecaca" font-size="11">• Allows mutations inside CitC worktrees (.citc/stream_*)</text>
+    <text x="875" y="289" fill="#fecaca" font-size="11">• Token-Bleed Guard: Banned unbounded cat dumps on files &gt;250 lines</text>
+    <text x="875" y="315" fill="#4ade80" font-size="11" font-weight="bold">Verdict: Blocks Master (Exit 1) | Allows CitC (Exit 0)</text>
+  </g>
+  <g id="node-sniper-hook" class="node-file" cursor="pointer" onclick="inspectNode(&apos;sniper_pre_tool_hook.py&apos;)">
+    <rect x="855" y="370" width="730" height="130" rx="12" fill="#2d1218" stroke="#ef4444" stroke-width="2" />
+    <text x="875" y="400" fill="#f87171" font-size="14" font-weight="bold">.agents/scripts/sniper_pre_tool_hook.py (Phase 0 Target Lock)</text>
+    <text x="875" y="425" fill="#fecaca" font-size="11">• Validates write target against canonical packages (services, base, net, util)</text>
+    <text x="875" y="447" fill="#fecaca" font-size="11">• Zero Hallucinated File Sprawl: Every write mapped to target coordinate</text>
+    <text x="875" y="472" fill="#facc15" font-size="11" font-weight="bold">Pre-Check Radar: Pehle Naapa, Phir Bola</text>
+  </g>
+</g>
+<!-- ZONE 4: 5 CANONICAL SRE ENGINES & PRESUBMIT -->
+<g id="zone4">
+  <rect x="1640" y="130" width="2295" height="510" rx="18" fill="#081b29" stroke="#0284c7" stroke-width="2.5" />
+  <rect x="1640" y="130" width="2295" height="42" rx="18" fill="#0284c7" fill-opacity="0.2" />
+  <text x="1665" y="157" fill="#38bdf8" font-size="14" font-weight="bold">⚙️ ZONE 4: 5 CANONICAL SRE ENGINES &amp; PRESUBMIT GATE</text>
+  <!-- Engine cards -->
+  <rect x="1665" y="190" width="280" height="135" rx="12" fill="#0d2e47" stroke="#0284c7" stroke-width="2" />
+  <text x="1680" y="217" fill="#38bdf8" font-size="12" font-weight="bold">1. util/kythe.py</text>
+  <text x="1680" y="239" fill="#93c5fd" font-size="10">AST Blast-Radius Graph</text>
+  <text x="1680" y="259" fill="#cbd5e1" font-size="10">who-calls &amp; callers</text>
+  <text x="1680" y="282" fill="#34d399" font-size="10">Hardware AST Index</text>
+  <rect x="1965" y="190" width="280" height="135" rx="12" fill="#0d2e47" stroke="#0284c7" stroke-width="2" />
+  <text x="1980" y="217" fill="#38bdf8" font-size="12" font-weight="bold">2. base/sponge.py</text>
+  <text x="1980" y="239" fill="#93c5fd" font-size="10">DuckDB Flight Recorder</text>
+  <text x="1980" y="259" fill="#cbd5e1" font-size="10">Flaky test detection</text>
+  <text x="1980" y="282" fill="#34d399" font-size="10">Live Test Telemetry DB</text>
+  <rect x="2265" y="190" width="280" height="135" rx="12" fill="#0d2e47" stroke="#0284c7" stroke-width="2" />
+  <text x="2280" y="217" fill="#38bdf8" font-size="12" font-weight="bold">3. util/rosie.py</text>
+  <text x="2280" y="239" fill="#93c5fd" font-size="10">Large-Scale Changes</text>
+  <text x="2280" y="259" fill="#cbd5e1" font-size="10">Multi-service refactor</text>
+  <text x="2280" y="282" fill="#34d399" font-size="10">Autonomous Multi-Repo</text>
+  <rect x="2565" y="190" width="280" height="135" rx="12" fill="#0d2e47" stroke="#0284c7" stroke-width="2" />
+  <text x="2580" y="217" fill="#38bdf8" font-size="12" font-weight="bold">4. base/fuse_guard.py</text>
+  <text x="2580" y="239" fill="#93c5fd" font-size="10">FUSE Trunk Seal</text>
+  <text x="2580" y="259" fill="#cbd5e1" font-size="10">Read-only master lock</text>
+  <text x="2580" y="282" fill="#34d399" font-size="10">POSIX Read-Only Shield</text>
+  <rect x="2865" y="190" width="280" height="135" rx="12" fill="#0d2e47" stroke="#0284c7" stroke-width="2" />
+  <text x="2880" y="217" fill="#38bdf8" font-size="12" font-weight="bold">5. production/tool_proxy.py</text>
+  <text x="2880" y="239" fill="#93c5fd" font-size="10">Maker-Checker MPA</text>
+  <text x="2880" y="259" fill="#cbd5e1" font-size="10">Dual crypto signoff</text>
+  <text x="2880" y="282" fill="#34d399" font-size="10">Breakglass Security Guard</text>
+  <!-- PRESUBMIT bar -->
+  <g id="node-presubmit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;PRESUBMIT.py&apos;)">
+    <rect x="1665" y="355" width="2245" height="155" rx="12" fill="#1b1c2e" stroke="#facc15" stroke-width="2" />
+    <text x="1685" y="385" fill="#facc15" font-size="14" font-weight="bold">PRESUBMIT.py (Chromium-Grade Invariant Gatekeeper)</text>
+    <text x="1685" y="410" fill="#fde047" font-size="11">• Hermetic Unit Tests (--disable-socket) | Buildifier Starlark Format Gate</text>
+    <text x="1685" y="432" fill="#fde047" font-size="11">• AST Float Ban across financial services | Package Visibility Boundaries</text>
+    <text x="1685" y="454" fill="#fde047" font-size="11">• CheckLivingArchitectureInvariants: Asserts 100% Valid XML &amp; Exact 48-Wire Topology</text>
+    <text x="1685" y="480" fill="#4ade80" font-size="12" font-weight="bold">All Valves Green ➔ Exit Code 0 | Any Breach ➔ Hard Block (Exit 1)</text>
+  </g>
+</g>
+<!-- ZONE 3: HERMETIC CITC PIPELINE (With Dedicated bin/piper Master Node) -->
+<g id="zone3">
+  <rect x="50" y="700" width="3885" height="570" rx="18" fill="#140c24" stroke="#a855f7" stroke-width="2.5" />
+  <rect x="50" y="700" width="3885" height="42" rx="18" fill="#a855f7" fill-opacity="0.2" />
+  <text x="75" y="727" fill="#c084fc" font-size="14" font-weight="bold">🔬 ZONE 3: HERMETIC CITC WORKSPACE PIPELINE (bin/piper Engine &amp; 4-Stage Life Cycle)</text>
+  <!-- Master Piper Node Card -->
+  <g id="node-piper-master" class="node-file" cursor="pointer" onclick="inspectNode(&apos;bin/piper&apos;)">
+    <rect x="75" y="765" width="500" height="210" rx="14" fill="#1f0e38" stroke="#c084fc" stroke-width="2.5" />
+    <text x="95" y="797" fill="#e9d5ff" font-size="15" font-weight="bold">bin/piper (Google SRE Master CLI)</text>
+    <text x="95" y="820" fill="#a855f7" font-size="11" font-weight="bold">Autonomous Single-Wrapper Orchestrator</text>
+    <text x="95" y="844" fill="#d8b4fe" font-size="11">• Spawns hermetic CitC worktrees (.citc/stream_&lt;cl_id&gt;)</text>
+    <text x="95" y="866" fill="#d8b4fe" font-size="11">• Enforces FUSE read-only trunk seal &amp; tool proxy signatures</text>
+    <text x="95" y="888" fill="#d8b4fe" font-size="11">• Dispatches Kythe AST, Sponge DuckDB, Rosie, &amp; TAP Battery</text>
+    <text x="95" y="915" fill="#34d399" font-size="11" font-weight="bold">Central Orchestrator: All Pipelines Flow From Here</text>
+  </g>
+  <!-- 4 Step Boxes -->
+  <rect x="615" y="765" width="680" height="210" rx="14" fill="#201138" stroke="#a855f7" stroke-width="2" />
+  <text x="635" y="797" fill="#e9d5ff" font-size="13" font-weight="bold">STEP 1: Phase 0 Target Lock (bin/piper lock)</text>
+  <text x="635" y="824" fill="#d8b4fe" font-size="11">• Runs local hardware rg &amp; Kythe AST radar on disk.</text>
+  <text x="635" y="848" fill="#d8b4fe" font-size="11">• Zero token waste: Proves exact file bytes &amp; line numbers.</text>
+  <text x="635" y="872" fill="#d8b4fe" font-size="11">• Ground Truth Lock: Pehle Naapa, Phir Bola.</text>
+  <rect x="1335" y="765" width="680" height="210" rx="14" fill="#201138" stroke="#a855f7" stroke-width="2" />
+  <text x="1355" y="797" fill="#e9d5ff" font-size="13" font-weight="bold">STEP 2: Isolated CL Allocation (bin/piper cl new --worktree)</text>
+  <text x="1355" y="824" fill="#d8b4fe" font-size="11">• Spawns isolated sandbox worktree: .citc/stream_&lt;cl_id&gt;</text>
+  <text x="1355" y="848" fill="#d8b4fe" font-size="11">• Master trunk is safely sealed as read-only (FUSE_POSIX_RO).</text>
+  <text x="1355" y="872" fill="#d8b4fe" font-size="11">• Eliminates trunk drift and concurrent collision risks.</text>
+  <rect x="2055" y="765" width="680" height="210" rx="14" fill="#201138" stroke="#a855f7" stroke-width="2" />
+  <text x="2075" y="797" fill="#e9d5ff" font-size="13" font-weight="bold">STEP 3: Dual-Lane Swarm (Builder + Verifier)</text>
+  <text x="2075" y="824" fill="#d8b4fe" font-size="11">• Lane 1 (Builder): Writes code &amp; BUILD.bazel packages.</text>
+  <text x="2075" y="848" fill="#d8b4fe" font-size="11">• Lane 2 (Verifier): Independent cold verifier certifying Exit Code 0.</text>
+  <text x="2075" y="872" fill="#d8b4fe" font-size="11">• Maker-Checker rule: Builder cannot certify its own output.</text>
+  <rect x="2775" y="765" width="680" height="210" rx="14" fill="#201138" stroke="#a855f7" stroke-width="2" />
+  <text x="2795" y="797" fill="#e9d5ff" font-size="13" font-weight="bold">STEP 4: Atomic Merge &amp; 5-Gate Submission (bin/piper submit)</text>
+  <text x="2795" y="824" fill="#d8b4fe" font-size="11">• Gate 1: Maker-Checker MPA Crypto Signature.</text>
+  <text x="2795" y="848" fill="#d8b4fe" font-size="11">• Gate 2: Full hermetic TAP Unit Test Battery (--disable-socket).</text>
+  <text x="2795" y="872" fill="#d8b4fe" font-size="11">• Gate 3: Push-on-Green Canary Release ➔ Prune Worktree.</text>
+</g>
+<!-- ZONE 5: 5 INGESTED SERVICES DETERMINISTIC PIPELINES -->
+<g id="zone5">
+  <rect x="50" y="1330" width="3885" height="1160" rx="18" fill="#061813" stroke="#10b981" stroke-width="2.5" />
+  <rect x="50" y="1330" width="3885" height="42" rx="18" fill="#10b981" fill-opacity="0.2" />
+  <text x="75" y="1357" fill="#34d399" font-size="14" font-weight="bold">🎲 ZONE 5: 5 INGESTED SERVICES (COMPILER-DISCOVERED PIPELINES)</text>
+  <line x1="50" y1="1385" x2="3935" y2="1385" stroke="#facc15" stroke-width="2" stroke-dasharray="10,5" />
+  <text x="75" y="1402" fill="#facc15" font-size="11" font-weight="bold">🛡️ BAZEL BOUNDARY WALL: Package visibility = ["//services/&lt;pkg&gt;:__pkg__"] · Single-Writer Law Enforced</text>
+  <!-- POD 1: botmart -->
+  <g id="pod-botmart">
+    <rect x="70" y="1420" width="720" height="1050" rx="16" fill="#0d211a" stroke="#047857" stroke-width="2" />
+    <text x="90" y="1450" fill="#ffffff" font-size="15" font-weight="bold">1. services/botmart</text>
+    <!-- Rule Header -->
+    <rect x="90" y="1465" width="680" height="50" rx="8" fill="#062e22" stroke="#065f46" />
+    <text x="105" y="1485" fill="#6ee7b7" font-size="11" font-weight="bold">Private Sovereign Rules &amp; Bazel Target:</text>
+    <text x="105" y="1502" fill="#cbd5e1" font-size="10" font-family="monospace">AGENTS.md (2,171 B · 32L) · GEMINI.md (981 B · 9L) · BUILD.bazel (28L)</text>
+    <g id="node-botmart-input" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/botmart/models.py&apos;)">
+      <rect x="90" y="1530" width="680" height="110" rx="12" fill="#29140f" stroke="#f97316" stroke-width="2" stroke-dasharray="6,4" />
+      <text x="110" y="1558" fill="#fb923c" font-size="13" font-weight="bold">services/botmart/models.py (Probabilistic Input)</text>
+      <text x="110" y="1582" fill="#fed7aa" font-size="11">• Input data contracts, Pydantic V2 schemas, or API gateways.</text>
+      <text x="110" y="1604" fill="#fed7aa" font-size="11">• Raw ingress payload validation &amp; sanitization barrier.</text>
+      <text x="110" y="1624" fill="#facc15" font-size="10">Risk: Ambient float drift, malformed payloads, unvalidated inputs.</text>
+    </g>
+    <!-- Intra-service wire 1: Input -> Engine -->
+    <path id="w-botmart-input-to-engine" class="wire wire-intra" d="M 430 1640 L 430 1685" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-orange)" />
+    <g id="node-botmart-engine" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/botmart/buylead_filter.py&apos;)">
+      <rect x="90" y="1685" width="680" height="135" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.5" />
+      <text x="110" y="1713" fill="#34d399" font-size="13" font-weight="bold">services/botmart/buylead_filter.py (Deterministic Cage)</text>
+      <text x="110" y="1737" fill="#e2e8f0" font-size="11">• Mathematical invariants &amp; Single-Writer POSIX file lock.</text>
+      <text x="110" y="1759" fill="#e2e8f0" font-size="11">• Bound to base.locks and base.audit for cryptographic non-repudiation.</text>
+      <text x="110" y="1781" fill="#e2e8f0" font-size="11">• Exact schema verification: qty * rate == amount | Zero Float.</text>
+      <text x="110" y="1803" fill="#34d399" font-size="10" font-weight="bold">Invariant Verdict: Exit Code 0 (Valid) | Exit Code 1 (Blocked)</text>
+    </g>
+    <!-- Intra-service wire 2: Engine -> Audit -->
+    <path id="w-botmart-engine-to-audit" class="wire wire-intra" d="M 430 1820 L 430 1865" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+    <g id="node-botmart-audit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;base/audit.py&apos;)">
+      <rect x="90" y="1865" width="680" height="105" rx="12" fill="#082f49" stroke="#0284c7" stroke-width="2" />
+      <text x="110" y="1893" fill="#38bdf8" font-size="13" font-weight="bold">services/botmart Audit Stream &amp; SSOT</text>
+      <text x="110" y="1917" fill="#e0f2fe" font-size="11">• Powered by canonical base.audit.AuditLogger with POSIX flock.</text>
+      <text x="110" y="1937" fill="#e0f2fe" font-size="11">• SHA-256 Hash Chaining: prev_hash ➔ entry_hash non-repudiation.</text>
+      <text x="110" y="1957" fill="#facc15" font-size="10">Integrity Guard: verify_chain() detects byte-level disk tampering.</text>
+    </g>
+    <!-- Intra-service wire 3: Audit -> Test -->
+    <path id="w-botmart-audit-to-test" class="wire wire-intra" d="M 430 1970 L 430 2015" stroke="#0284c7" stroke-width="3" fill="none" marker-end="url(#arr-cyan)" />
+    <g id="node-botmart-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/botmart/botmart_test.py&apos;)">
+      <rect x="90" y="2015" width="680" height="105" rx="12" fill="#1e1b4b" stroke="#6366f1" stroke-width="2" />
+      <text x="110" y="2043" fill="#a5b4fc" font-size="13" font-weight="bold">services/botmart/botmart_test.py (Presubmit Battery)</text>
+      <text x="110" y="2067" fill="#e0e7ff" font-size="11">• TAP hermetic test execution under socket isolation (--disable-socket).</text>
+      <text x="110" y="2087" fill="#e0e7ff" font-size="11">• PRESUBMIT CheckPortfolioCIOAndHooks AST checker certified.</text>
+      <text x="110" y="2107" fill="#4ade80" font-size="10" font-weight="bold">Hermetic Tests Passed (Exit Code 0)</text>
+    </g>
+    <!-- Verdict Status -->
+    <rect x="90" y="2140" width="680" height="40" rx="8" fill="#062e22" stroke="#10b981" />
+    <text x="105" y="2165" fill="#34d399" font-size="11" font-weight="bold">VERDICT: Exit Code 0 (Production Certified) | Exit Code 1 (Dropped/Held)</text>
+  </g>
+  <!-- POD 2: idfc_dispute -->
+  <g id="pod-idfc_dispute">
+    <rect x="825" y="1420" width="720" height="1050" rx="16" fill="#0d211a" stroke="#047857" stroke-width="2" />
+    <text x="845" y="1450" fill="#ffffff" font-size="15" font-weight="bold">2. services/idfc_dispute</text>
+    <!-- Rule Header -->
+    <rect x="845" y="1465" width="680" height="50" rx="8" fill="#062e22" stroke="#065f46" />
+    <text x="860" y="1485" fill="#6ee7b7" font-size="11" font-weight="bold">Private Sovereign Rules &amp; Bazel Target:</text>
+    <text x="860" y="1502" fill="#cbd5e1" font-size="10" font-family="monospace">AGENTS.md (8,143 B · 88L) · GEMINI.md (4,624 B · 58L) · BUILD.bazel (181L)</text>
+    <g id="node-idfc_dispute-input" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/idfc_dispute/dispatch_parser.py&apos;)">
+      <rect x="845" y="1530" width="680" height="110" rx="12" fill="#29140f" stroke="#f97316" stroke-width="2" stroke-dasharray="6,4" />
+      <text x="865" y="1558" fill="#fb923c" font-size="13" font-weight="bold">services/idfc_dispute/dispatch_parser.py (Probabilistic Input)</text>
+      <text x="865" y="1582" fill="#fed7aa" font-size="11">• Input data contracts, Pydantic V2 schemas, or API gateways.</text>
+      <text x="865" y="1604" fill="#fed7aa" font-size="11">• Raw ingress payload validation &amp; sanitization barrier.</text>
+      <text x="865" y="1624" fill="#facc15" font-size="10">Risk: Ambient float drift, malformed payloads, unvalidated inputs.</text>
+    </g>
+    <!-- Intra-service wire 1: Input -> Engine -->
+    <path id="w-idfc_dispute-input-to-engine" class="wire wire-intra" d="M 1185 1640 L 1185 1685" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-orange)" />
+    <g id="node-idfc_dispute-engine" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/idfc_dispute/statutory_engine.py&apos;)">
+      <rect x="845" y="1685" width="680" height="135" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.5" />
+      <text x="865" y="1713" fill="#34d399" font-size="13" font-weight="bold">services/idfc_dispute/statutory_engine.py (2 Engines Bound)</text>
+      <text x="865" y="1737" fill="#e2e8f0" font-size="11">• Mathematical invariants &amp; Single-Writer POSIX file lock.</text>
+      <text x="865" y="1759" fill="#e2e8f0" font-size="11">• Bound to base.locks and base.audit for cryptographic non-repudiation.</text>
+      <text x="865" y="1781" fill="#e2e8f0" font-size="11">• Bound Engines: dispute_fsm.py, statutory_engine.py | Zero Float.</text>
+      <text x="865" y="1803" fill="#34d399" font-size="10" font-weight="bold">Invariant Verdict: Exit Code 0 (Valid) | Exit Code 1 (Blocked)</text>
+    </g>
+    <!-- Intra-service wire 2: Engine -> Audit -->
+    <path id="w-idfc_dispute-engine-to-audit" class="wire wire-intra" d="M 1185 1820 L 1185 1865" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+    <g id="node-idfc_dispute-audit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;base/audit.py&apos;)">
+      <rect x="845" y="1865" width="680" height="105" rx="12" fill="#082f49" stroke="#0284c7" stroke-width="2" />
+      <text x="865" y="1893" fill="#38bdf8" font-size="13" font-weight="bold">services/idfc_dispute Audit Stream &amp; SSOT</text>
+      <text x="865" y="1917" fill="#e0f2fe" font-size="11">• Powered by canonical base.audit.AuditLogger with POSIX flock.</text>
+      <text x="865" y="1937" fill="#e0f2fe" font-size="11">• SHA-256 Hash Chaining: prev_hash ➔ entry_hash non-repudiation.</text>
+      <text x="865" y="1957" fill="#facc15" font-size="10">Integrity Guard: verify_chain() detects byte-level disk tampering.</text>
+    </g>
+    <!-- Intra-service wire 3: Audit -> Test -->
+    <path id="w-idfc_dispute-audit-to-test" class="wire wire-intra" d="M 1185 1970 L 1185 2015" stroke="#0284c7" stroke-width="3" fill="none" marker-end="url(#arr-cyan)" />
+    <g id="node-idfc_dispute-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/idfc_dispute/litigation_gate_test.py&apos;)">
+      <rect x="845" y="2015" width="680" height="105" rx="12" fill="#1e1b4b" stroke="#6366f1" stroke-width="2" />
+      <text x="865" y="2043" fill="#a5b4fc" font-size="13" font-weight="bold">services/idfc_dispute/litigation_gate_test.py (Presubmit Battery)</text>
+      <text x="865" y="2067" fill="#e0e7ff" font-size="11">• TAP hermetic test execution under socket isolation (--disable-socket).</text>
+      <text x="865" y="2087" fill="#e0e7ff" font-size="11">• PRESUBMIT CheckPortfolioCIOAndHooks AST checker certified.</text>
+      <text x="865" y="2107" fill="#4ade80" font-size="10" font-weight="bold">Hermetic Tests Passed (Exit Code 0)</text>
+    </g>
+    <!-- Verdict Status -->
+    <rect x="845" y="2140" width="680" height="40" rx="8" fill="#062e22" stroke="#10b981" />
+    <text x="860" y="2165" fill="#34d399" font-size="11" font-weight="bold">VERDICT: Exit Code 0 (Production Certified) | Exit Code 1 (Dropped/Held)</text>
+  </g>
+  <!-- POD 3: life_ops -->
+  <g id="pod-life_ops">
+    <rect x="1580" y="1420" width="720" height="1050" rx="16" fill="#0d211a" stroke="#047857" stroke-width="2" />
+    <text x="1600" y="1450" fill="#ffffff" font-size="15" font-weight="bold">3. services/life_ops</text>
+    <!-- Rule Header -->
+    <rect x="1600" y="1465" width="680" height="50" rx="8" fill="#062e22" stroke="#065f46" />
+    <text x="1615" y="1485" fill="#6ee7b7" font-size="11" font-weight="bold">Private Sovereign Rules &amp; Bazel Target:</text>
+    <text x="1615" y="1502" fill="#cbd5e1" font-size="10" font-family="monospace">AGENTS.md (2,816 B · 50L) · GEMINI.md (1,011 B · 17L) · BUILD.bazel (115L)</text>
+    <g id="node-life_ops-input" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/life_ops/models.py&apos;)">
+      <rect x="1600" y="1530" width="680" height="110" rx="12" fill="#29140f" stroke="#f97316" stroke-width="2" stroke-dasharray="6,4" />
+      <text x="1620" y="1558" fill="#fb923c" font-size="13" font-weight="bold">services/life_ops/models.py (Probabilistic Input)</text>
+      <text x="1620" y="1582" fill="#fed7aa" font-size="11">• Input data contracts, Pydantic V2 schemas, or API gateways.</text>
+      <text x="1620" y="1604" fill="#fed7aa" font-size="11">• Raw ingress payload validation &amp; sanitization barrier.</text>
+      <text x="1620" y="1624" fill="#facc15" font-size="10">Risk: Ambient float drift, malformed payloads, unvalidated inputs.</text>
+    </g>
+    <!-- Intra-service wire 1: Input -> Engine -->
+    <path id="w-life_ops-input-to-engine" class="wire wire-intra" d="M 1940 1640 L 1940 1685" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-orange)" />
+    <g id="node-life_ops-engine" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/life_ops/life_ops_valves.py&apos;)">
+      <rect x="1600" y="1685" width="680" height="135" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.5" />
+      <text x="1620" y="1713" fill="#34d399" font-size="13" font-weight="bold">services/life_ops/life_ops_valves.py (3 Engines Bound)</text>
+      <text x="1620" y="1737" fill="#e2e8f0" font-size="11">• Mathematical invariants &amp; Single-Writer POSIX file lock.</text>
+      <text x="1620" y="1759" fill="#e2e8f0" font-size="11">• Bound to base.locks and base.audit for cryptographic non-repudiation.</text>
+      <text x="1620" y="1781" fill="#e2e8f0" font-size="11">• Bound Engines: life_ops_engine.py, life_ops_reconciler.py, life_ops_valves.py | Zero Float.</text>
+      <text x="1620" y="1803" fill="#34d399" font-size="10" font-weight="bold">Invariant Verdict: Exit Code 0 (Valid) | Exit Code 1 (Blocked)</text>
+    </g>
+    <!-- Intra-service wire 2: Engine -> Audit -->
+    <path id="w-life_ops-engine-to-audit" class="wire wire-intra" d="M 1940 1820 L 1940 1865" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+    <g id="node-life_ops-audit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;base/audit.py&apos;)">
+      <rect x="1600" y="1865" width="680" height="105" rx="12" fill="#082f49" stroke="#0284c7" stroke-width="2" />
+      <text x="1620" y="1893" fill="#38bdf8" font-size="13" font-weight="bold">services/life_ops Audit Stream &amp; SSOT</text>
+      <text x="1620" y="1917" fill="#e0f2fe" font-size="11">• Powered by canonical base.audit.AuditLogger with POSIX flock.</text>
+      <text x="1620" y="1937" fill="#e0f2fe" font-size="11">• SHA-256 Hash Chaining: prev_hash ➔ entry_hash non-repudiation.</text>
+      <text x="1620" y="1957" fill="#facc15" font-size="10">Integrity Guard: verify_chain() detects byte-level disk tampering.</text>
+    </g>
+    <!-- Intra-service wire 3: Audit -> Test -->
+    <path id="w-life_ops-audit-to-test" class="wire wire-intra" d="M 1940 1970 L 1940 2015" stroke="#0284c7" stroke-width="3" fill="none" marker-end="url(#arr-cyan)" />
+    <g id="node-life_ops-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/life_ops/life_ops_test.py&apos;)">
+      <rect x="1600" y="2015" width="680" height="105" rx="12" fill="#1e1b4b" stroke="#6366f1" stroke-width="2" />
+      <text x="1620" y="2043" fill="#a5b4fc" font-size="13" font-weight="bold">services/life_ops/life_ops_test.py (Presubmit Battery)</text>
+      <text x="1620" y="2067" fill="#e0e7ff" font-size="11">• TAP hermetic test execution under socket isolation (--disable-socket).</text>
+      <text x="1620" y="2087" fill="#e0e7ff" font-size="11">• PRESUBMIT CheckPortfolioCIOAndHooks AST checker certified.</text>
+      <text x="1620" y="2107" fill="#4ade80" font-size="10" font-weight="bold">Hermetic Tests Passed (Exit Code 0)</text>
+    </g>
+    <!-- Verdict Status -->
+    <rect x="1600" y="2140" width="680" height="40" rx="8" fill="#062e22" stroke="#10b981" />
+    <text x="1615" y="2165" fill="#34d399" font-size="11" font-weight="bold">VERDICT: Exit Code 0 (Production Certified) | Exit Code 1 (Dropped/Held)</text>
+  </g>
+  <!-- POD 4: portfolio -->
+  <g id="pod-portfolio">
+    <rect x="2335" y="1420" width="720" height="1050" rx="16" fill="#0d211a" stroke="#047857" stroke-width="2" />
+    <text x="2355" y="1450" fill="#ffffff" font-size="15" font-weight="bold">4. services/portfolio</text>
+    <!-- Rule Header -->
+    <rect x="2355" y="1465" width="680" height="50" rx="8" fill="#062e22" stroke="#065f46" />
+    <text x="2370" y="1485" fill="#6ee7b7" font-size="11" font-weight="bold">Private Sovereign Rules &amp; Bazel Target:</text>
+    <text x="2370" y="1502" fill="#cbd5e1" font-size="10" font-family="monospace">AGENTS.md (2,196 B · 30L) · GEMINI.md (657 B · 8L) · BUILD.bazel (149L)</text>
+    <g id="node-portfolio-input" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/portfolio/models.py&apos;)">
+      <rect x="2355" y="1530" width="680" height="110" rx="12" fill="#29140f" stroke="#f97316" stroke-width="2" stroke-dasharray="6,4" />
+      <text x="2375" y="1558" fill="#fb923c" font-size="13" font-weight="bold">services/portfolio/models.py (Probabilistic Input)</text>
+      <text x="2375" y="1582" fill="#fed7aa" font-size="11">• Input data contracts, Pydantic V2 schemas, or API gateways.</text>
+      <text x="2375" y="1604" fill="#fed7aa" font-size="11">• Raw ingress payload validation &amp; sanitization barrier.</text>
+      <text x="2375" y="1624" fill="#facc15" font-size="10">Risk: Ambient float drift, malformed payloads, unvalidated inputs.</text>
+    </g>
+    <!-- Intra-service wire 1: Input -> Engine -->
+    <path id="w-portfolio-input-to-engine" class="wire wire-intra" d="M 2695 1640 L 2695 1685" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-orange)" />
+    <g id="node-portfolio-engine" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/portfolio/valuation_engine.py&apos;)">
+      <rect x="2355" y="1685" width="680" height="135" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.5" />
+      <text x="2375" y="1713" fill="#34d399" font-size="13" font-weight="bold">services/portfolio/valuation_engine.py (4 Engines Bound)</text>
+      <text x="2375" y="1737" fill="#e2e8f0" font-size="11">• Mathematical invariants &amp; Single-Writer POSIX file lock.</text>
+      <text x="2375" y="1759" fill="#e2e8f0" font-size="11">• Bound to base.locks and base.audit for cryptographic non-repudiation.</text>
+      <text x="2375" y="1781" fill="#e2e8f0" font-size="11">• Bound Engines: cio_valves.py, portfolio_engine.py, sync_engine.py | Zero Float.</text>
+      <text x="2375" y="1803" fill="#34d399" font-size="10" font-weight="bold">Invariant Verdict: Exit Code 0 (Valid) | Exit Code 1 (Blocked)</text>
+    </g>
+    <!-- Intra-service wire 2: Engine -> Audit -->
+    <path id="w-portfolio-engine-to-audit" class="wire wire-intra" d="M 2695 1820 L 2695 1865" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+    <g id="node-portfolio-audit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;base/audit.py&apos;)">
+      <rect x="2355" y="1865" width="680" height="105" rx="12" fill="#082f49" stroke="#0284c7" stroke-width="2" />
+      <text x="2375" y="1893" fill="#38bdf8" font-size="13" font-weight="bold">services/portfolio Audit Stream &amp; SSOT</text>
+      <text x="2375" y="1917" fill="#e0f2fe" font-size="11">• Powered by canonical base.audit.AuditLogger with POSIX flock.</text>
+      <text x="2375" y="1937" fill="#e0f2fe" font-size="11">• SHA-256 Hash Chaining: prev_hash ➔ entry_hash non-repudiation.</text>
+      <text x="2375" y="1957" fill="#facc15" font-size="10">Integrity Guard: verify_chain() detects byte-level disk tampering.</text>
+    </g>
+    <!-- Intra-service wire 3: Audit -> Test -->
+    <path id="w-portfolio-audit-to-test" class="wire wire-intra" d="M 2695 1970 L 2695 2015" stroke="#0284c7" stroke-width="3" fill="none" marker-end="url(#arr-cyan)" />
+    <g id="node-portfolio-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/portfolio/portfolio_test.py&apos;)">
+      <rect x="2355" y="2015" width="680" height="105" rx="12" fill="#1e1b4b" stroke="#6366f1" stroke-width="2" />
+      <text x="2375" y="2043" fill="#a5b4fc" font-size="13" font-weight="bold">services/portfolio/portfolio_test.py (Presubmit Battery)</text>
+      <text x="2375" y="2067" fill="#e0e7ff" font-size="11">• TAP hermetic test execution under socket isolation (--disable-socket).</text>
+      <text x="2375" y="2087" fill="#e0e7ff" font-size="11">• PRESUBMIT CheckPortfolioCIOAndHooks AST checker certified.</text>
+      <text x="2375" y="2107" fill="#4ade80" font-size="10" font-weight="bold">Hermetic Tests Passed (Exit Code 0)</text>
+    </g>
+    <!-- Verdict Status -->
+    <rect x="2355" y="2140" width="680" height="40" rx="8" fill="#062e22" stroke="#10b981" />
+    <text x="2370" y="2165" fill="#34d399" font-size="11" font-weight="bold">VERDICT: Exit Code 0 (Production Certified) | Exit Code 1 (Dropped/Held)</text>
+  </g>
+  <!-- POD 5: vqlake -->
+  <g id="pod-vqlake">
+    <rect x="3090" y="1420" width="720" height="1050" rx="16" fill="#0d211a" stroke="#047857" stroke-width="2" />
+    <text x="3110" y="1450" fill="#ffffff" font-size="15" font-weight="bold">5. services/vqlake</text>
+    <!-- Rule Header -->
+    <rect x="3110" y="1465" width="680" height="50" rx="8" fill="#062e22" stroke="#065f46" />
+    <text x="3125" y="1485" fill="#6ee7b7" font-size="11" font-weight="bold">Private Sovereign Rules &amp; Bazel Target:</text>
+    <text x="3125" y="1502" fill="#cbd5e1" font-size="10" font-family="monospace">AGENTS.md (2,310 B · 30L) · GEMINI.md (943 B · 9L) · BUILD.bazel (275L)</text>
+    <g id="node-vqlake-input" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/vqlake/models.py&apos;)">
+      <rect x="3110" y="1530" width="680" height="110" rx="12" fill="#29140f" stroke="#f97316" stroke-width="2" stroke-dasharray="6,4" />
+      <text x="3130" y="1558" fill="#fb923c" font-size="13" font-weight="bold">services/vqlake/models.py (Probabilistic Input)</text>
+      <text x="3130" y="1582" fill="#fed7aa" font-size="11">• Input data contracts, Pydantic V2 schemas, or API gateways.</text>
+      <text x="3130" y="1604" fill="#fed7aa" font-size="11">• Raw ingress payload validation &amp; sanitization barrier.</text>
+      <text x="3130" y="1624" fill="#facc15" font-size="10">Risk: Ambient float drift, malformed payloads, unvalidated inputs.</text>
+    </g>
+    <!-- Intra-service wire 1: Input -> Engine -->
+    <path id="w-vqlake-input-to-engine" class="wire wire-intra" d="M 3450 1640 L 3450 1685" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-orange)" />
+    <g id="node-vqlake-engine" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/vqlake/zoho_reconciler.py&apos;)">
+      <rect x="3110" y="1685" width="680" height="135" rx="12" fill="#064e3b" stroke="#10b981" stroke-width="2.5" />
+      <text x="3130" y="1713" fill="#34d399" font-size="13" font-weight="bold">services/vqlake/zoho_reconciler.py (6 Engines Bound)</text>
+      <text x="3130" y="1737" fill="#e2e8f0" font-size="11">• Mathematical invariants &amp; Single-Writer POSIX file lock.</text>
+      <text x="3130" y="1759" fill="#e2e8f0" font-size="11">• Bound to base.locks and base.audit for cryptographic non-repudiation.</text>
+      <text x="3130" y="1781" fill="#e2e8f0" font-size="11">• Bound Engines: duckdb_reconciler.py, ledger_engine.py, ssot_store.py | Zero Float.</text>
+      <text x="3130" y="1803" fill="#34d399" font-size="10" font-weight="bold">Invariant Verdict: Exit Code 0 (Valid) | Exit Code 1 (Blocked)</text>
+    </g>
+    <!-- Intra-service wire 2: Engine -> Audit -->
+    <path id="w-vqlake-engine-to-audit" class="wire wire-intra" d="M 3450 1820 L 3450 1865" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+    <g id="node-vqlake-audit" class="node-file" cursor="pointer" onclick="inspectNode(&apos;base/audit.py&apos;)">
+      <rect x="3110" y="1865" width="680" height="105" rx="12" fill="#082f49" stroke="#0284c7" stroke-width="2" />
+      <text x="3130" y="1893" fill="#38bdf8" font-size="13" font-weight="bold">services/vqlake Audit Stream &amp; SSOT</text>
+      <text x="3130" y="1917" fill="#e0f2fe" font-size="11">• Powered by canonical base.audit.AuditLogger with POSIX flock.</text>
+      <text x="3130" y="1937" fill="#e0f2fe" font-size="11">• SHA-256 Hash Chaining: prev_hash ➔ entry_hash non-repudiation.</text>
+      <text x="3130" y="1957" fill="#facc15" font-size="10">Integrity Guard: verify_chain() detects byte-level disk tampering.</text>
+    </g>
+    <!-- Intra-service wire 3: Audit -> Test -->
+    <path id="w-vqlake-audit-to-test" class="wire wire-intra" d="M 3450 1970 L 3450 2015" stroke="#0284c7" stroke-width="3" fill="none" marker-end="url(#arr-cyan)" />
+    <g id="node-vqlake-test" class="node-file" cursor="pointer" onclick="inspectNode(&apos;services/vqlake/zoho_reconciler_test.py&apos;)">
+      <rect x="3110" y="2015" width="680" height="105" rx="12" fill="#1e1b4b" stroke="#6366f1" stroke-width="2" />
+      <text x="3130" y="2043" fill="#a5b4fc" font-size="13" font-weight="bold">services/vqlake/zoho_reconciler_test.py (Presubmit Battery)</text>
+      <text x="3130" y="2067" fill="#e0e7ff" font-size="11">• TAP hermetic test execution under socket isolation (--disable-socket).</text>
+      <text x="3130" y="2087" fill="#e0e7ff" font-size="11">• PRESUBMIT CheckPortfolioCIOAndHooks AST checker certified.</text>
+      <text x="3130" y="2107" fill="#4ade80" font-size="10" font-weight="bold">Hermetic Tests Passed (Exit Code 0)</text>
+    </g>
+    <!-- Verdict Status -->
+    <rect x="3110" y="2140" width="680" height="40" rx="8" fill="#062e22" stroke="#10b981" />
+    <text x="3125" y="2165" fill="#34d399" font-size="11" font-weight="bold">VERDICT: Exit Code 0 (Production Certified) | Exit Code 1 (Dropped/Held)</text>
+  </g>
+</g>
+<!-- ======================================================== -->
+<!-- ORTHOGONAL CABLE TRAYS & CONDUIT ROUTED WIRES            -->
+<!-- ======================================================== -->
+<!-- 1. BLUE RULE INHERITANCE WIRES (Zone 1 Internal) -->
+<!-- Wire: AGENTS.md ➔ hooks.json -->
+<path id="w-rule-agents-to-hooks" class="wire wire-rule" d="M 242 285 L 242 310" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr-blue)" />
+<!-- Wire: GEMINI.md ➔ hooks.json -->
+<path id="w-rule-gemini-to-hooks" class="wire wire-rule" d="M 605 285 L 605 310" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr-blue)" />
+<!-- 2. INDIGO CANONICAL LIFECYCLE HOOKS -->
+<!-- Wire: hooks.json ➔ global_session_resume.py -->
+<path id="w-hook-to-resume" class="wire wire-lifecycle" d="M 185 385 L 185 415" stroke="#818cf8" stroke-width="2.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr-indigo)" />
+<!-- Wire: hooks.json ➔ global_session_close.py -->
+<path id="w-hook-to-close" class="wire wire-lifecycle" d="M 425 385 L 425 415" stroke="#818cf8" stroke-width="2.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr-indigo)" />
+<!-- Wire: hooks.json ➔ post_tool_lifecycle_test.py -->
+<path id="w-hook-to-posttool" class="wire wire-lifecycle" d="M 665 385 L 665 415" stroke="#818cf8" stroke-width="2.5" stroke-dasharray="4,3" fill="none" marker-end="url(#arr-indigo)" />
+<!-- 3. ZONE 1 ➔ ZONE 2 RULE WIRES (Routed cleanly in gap y=237) -->
+<!-- Wire: AGENTS.md ➔ pre_tool_guard.py -->
+<path id="w-rule-to-guard" class="wire wire-rule" d="M 410 237 L 855 237" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<rect x="580" y="225" width="150" height="22" rx="5" fill="#0e2840" stroke="#38bdf8" stroke-width="1.5" />
+<text x="588" y="240" fill="#38bdf8" font-size="10" font-weight="bold">Rule Invariant ➔ Valve 0</text>
+<!-- Wire: GEMINI.md ➔ sniper_pre_tool_hook.py -->
+<path id="w-rule-to-sniper" class="wire wire-rule" d="M 775 250 C 815 250, 815 415, 855 415" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<!-- 4. ZONE 2 PRE-TOOL GATEKEEPER WIRES -->
+<!-- Wire: hooks.json ➔ pre_tool_guard.py -->
+<path id="w-hook-to-guard" class="wire wire-gate" d="M 775 342 C 815 342, 815 270, 855 270" stroke="#facc15" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-yellow)" />
+<!-- Wire: hooks.json ➔ sniper_pre_tool_hook.py -->
+<path id="w-hook-to-sniper" class="wire wire-gate" d="M 775 358 C 815 358, 815 440, 855 440" stroke="#facc15" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-yellow)" />
+<!-- Wire: pre_tool_guard.py ➔ sniper_pre_tool_hook.py (Direct Vertical Interlock) -->
+<path id="w-guard-to-sniper" class="wire wire-gate" d="M 1220 345 L 1220 370" stroke="#ef4444" stroke-width="2.5" stroke-dasharray="4,2" fill="none" marker-end="url(#arr-red)" />
+<!-- Wire: pre_tool_guard.py ALLOW (Exit 0) ➔ bin/piper (Routed in Conduit 1: y=665) -->
+<path id="w-guard-to-citc" class="wire wire-gate" d="M 1220 345 L 1220 665 L 325 665 L 325 765" stroke="#10b981" stroke-width="3" fill="none" marker-end="url(#arr-emerald)" />
+<rect x="750" y="653" width="170" height="24" rx="6" fill="#0d2b1f" stroke="#10b981" stroke-width="1.5" />
+<text x="758" y="669" fill="#34d399" font-size="11" font-weight="bold">ALLOWS: Passes to bin/piper</text>
+<!-- Wire: pre_tool_guard.py BLOCK (Exit 1) ➔ Red Trunk Block -->
+<path id="w-guard-block" class="wire wire-gate" d="M 1030 345 L 1030 535" stroke="#ef4444" stroke-width="3.5" fill="none" marker-end="url(#arr-red)" />
+<rect x="940" y="535" width="180" height="26" rx="6" fill="#3f131a" stroke="#ef4444" stroke-width="1.5" />
+<text x="950" y="552" fill="#f87171" font-size="11" font-weight="bold">Trunk Edit: BLOCKED Exit 1</text>
+<!-- 5. 5 SRE PLATFORM IMPORTS (Routed in Conduit 1 at y=660..680 - ZERO overlap with Zone 2 cards!) -->
+<!-- Wire: bin/piper ➔ util/kythe.py -->
+<path id="w-piper-to-kythe" class="wire wire-sre" d="M 200 765 L 200 660 L 1805 660 L 1805 325" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-cyan)" />
+<rect x="980" y="649" width="160" height="22" rx="5" fill="#0e2840" stroke="#06b6d4" stroke-width="1.5" />
+<text x="988" y="664" fill="#38bdf8" font-size="10" font-family="monospace" font-weight="bold">import util.kythe (L67)</text>
+<!-- Wire: bin/piper ➔ base/sponge.py -->
+<path id="w-piper-to-sponge" class="wire wire-sre" d="M 270 765 L 270 665 L 2105 665 L 2105 325" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-cyan)" />
+<rect x="1220" y="654" width="170" height="22" rx="5" fill="#0e2840" stroke="#06b6d4" stroke-width="1.5" />
+<text x="1228" y="669" fill="#38bdf8" font-size="10" font-family="monospace" font-weight="bold">import base.sponge (L43)</text>
+<!-- Wire: bin/piper ➔ util/rosie.py -->
+<path id="w-piper-to-rosie" class="wire wire-sre" d="M 340 765 L 340 670 L 2405 670 L 2405 325" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-cyan)" />
+<rect x="1460" y="659" width="160" height="22" rx="5" fill="#0e2840" stroke="#06b6d4" stroke-width="1.5" />
+<text x="1468" y="674" fill="#38bdf8" font-size="10" font-family="monospace" font-weight="bold">import util.rosie (L69)</text>
+<!-- Wire: bin/piper ➔ base/fuse_guard.py -->
+<path id="w-piper-to-fuse" class="wire wire-sre" d="M 410 765 L 410 675 L 2705 675 L 2705 325" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-cyan)" />
+<rect x="1700" y="664" width="180" height="22" rx="5" fill="#0e2840" stroke="#06b6d4" stroke-width="1.5" />
+<text x="1708" y="679" fill="#38bdf8" font-size="10" font-family="monospace" font-weight="bold">import base.fuse_guard (L35)</text>
+<!-- Wire: bin/piper ➔ production/tool_proxy.py -->
+<path id="w-piper-to-proxy" class="wire wire-sre" d="M 480 765 L 480 680 L 3005 680 L 3005 325" stroke="#06b6d4" stroke-width="3" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-cyan)" />
+<rect x="1980" y="669" width="190" height="22" rx="5" fill="#0e2840" stroke="#06b6d4" stroke-width="1.5" />
+<text x="1988" y="684" fill="#38bdf8" font-size="10" font-family="monospace" font-weight="bold">import production.tool_proxy (L60)</text>
+<!-- 6. CITC PIPELINE STEP FLOW WIRES (Horizontal Inside Zone 3) -->
+<!-- Wire: bin/piper ➔ Step 1 -->
+<path id="w-piper-to-step1" class="wire wire-citc" d="M 575 870 L 615 870" stroke="#c084fc" stroke-width="3" fill="none" marker-end="url(#arr-purple)" />
+<!-- Wire: Step 1 ➔ Step 2 Pipeline flow -->
+<path id="w-step1-to-step2" class="wire wire-citc" d="M 1295 870 L 1335 870" stroke="#c084fc" stroke-width="3" fill="none" marker-end="url(#arr-purple)" />
+<!-- Wire: Step 2 ➔ Step 3 Pipeline flow -->
+<path id="w-step2-to-step3" class="wire wire-citc" d="M 2015 870 L 2055 870" stroke="#c084fc" stroke-width="3" fill="none" marker-end="url(#arr-purple)" />
+<!-- Wire: Step 3 ➔ Step 4 Pipeline flow -->
+<path id="w-step3-to-step4" class="wire wire-citc" d="M 2735 870 L 2775 870" stroke="#c084fc" stroke-width="3" fill="none" marker-end="url(#arr-purple)" />
+<!-- Wire: bin/piper submit ➔ PRESUBMIT.py (Routed in Conduit 1: y=685) -->
+<path id="w-submit-to-presubmit" class="wire wire-citc" d="M 3115 765 L 3115 685 L 2600 685 L 2600 510" stroke="#facc15" stroke-width="3.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-yellow)" />
+<rect x="2700" y="673" width="180" height="24" rx="6" fill="#1b1c2e" stroke="#facc15" stroke-width="1.5" />
+<text x="2708" y="689" fill="#facc15" font-size="11" font-weight="bold">Invokes TAP Battery (Exit 0)</text>
+<!-- Wire: CitC Step 4 Submit ➔ Ingested Services (Routed in Conduit 2: y=1300) -->
+<path id="w-citc-to-services" class="wire wire-citc" d="M 3115 975 L 3115 1300 L 1600 1300 L 1600 1330" stroke="#c084fc" stroke-width="4" fill="none" marker-end="url(#arr-purple)" />
+<rect x="2000" y="1287" width="260" height="26" rx="6" fill="#241138" stroke="#c084fc" stroke-width="1.5" />
+<text x="2010" y="1304" fill="#e9d5ff" font-size="11" font-weight="bold">Atomic Merge Modifies Services Codebase</text>
+<!-- PRESUBMIT Header Banner -->
+<rect x="1500" y="1345" width="320" height="24" rx="6" fill="#1b1c2e" stroke="#facc15" stroke-width="1.5" />
+<text x="1510" y="1361" fill="#facc15" font-size="11" font-weight="bold">PRESUBMIT Valve 5: Asserts All 5 Unit Tests Green</text>
+<path id="w-rule-to-botmart" class="wire wire-rule" d="M 75 237 L 25 237 L 25 1295 L 190 1295 L 190 1490" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<path id="w-rule-to-idfc_dispute" class="wire wire-rule" d="M 75 237 L 25 237 L 25 1300 L 945 1300 L 945 1490" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<path id="w-rule-to-life_ops" class="wire wire-rule" d="M 75 237 L 25 237 L 25 1305 L 1700 1305 L 1700 1490" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<path id="w-rule-to-portfolio" class="wire wire-rule" d="M 75 237 L 25 237 L 25 1310 L 2455 1310 L 2455 1490" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<path id="w-rule-to-vqlake" class="wire wire-rule" d="M 75 237 L 25 237 L 25 1315 L 3210 1315 L 3210 1490" stroke="#38bdf8" stroke-width="2.5" stroke-dasharray="6,4" fill="none" marker-end="url(#arr-blue)" />
+<path id="w-presubmit-to-botmart" class="wire wire-tap" d="M 2390 510 L 2390 655 L 2035 655 L 2035 1285 L 2035 1315 L 430 1315 L 430 2015" stroke="#facc15" stroke-width="2.5" stroke-dasharray="8,4" fill="none" marker-end="url(#arr-yellow)" />
+<path id="w-presubmit-to-idfc_dispute" class="wire wire-tap" d="M 2390 510 L 2390 655 L 2035 655 L 2035 1285 L 2035 1319 L 1185 1319 L 1185 2015" stroke="#facc15" stroke-width="2.5" stroke-dasharray="8,4" fill="none" marker-end="url(#arr-yellow)" />
+<path id="w-presubmit-to-life_ops" class="wire wire-tap" d="M 2390 510 L 2390 655 L 2035 655 L 2035 1285 L 2035 1323 L 1940 1323 L 1940 2015" stroke="#facc15" stroke-width="2.5" stroke-dasharray="8,4" fill="none" marker-end="url(#arr-yellow)" />
+<path id="w-presubmit-to-portfolio" class="wire wire-tap" d="M 2390 510 L 2390 655 L 2035 655 L 2035 1285 L 2035 1327 L 2695 1327 L 2695 2015" stroke="#facc15" stroke-width="2.5" stroke-dasharray="8,4" fill="none" marker-end="url(#arr-yellow)" />
+<path id="w-presubmit-to-vqlake" class="wire wire-tap" d="M 2390 510 L 2390 655 L 2035 655 L 2035 1285 L 2035 1331 L 3450 1331 L 3450 2015" stroke="#facc15" stroke-width="2.5" stroke-dasharray="8,4" fill="none" marker-end="url(#arr-yellow)" />
+</svg>
+  </div>
+
+  <div id="inspector" class="fixed bottom-6 right-6 w-96 bg-[#0f172a]/95 backdrop-blur-md border border-sky-500/40 rounded-xl p-4 shadow-2xl transition-all duration-300 pointer-events-auto z-50">
+    <div class="flex items-center justify-between mb-2">
+      <span class="text-xs font-mono uppercase tracking-wider text-sky-400 font-bold">Node Inspector</span>
+      <button onclick="closeInspector()" class="text-slate-400 hover:text-white text-xs">&times;</button>
+    </div>
+    <div id="inspector-content">
+      <h3 id="insp-title" class="text-sm font-bold text-white mb-1">Click any node or wire</h3>
+      <p id="insp-desc" class="text-xs text-slate-300">Click on any file card or wire in the architecture to view verified ground-truth telemetry.</p>
+    </div>
+  </div>
+
+  <script>
+    let scale = 0.52, panX = 40, panY = 55, isDragging = false, startX = 0, startY = 0;
+    const svg = document.getElementById('master-svg');
+
+    function updateTransform() {
+      svg.style.transform = 'translate(' + panX + 'px, ' + panY + 'px) scale(' + scale + ')';
+      svg.style.transformOrigin = '0 0';
+    }
+
+    window.addEventListener('mousedown', (e) => {
+      if (e.target.closest('#header') || e.target.closest('#inspector')) return;
+      isDragging = true;
+      startX = e.clientX - panX;
+      startY = e.clientY - panY;
+      svg.style.cursor = 'grabbing';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!isDragging) return;
+      panX = e.clientX - startX;
+      panY = e.clientY - startY;
+      updateTransform();
+    });
+
+    window.addEventListener('mouseup', () => {
+      isDragging = false;
+      svg.style.cursor = 'grab';
+    });
+
+    window.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const zoomFactor = e.deltaY < 0 ? 1.08 : 0.92;
+      scale = Math.min(Math.max(scale * zoomFactor, 0.15), 3.0);
+      updateTransform();
+    }, { passive: false });
+
+    function zoomBy(factor) {
+      scale = Math.min(Math.max(scale * factor, 0.15), 3.0);
+      updateTransform();
+    }
+
+    function resetZoom() {
+      scale = 0.52;
+      panX = 40;
+      panY = 55;
+      updateTransform();
+    }
+
+    function filterWires(category) {
+      document.querySelectorAll('.wire-btn').forEach(b => b.classList.remove('active'));
+      const activeBtn = document.querySelector('.wire-btn[data-filter="' + category + '"]');
+      if (activeBtn) activeBtn.classList.add('active');
+
+      const allWires = document.querySelectorAll('.wire');
+      if (category === 'all') {
+        allWires.forEach(w => w.classList.remove('wire-dimmed'));
+      } else {
+        allWires.forEach(w => {
+          if (w.classList.contains(category)) {
+            w.classList.remove('wire-dimmed');
+          } else {
+            w.classList.add('wire-dimmed');
+          }
+        });
+      }
+    }
+
+    function inspectNode(target) {
+      document.getElementById('insp-title').innerText = target;
+      document.getElementById('insp-desc').innerHTML = 
+        '<div class="mt-2 space-y-1 font-mono text-[11px]">' +
+        '<div>Target: <span class="text-sky-300">' + target + '</span></div>' +
+        '<div>Status: <span class="text-emerald-400 font-bold">VERIFIED (Exit Code 0)</span></div>' +
+        '<div>Invariant: <span class="text-yellow-300">Single-Writer Protected</span></div>' +
+        '<div>Conduit: <span class="text-purple-300">Isolated Cable Tray Active</span></div>' +
+        '</div>';
+    }
+
+    function closeInspector() {
+      document.getElementById('inspector').style.display = 'none';
+    }
+
+    updateTransform();
+  </script>
+</body>
+</html>

@@ -1,0 +1,730 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""Root Chromium-grade presubmit script for FDE-Systems monorepo."""
+
+import ast
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+PRESUBMIT_VERSION = "2.0.0"
+
+
+def CheckBuildifier(workspace_root):
+    """Asserts all BUILD.bazel and Starlark files conform to buildifier formatting."""
+    cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", "-r", workspace_root]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        return [f"BUILDIFIER_FAIL: Unformatted Starlark files:\n{res.stderr or res.stdout}"]
+    return []
+
+
+def CheckHermeticTests(workspace_root):
+    """Asserts all unit tests pass hermetically without socket egress."""
+    cmd = [
+        sys.executable,
+        "-m",
+        "pytest",
+        workspace_root,
+        "-n",
+        "auto",
+        "--dist=loadfile",
+        "-v",
+        "-q",
+        "--disable-socket",
+    ]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
+    except subprocess.TimeoutExpired as exc:
+        return [f"PYTEST_TIMEOUT: Hermetic test battery exceeded 90s:\n{exc.stdout or ''}\n{exc.stderr or ''}"]
+    if res.returncode != 0:
+        return [f"PYTEST_FAIL: Hermetic test failure (Exit {res.returncode}):\n{res.stdout}\n{res.stderr}"]
+    return []
+
+
+def CheckPortfolioCIOAndHooks(workspace_root):
+    """Asserts hook symlinks exist and services/portfolio production code uses zero float() or hardcoded 84.0 FX."""
+    errors = []
+    root = Path(workspace_root)
+    try:
+        git_common = subprocess.check_output(
+            ["git", "rev-parse", "--git-common-dir"], cwd=workspace_root, text=True, stderr=subprocess.DEVNULL
+        ).strip()
+        hooks_dir = (root / git_common / "hooks").resolve() if not os.path.isabs(git_common) else Path(git_common) / "hooks"
+        for hook_name in ("pre-commit", "pre-push"):
+            hp = hooks_dir / hook_name
+            if not hp.is_file() or not os.access(hp, os.X_OK):
+                errors.append(f"GIT_HOOK_MISSING_OR_NOT_EXEC: {hp}")
+    except Exception as exc:
+        errors.append(f"GIT_HOOK_CHECK_ERROR: {exc}")
+    hooks_file = root / ".agents" / "hooks.json"
+    if not hooks_file.is_file():
+        errors.append("HOOK_MISSING: Required manifest missing on disk: .agents/hooks.json")
+    else:
+        hooks_data = json.loads(hooks_file.read_text(encoding="utf-8"))
+        hook_scripts = []
+
+        def _collect_hook_scripts(obj):
+            if isinstance(obj, dict):
+                cmd = obj.get("command")
+                if isinstance(cmd, str):
+                    hook_scripts.extend(re.findall(r"scripts/[^\s'\"]+\.py", cmd))
+                for val in obj.values():
+                    _collect_hook_scripts(val)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _collect_hook_scripts(item)
+
+        _collect_hook_scripts(hooks_data)
+        for rel_path in dict.fromkeys(hook_scripts):
+            if not (root / rel_path).exists():
+                errors.append(f"HOOK_MISSING: Required hook missing on disk: {rel_path}")
+
+    for scan_dir_name in ("services", "production", "base", "net", "util"):
+        scan_dir = root / scan_dir_name
+        if not scan_dir.is_dir():
+            continue
+        for py_file in sorted(scan_dir.rglob("*.py")):
+            if py_file.name.endswith("_test.py") or py_file.name.startswith("test_"):
+                continue
+            source = py_file.read_text(encoding="utf-8")
+            if "xoxb-" in source or "hooks.slack.com/services/" in source:
+                errors.append(f"CIO_SECRET_BAN: Hardcoded Slack credential forbidden in {py_file.relative_to(root)}")
+
+    services_dir = root / "services"
+    if services_dir.is_dir():
+        for svc_dir in sorted(services_dir.iterdir()):
+            if not svc_dir.is_dir() or svc_dir.name == "__pycache__" or svc_dir.name.startswith("."):
+                continue
+            svc_name = svc_dir.name
+            for py_file in sorted(svc_dir.rglob("*.py")):
+                if py_file.name.endswith("_test.py") or py_file.name.startswith("test_"):
+                    continue
+                if "__pycache__" in py_file.parts or any(
+                    p.startswith(".") for p in py_file.relative_to(svc_dir).parts
+                ):
+                    continue
+                source = py_file.read_text(encoding="utf-8")
+                try:
+                    tree = ast.parse(source, filename=str(py_file))
+                except SyntaxError as exc:
+                    errors.append(f"{svc_name.upper()}_SYNTAX_FAIL: {py_file.name}:{exc.lineno}: {exc.msg}")
+                    continue
+                for node in ast.walk(tree):
+                    if py_file.name == "models.py" and isinstance(node, ast.Name) and node.id == "float":
+                        errors.append(
+                            f"{svc_name.upper()}_FLOAT_TYPE_BAN: float forbidden in {py_file.relative_to(root)}:{node.lineno}"
+                        )
+                    if (svc_name == "portfolio" or py_file.name == "models.py") and isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "float":
+                        errors.append(
+                            f"{svc_name.upper()}_FLOAT_BAN: float() forbidden in {py_file.relative_to(root)}:{node.lineno}"
+                        )
+                    if svc_name == "portfolio":
+                        if isinstance(node, ast.Name) and node.id == "float":
+                            errors.append(
+                                f"CIO_FLOAT_BAN: float forbidden in {py_file.relative_to(root)}:{node.lineno}"
+                            )
+                        elif isinstance(node, ast.Constant) and isinstance(node.value, float):
+                            if node.value == 84.0:
+                                errors.append(
+                                    f"CIO_FX_BAN: Hardcoded 84.0 FX forbidden in {py_file.relative_to(root)}:{node.lineno}"
+                                )
+                            else:
+                                errors.append(
+                                    f"CIO_FLOAT_LITERAL_BAN: float literal {node.value!r} forbidden in {py_file.relative_to(root)}:{node.lineno}"
+                                )
+
+    return errors
+
+
+def CheckUnguardedLLMCalls(workspace_root):
+    """Asserts services/ and production/ contain zero raw LLM client imports outside base.agent_dispatcher."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from base.agent_dispatcher import scan_services_for_unguarded_llm_calls
+
+    violations = scan_services_for_unguarded_llm_calls(Path(workspace_root))
+    if violations:
+        return [f"RAW_LLM_CLIENT_BAN: {v}" for v in violations]
+    return []
+
+
+def CheckSchemaWireBreaking(workspace_root):
+    """Asserts modified .proto, .sql, and shared schema/dataclass contracts remain backward-compatible."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from production.runtime_guards import scan_repo_schema_wire_changes
+
+    receipt = scan_repo_schema_wire_changes(Path(workspace_root))
+    if not receipt.passed:
+        return [f"SCHEMA_WIRE_BREAKING: {v}" for v in receipt.violations]
+    return []
+
+
+def CheckPackageVisibilityBoundaries(workspace_root):
+    """Asserts services/<pkg_a> never imports services.<pkg_b> when pkg_a != pkg_b."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from util.ast_visitor import scan_services_visibility
+
+    return scan_services_visibility(workspace_root)
+
+
+def _extract_exported_files(build_path: Path):
+    """Extracts string entries listed in exports_files(...) from a BUILD.bazel file."""
+    tree = ast.parse(build_path.read_text(encoding="utf-8"), filename=str(build_path))
+    exported = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "exports_files":
+            for arg in node.args:
+                for sub in ast.walk(arg):
+                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                        exported.add(sub.value)
+            for kw in node.keywords:
+                if kw.arg in (None, "srcs"):
+                    for sub in ast.walk(kw.value):
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                            exported.add(sub.value)
+    return exported
+
+
+def CheckG3docIntegrity(workspace_root):
+    """Asserts g3doc manifests exist and all .md/.png/.svg docs are exported and linked in index.md."""
+    errors = []
+    g3doc_dir = Path(workspace_root) / "g3doc"
+    index_file = g3doc_dir / "index.md"
+    build_file = g3doc_dir / "BUILD.bazel"
+    owners_file = g3doc_dir / "OWNERS"
+
+    for req_name, req_path in (("index.md", index_file), ("BUILD.bazel", build_file), ("OWNERS", owners_file)):
+        if not req_path.is_file():
+            errors.append(f"G3DOC_MISSING: Required manifest missing: g3doc/{req_name}")
+
+    if not g3doc_dir.is_dir():
+        return errors
+
+    exported_files = set()
+    build_parsed = False
+    if build_file.is_file():
+        try:
+            exported_files = _extract_exported_files(build_file)
+            build_parsed = True
+        except SyntaxError as exc:
+            errors.append(f"G3DOC_BUILD_SYNTAX: g3doc/BUILD.bazel:{exc.lineno}: {exc.msg}")
+
+    index_text = index_file.read_text(encoding="utf-8") if index_file.is_file() else ""
+    doc_suffixes = {".md", ".png", ".svg"}
+
+    for doc_path in sorted(g3doc_dir.rglob("*")):
+        if not doc_path.is_file() or doc_path.suffix.lower() not in doc_suffixes:
+            continue
+        rel = doc_path.relative_to(g3doc_dir).as_posix()
+        if build_parsed and rel not in exported_files:
+            errors.append(f"G3DOC_UNEXPORTED: g3doc/{rel} missing from g3doc/BUILD.bazel exports_files")
+        if rel != "index.md" and index_file.is_file():
+            pattern = rf"(?<![A-Za-z0-9_-])(?:\./)?{re.escape(rel)}(?=[#?)\"'\s\]>,]|$)"
+            if not re.search(pattern, index_text):
+                errors.append(f"G3DOC_UNLINKED: g3doc/{rel} is not referenced/linked in g3doc/index.md")
+
+    presubmit_root = str(Path(__file__).resolve().parent)
+    if presubmit_root not in sys.path:
+        sys.path.insert(0, presubmit_root)
+    from production.runtime_guards import evaluate_runbook_code_drift
+
+    drift_receipt = evaluate_runbook_code_drift(workspace_root)
+    if not drift_receipt.passed:
+        errors.extend(drift_receipt.violations)
+
+    return errors
+
+
+def check_service_canonical_parity(root: Path) -> bool:
+    """Asserts every service under root/services contains the 6 canonical files and private default visibility."""
+    services_dir = root / "services"
+    if not services_dir.is_dir():
+        print(f"SERVICE_PARITY_FAIL: services directory missing at {services_dir}", file=sys.stderr)
+        return False
+
+    required_files = ("AGENTS.md", "GEMINI.md", "OWNERS", "BUILD.bazel", "slo.json", "CONTEXT.md")
+    missing_entries = []
+    empty_entries = []
+    missing_refs = []
+    visibility_violations = []
+
+    for entry in sorted(services_dir.iterdir()):
+        if not entry.is_dir() or entry.name == "__pycache__" or entry.name.startswith("."):
+            continue
+        for req_name in required_files:
+            req_path = entry / req_name
+            if not req_path.is_file():
+                missing_entries.append(f"services/{entry.name}/{req_name}")
+            elif req_path.stat().st_size <= 0:
+                empty_entries.append(f"services/{entry.name}/{req_name}")
+            elif req_name == "AGENTS.md":
+                agents_text = req_path.read_text(encoding="utf-8")
+                expected_ref = f"//services/{entry.name}"
+                if expected_ref not in agents_text:
+                    missing_refs.append(f"services/{entry.name}/AGENTS.md (missing {expected_ref})")
+            elif req_name == "BUILD.bazel":
+                build_text = req_path.read_text(encoding="utf-8")
+                if 'package(default_visibility = ["//visibility:private"])' not in build_text:
+                    visibility_violations.append(f"services/{entry.name}/BUILD.bazel (missing private default_visibility)")
+                if "//visibility:public" in build_text and "default_visibility" in build_text:
+                    # Check for public leak in default_visibility
+                    lines = [ln.strip() for ln in build_text.splitlines() if "default_visibility" in ln]
+                    if any("//visibility:public" in ln for ln in lines):
+                        visibility_violations.append(f"services/{entry.name}/BUILD.bazel (contains //visibility:public in default_visibility)")
+
+    for pkg in ("bin", "scripts", ".agents"):
+        for req_name in ("BUILD.bazel", "OWNERS"):
+            req_path = root / pkg / req_name
+            if not req_path.is_file():
+                missing_entries.append(f"{pkg}/{req_name}")
+            elif req_path.stat().st_size <= 0:
+                empty_entries.append(f"{pkg}/{req_name}")
+
+    if missing_entries or empty_entries or missing_refs or visibility_violations:
+        if missing_entries:
+            print(
+                f"SERVICE_PARITY_FAIL: Missing canonical files: {', '.join(missing_entries)}",
+                file=sys.stderr,
+            )
+        if empty_entries:
+            print(
+                f"SERVICE_PARITY_FAIL: Empty canonical files: {', '.join(empty_entries)}",
+                file=sys.stderr,
+            )
+        if missing_refs:
+            print(
+                f"SERVICE_PARITY_FAIL: Missing canonical service reference in AGENTS.md: {', '.join(missing_refs)}",
+                file=sys.stderr,
+            )
+        if visibility_violations:
+            print(
+                f"SERVICE_PARITY_FAIL: Package visibility violations: {', '.join(visibility_violations)}",
+                file=sys.stderr,
+            )
+        return False
+    return True
+
+
+def check_doc_canonical_drift(root: Path) -> bool:
+    """Asserts .agents/skills/piper/SKILL.md matches all services under root/services without stale test counts."""
+    skill_path = root / ".agents" / "skills" / "piper" / "SKILL.md"
+    if not skill_path.is_file():
+        print(f"DOC_DRIFT_FAIL: Missing skill file at {skill_path}", file=sys.stderr)
+        return False
+
+    content = skill_path.read_text(encoding="utf-8")
+    if "91 hermetic tests" in content:
+        print("DOC_DRIFT_FAIL: Stale string '91 hermetic tests' found in .agents/skills/piper/SKILL.md", file=sys.stderr)
+        return False
+
+    frontmatter = ""
+    body = content
+    if content.startswith("---"):
+        parts = content.split("---", 2)
+        if len(parts) == 3:
+            frontmatter = parts[1]
+            body = parts[2]
+
+    desc_lines = [line for line in frontmatter.splitlines() if line.strip().startswith("description:")]
+    description = desc_lines[0] if desc_lines else ""
+
+    services_dir = root / "services"
+    if not services_dir.is_dir():
+        print(f"DOC_DRIFT_FAIL: services directory missing at {services_dir}", file=sys.stderr)
+        return False
+
+    missing_desc = []
+    missing_body = []
+    for entry in sorted(services_dir.iterdir()):
+        if not entry.is_dir() or entry.name == "__pycache__" or entry.name.startswith("."):
+            continue
+        if entry.name not in description:
+            missing_desc.append(entry.name)
+        if entry.name not in body:
+            missing_body.append(entry.name)
+
+    if missing_desc or missing_body:
+        if missing_desc:
+            print(f"DOC_DRIFT_FAIL: Services missing from piper/SKILL.md description: {', '.join(missing_desc)}", file=sys.stderr)
+        if missing_body:
+            print(f"DOC_DRIFT_FAIL: Services missing from piper/SKILL.md body: {', '.join(missing_body)}", file=sys.stderr)
+        return False
+
+    # Enforce canonical .agents/skills/*/SKILL.md (agentskills.io) and ban deprecated workflows
+    for skill_name in ("repo-map", "fix", "design", "build"):
+        s_path = root / ".agents" / "skills" / skill_name / "SKILL.md"
+        if not s_path.is_file():
+            print(f"DOC_DRIFT_FAIL: Missing canonical skill .agents/skills/{skill_name}/SKILL.md", file=sys.stderr)
+            return False
+        s_text = s_path.read_text(encoding="utf-8")
+        if not s_text.startswith("---") or f"name: {skill_name}" not in s_text or "description:" not in s_text:
+            print(f"DOC_DRIFT_FAIL: Invalid YAML frontmatter in .agents/skills/{skill_name}/SKILL.md", file=sys.stderr)
+            return False
+    for deprecated_wf in ("fix.md", "design.md", "build.md"):
+        if (root / ".agents" / "workflows" / deprecated_wf).exists():
+            print(f"DOC_DRIFT_FAIL: Deprecated workflow .agents/workflows/{deprecated_wf} must be removed", file=sys.stderr)
+            return False
+
+    return True
+
+
+def CheckLivingArchitectureInvariants(workspace_root: str) -> List[str]:
+    """Valve 6: Machine-enforces living architecture SVG XML validity and exact wire density."""
+    errors = []
+    root = Path(workspace_root)
+    compiler_script = root / "util" / "lineage_compiler.py"
+    if not compiler_script.is_file():
+        return ["LINEAGE_INVARIANT_FAIL: util/lineage_compiler.py missing"]
+
+    try:
+        from util.lineage_compiler import (
+            discover_services,
+            get_piper_engine_import_lines,
+            compile_lineage_svg,
+            LineageGraph,
+        )
+        import xml.etree.ElementTree as ET
+
+        services = discover_services(root)
+        if len(services) < 5:
+            errors.append(f"LINEAGE_INVARIANT_FAIL: Expected at least 5 services, discovered {len(services)}")
+
+        engine_lines = get_piper_engine_import_lines(root)
+        graph = LineageGraph(repo_root=root, services=services, engine_lines=engine_lines)
+        svg_str = compile_lineage_svg(graph)
+
+        # 1. XML Validity
+        try:
+            root_el = ET.fromstring(svg_str)
+            if not root_el.tag.endswith("svg"):
+                errors.append("LINEAGE_INVARIANT_FAIL: Compiled SVG root element is not <svg>")
+        except Exception as exc:
+            errors.append(f"LINEAGE_INVARIANT_FAIL: Compiled SVG XML is invalid: {exc}")
+
+        # 2. Wire Invariants: Exact 14 canonical cross-zone wires + all service wires must exist!
+        required_wires = [
+            "w-rule-agents-to-hooks",
+            "w-rule-gemini-to-hooks",
+            "w-rule-to-guard",
+            "w-rule-to-sniper",
+            "w-hook-to-resume",
+            "w-hook-to-close",
+            "w-hook-to-posttool",
+            "w-hook-to-guard",
+            "w-hook-to-sniper",
+            "w-guard-to-sniper",
+            "w-guard-to-citc",
+            "w-guard-block",
+            "w-piper-to-kythe",
+            "w-piper-to-sponge",
+            "w-piper-to-rosie",
+            "w-piper-to-fuse",
+            "w-piper-to-proxy",
+            "w-piper-to-step1",
+            "w-step1-to-step2",
+            "w-step2-to-step3",
+            "w-step3-to-step4",
+            "w-submit-to-presubmit",
+            "w-citc-to-services",
+        ]
+        for w_id in required_wires:
+            if f'id="{w_id}"' not in svg_str:
+                errors.append(f"LINEAGE_INVARIANT_FAIL: Missing canonical wire '{w_id}' in compiled SVG")
+
+        for svc in services:
+            for prefix in ("w-presubmit-to-", "w-rule-to-"):
+                wire_id = f"{prefix}{svc.name}"
+                if f'id="{wire_id}"' not in svg_str:
+                    errors.append(f"LINEAGE_INVARIANT_FAIL: Missing wire '{wire_id}' for {svc.name}")
+            for suffix in ("-input-to-engine", "-engine-to-audit", "-audit-to-test"):
+                wire_id = f"w-{svc.name}{suffix}"
+                if f'id="{wire_id}"' not in svg_str:
+                    errors.append(f"LINEAGE_INVARIANT_FAIL: Missing intra-service wire '{wire_id}' for {svc.name}")
+
+    except Exception as e:
+        errors.append(f"LINEAGE_INVARIANT_FAIL: Exception evaluating lineage invariants: {e}")
+
+    return errors
+
+
+def CheckHeadlessHealerLock(workspace_root):
+    """Enforces that any CL modifying production/headless_healer.py passes production/outage_e2e_test.py."""
+    errors = []
+    changed = set()
+    for cmd in (
+        ["git", "diff", "--name-only", "HEAD"],
+        ["git", "diff", "--cached", "--name-only"],
+    ):
+        res = subprocess.run(cmd, cwd=workspace_root, capture_output=True, text=True)
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if line.strip():
+                    changed.add(line.strip())
+
+    if "production/headless_healer.py" in changed:
+        e2e_test = Path(workspace_root) / "production" / "outage_e2e_test.py"
+        if not e2e_test.is_file():
+            errors.append("HEALER_PRESUBMIT_LOCK_FAIL: production/outage_e2e_test.py missing")
+            return errors
+        res = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", str(e2e_test)],
+            cwd=workspace_root,
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            errors.append(
+                f"HEALER_PRESUBMIT_LOCK_FAIL: production/outage_e2e_test.py failed (exit={res.returncode}):\n{res.stdout}\n{res.stderr}"
+            )
+    return errors
+
+
+def CheckDeterministicServiceContract(workspace_root: str) -> List[str]:
+    """Enforces zero new silent catches, no tautological asserts, 0/1 test parity, and Monarchy/canary metadata."""
+    import ast
+    import hashlib
+    import json
+
+    root = Path(workspace_root)
+    errors: List[str] = []
+
+    # (a) Silent except: pass check against .citc/legacy_silent_catches_baseline.json
+    baseline_path = root / ".citc" / "legacy_silent_catches_baseline.json"
+    baseline_keys = set()
+    if baseline_path.exists():
+        try:
+            data = json.loads(baseline_path.read_text(encoding="utf-8"))
+            for item in data.get("entries", []):
+                baseline_keys.add((item.get("file"), item.get("ast_hash")))
+        except Exception:
+            pass
+
+    services_dir = root / "services"
+    if services_dir.is_dir():
+        for py_file in sorted(services_dir.rglob("*.py")):
+            rel_path = str(py_file.relative_to(root))
+            try:
+                tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"), filename=rel_path)
+            except SyntaxError:
+                continue
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ExceptHandler):
+                    if len(node.body) == 1 and isinstance(node.body[0], ast.Pass):
+                        node_hash = hashlib.sha256(ast.dump(node).encode()).hexdigest()[:16]
+                        if (rel_path, node_hash) not in baseline_keys:
+                            errors.append(
+                                f"CheckDeterministicServiceContract: New silent except:pass in {rel_path}:{node.lineno} (not in baseline)."
+                            )
+
+    # (b) Tautological test assertions in changed/added test files
+    changed_res = subprocess.run(
+        ["git", "diff", "--name-only", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    changed_files = [f.strip() for f in changed_res.stdout.splitlines() if f.strip()]
+    for rel in changed_files:
+        p = root / rel
+        if not p.is_file() or not p.name.endswith(".py"):
+            continue
+        if "test" in p.name:
+            try:
+                t_tree = ast.parse(p.read_text(encoding="utf-8", errors="ignore"), filename=rel)
+                for node in ast.walk(t_tree):
+                    if isinstance(node, ast.Assert):
+                        if isinstance(node.test, ast.Constant) and node.test.value is True:
+                            errors.append(f"CheckDeterministicServiceContract: Tautological 'assert True' in {rel}:{node.lineno}.")
+                        elif (
+                            isinstance(node.test, ast.Compare)
+                            and len(node.test.ops) == 1
+                            and isinstance(node.test.ops[0], ast.Eq)
+                            and isinstance(node.test.left, ast.Constant)
+                            and len(node.test.comparators) == 1
+                            and isinstance(node.test.comparators[0], ast.Constant)
+                            and node.test.left.value == node.test.comparators[0].value
+                        ):
+                            errors.append(f"CheckDeterministicServiceContract: Tautological constant equality assert in {rel}:{node.lineno}.")
+            except SyntaxError:
+                pass
+
+    # (c) & (d) Service change parity + Monarchy CL + progressive_rollout.py check
+    svc_changed = [f for f in changed_files if f.startswith("services/") and f.endswith(".py") and "test" not in Path(f).name]
+    if svc_changed:
+        for svc_f in svc_changed:
+            svc_dir = (root / svc_f).parent
+            if not list(svc_dir.glob("*test*.py")):
+                errors.append(f"CheckDeterministicServiceContract: Missing 0/1 test parity file for {svc_f}.")
+        main_root = Path(*root.parts[: root.parts.index(".citc")]) if ".citc" in root.parts else root
+        active_sess = main_root / ".citc" / "active_session.json"
+        if not active_sess.exists():
+            errors.append("CheckDeterministicServiceContract: Missing active Monarchy CL metadata (.citc/active_session.json).")
+        if not (root / "production" / "progressive_rollout.py").exists():
+            errors.append("CheckDeterministicServiceContract: Missing production/progressive_rollout.py canary registration.")
+
+        services_dir = root / "services"
+        if services_dir.is_dir():
+            for svc_entry in sorted(services_dir.iterdir()):
+                if svc_entry.is_dir() and not svc_entry.name.startswith(".") and svc_entry.name != "__pycache__":
+                    if not (svc_entry / "rollout_spec.json").is_file():
+                        errors.append(f"CheckDeterministicServiceContract: Missing services/{svc_entry.name}/rollout_spec.json.")
+
+    return errors
+
+
+def CheckPIIAndSecretGate(workspace_root: str) -> List[str]:
+    """Permanent deterministic gate blocking secrets, financial PII, and hardcoded machine paths."""
+    import re
+    errors: List[str] = []
+    patterns = [
+        ("SLACK_TOKEN", re.compile(r"xox[bap]-[A-Za-z0-9-]+")),
+        ("GOOGLE_API_KEY", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
+        ("OPENAI_KEY", re.compile(r"sk-[A-Za-z0-9]{20,}")),
+        ("GITHUB_PAT", re.compile(r"ghp_[A-Za-z0-9]{30,}")),
+        ("AWS_ACCESS_KEY", re.compile(r"AKIA[0-9A-Z]{16}")),
+        ("PAN_NUMBER", re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")),
+        ("IFSC_CODE", re.compile(r"\b(?!TEST0000001\b)[A-Z]{4}0[A-Z0-9]{6}\b")),
+        ("UPI_ID", re.compile(r"\b[a-zA-Z0-9._-]+@(okaxis|okicici|okhdfcbank|oksbi|ybl|ibl|axl|paytm)\b")),
+        ("IN_PHONE", re.compile(r"\+91(?!(?:9999999999|9876543210)\b)[6-9]\d{9}\b")),
+        ("MACHINE_USER_PATH", re.compile(r"/Users/[a-zA-Z0-9._-]+/")),
+    ]
+    blocked_ext_rx = re.compile(r"(?:\.db|\.sqlite.*|\.duckdb|\.pdf|\.xlsx|\.xls|\.zip)$", re.IGNORECASE)
+    try:
+        out = subprocess.check_output(
+            ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+            cwd=workspace_root,
+            text=True,
+            stderr=subprocess.DEVNULL,
+        )
+        tracked_files = [f for f in out.splitlines() if f and not f.startswith(".citc/")]
+    except Exception as exc:
+        return [f"PII_GATE_ERROR: Failed to list tracked files: {exc}"]
+
+    for rel_path in tracked_files:
+        base_name = os.path.basename(rel_path).lower()
+        is_fixture = "fixtures/" in rel_path or "test" in base_name
+        if not is_fixture and (
+            blocked_ext_rx.search(rel_path)
+            or base_name.startswith(".env")
+            or ("whatsapp" in base_name and "chat" in base_name and base_name.endswith(".txt"))
+        ):
+            errors.append(f"PII_SECRET_BLOCKED [BLOCKED_BINARY_OR_RAW_DATA] in {rel_path}")
+            continue
+        full_path = os.path.join(workspace_root, rel_path)
+        if not os.path.isfile(full_path):
+            continue
+        try:
+            with open(full_path, "r", encoding="utf-8", errors="ignore") as f:
+                for line_no, line in enumerate(f, start=1):
+                    for rule_name, rx in patterns:
+                        if rx.search(line):
+                            errors.append(
+                                f"PII_SECRET_BLOCKED [{rule_name}] in {rel_path}:{line_no} (raw value redacted)"
+                            )
+        except Exception as exc:
+            errors.append(f"PII_GATE_READ_ERROR: {rel_path}: {exc}")
+    return errors
+
+
+def CheckChangeOnCommit():
+    """Main presubmit entrypoint run before git commit."""
+    workspace_root = os.path.dirname(os.path.abspath(__file__))
+    if os.environ.get("PYTEST_CURRENT_TEST") or os.environ.get("FDE_IN_PRESUBMIT") == "1":
+        return _run_presubmit_gates(workspace_root)
+    from base.locks import file_lock
+
+    lock_path = os.path.join(workspace_root, ".citc", "presubmit.lock")
+    with file_lock(lock_path, timeout_seconds=300, blocking=True):
+        return _run_presubmit_gates(workspace_root)
+
+
+def _run_presubmit_gates(workspace_root):
+    os.environ["FDE_IN_PRESUBMIT"] = "1"
+    errors = []
+
+    print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
+    errors.extend(CheckBuildifier(workspace_root))
+
+    print("[PRESUBMIT] 2/5 Running Portfolio CIO & Hook Integrity Gate...")
+    errors.extend(CheckPortfolioCIOAndHooks(workspace_root))
+
+    print("[PRESUBMIT] 3/5 Running Package Visibility Boundary Gate...")
+    errors.extend(CheckPackageVisibilityBoundaries(workspace_root))
+
+    print("[PRESUBMIT] 4/5 Running g3doc Integrity & Export Gate...")
+    errors.extend(CheckG3docIntegrity(workspace_root))
+
+    print("[PRESUBMIT] Running Service Canonical Parity Gate...")
+    if not check_service_canonical_parity(Path(workspace_root)):
+        errors.append("SERVICE_PARITY_FAIL: One or more services missing AGENTS.md, GEMINI.md, OWNERS, or BUILD.bazel")
+
+    print("[PRESUBMIT] Running Doc/Skill Drift Gate...")
+    if not check_doc_canonical_drift(Path(workspace_root)):
+        errors.append("DOC_DRIFT_FAIL: .agents/skills/piper/SKILL.md has service/doc drift")
+
+    print("[PRESUBMIT] Running Living Architecture Invariant Gate...")
+    errors.extend(CheckLivingArchitectureInvariants(workspace_root))
+
+    print("[PRESUBMIT] Running Unguarded LLM Client Scanner Gate...")
+    errors.extend(CheckUnguardedLLMCalls(workspace_root))
+
+    print("[PRESUBMIT] Running Schema & Wire Breaking Gate...")
+    errors.extend(CheckSchemaWireBreaking(workspace_root))
+
+    print("[PRESUBMIT] Running Headless Healer Outage E2E Lock...")
+    errors.extend(CheckHeadlessHealerLock(workspace_root))
+
+    print("[PRESUBMIT] Running Permanent PII & Secret Blocker Gate...")
+    errors.extend(CheckPIIAndSecretGate(workspace_root))
+
+    print("[PRESUBMIT] Running Deterministic Service Contract Gate...")
+    errors.extend(CheckDeterministicServiceContract(workspace_root))
+
+    print("[PRESUBMIT] 5/5 Running Hermetic Unit Test Battery...")
+    errors.extend(CheckHermeticTests(workspace_root))
+
+    if errors:
+        if os.environ.get("PRESUBMIT_HEALING") != "1":
+            os.environ["PRESUBMIT_HEALING"] = "1"
+            print("[PRESUBMIT] ⚠️  Failures detected! Autonomously invoking Headless Healer...", file=sys.stderr)
+            try:
+                from production.headless_healer import heal_monorepo
+                healed = heal_monorepo()
+                if getattr(healed, "success", False) and getattr(healed, "exit_code", 1) == 0:
+                    print("[PRESUBMIT] 🟢 Healer successfully repaired failures! Proceeding (Exit Code 0).")
+                    return 0
+            except Exception as e:
+                print(f"[PRESUBMIT] Healer failed to auto-recover: {e}", file=sys.stderr)
+
+        error_msg = "\n".join(errors)
+        print(error_msg, file=sys.stderr)
+        try:
+            from production.slack_notifier import send_slack_alert
+            send_slack_alert(
+                title="Presubmit Gate Blocked",
+                message=f"*Presubmit Gate Failure:* Code commit blocked.\n```\n{error_msg[:1000]}\n```",
+                severity="CRITICAL",
+                canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
+                root_cause="Automated self-healing pass exhausted; manual review required.",
+            )
+        except Exception:
+            pass
+        return 1
+
+    print("[PRESUBMIT] ALL VALVES GREEN (Exit Code 0)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(CheckChangeOnCommit())

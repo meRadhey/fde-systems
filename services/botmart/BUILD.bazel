@@ -1,0 +1,28 @@
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "botmart",
+    srcs = [
+        "__init__.py",
+        "buylead_filter.py",
+        "intent_scorer.py",
+        "lead_sink.py",
+        "models.py",
+        "pipeline.py",
+        "slo_budget.py",
+    ],
+    deps = [
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "botmart_test",
+    srcs = ["botmart_test.py"],
+    deps = [
+        ":botmart",
+        "//base",
+        "//util",
+    ],
+)

@@ -1,0 +1,1 @@
+../.agents/scripts/pre_tool_guard.py

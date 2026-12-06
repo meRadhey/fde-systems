@@ -1,0 +1,82 @@
+{
+  "invoices": [
+    {
+      "invoice_id": "INV-2026-001",
+      "invoice_number": "SI-001",
+      "date": "2026-11-20",
+      "customer_name": "Acme Corp India",
+      "place_of_supply": "07",
+      "total": 11800.00,
+      "balance": 0.00,
+      "cgst_amount": 900.00,
+      "sgst_amount": 900.00,
+      "igst_amount": 0.00,
+      "status": "paid",
+      "billing_address": {
+        "address": "Connaught Place",
+        "city": "New Delhi",
+        "state": "Delhi",
+        "zip": "110001"
+      },
+      "line_items": [
+        {
+          "item_id": "ITEM-101",
+          "name": "Enterprise FDE Support",
+          "quantity": 10,
+          "rate": 1000.00,
+          "amount": 10000.00
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1800.00,
+          "amount": 1800.00
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-002",
+      "invoice_number": "SI-002",
+      "date": "2026-11-21",
+      "customer_name": "Beta Logistics Pvt Ltd",
+      "place_of_supply": "27",
+      "total": 5900.00,
+      "balance": 5900.00,
+      "cgst_amount": 0.00,
+      "sgst_amount": 0.00,
+      "igst_amount": 900.00,
+      "status": "sent",
+      "billing_address": {
+        "address": "Andheri East",
+        "city": "Mumbai",
+        "state": "Maharashtra",
+        "zip": "400069"
+      },
+      "line_items": [
+        {
+          "item_id": "ITEM-102",
+          "name": "API Rate Gateway",
+          "quantity": 5,
+          "rate": 1000.00,
+          "amount": 5000.00
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.00,
+          "amount": 900.00
+        }
+      ]
+    }
+  ],
+  "forensic_assertions": {
+    "invoice_count": 2,
+    "total_invoiced_paisa": 1770000,
+    "total_balance_paisa": 590000,
+    "fully_paid_count": 1,
+    "zero_paisa_drift": true,
+    "gst_splits_valid": true
+  }
+}

@@ -1,0 +1,18 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "net",
+    srcs = [
+        "__init__.py",
+        "cdp_client.py",
+        "http_fetch.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [],
+)
+
+py_test(
+    name = "net_test",
+    srcs = ["net_test.py"],
+    deps = [":net"],
+)

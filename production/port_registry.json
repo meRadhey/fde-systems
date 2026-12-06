@@ -1,0 +1,19 @@
+{
+  "ports": {
+    "9222": {
+      "service": "cdp_chrome_gateway",
+      "protocol": "tcp",
+      "description": "Authenticated Chrome DevTools Protocol Gateway"
+    },
+    "8000": {
+      "service": "cockpit_bridge",
+      "protocol": "tcp",
+      "description": "Local CEO Cockpit Bridge UI"
+    },
+    "9230": {
+      "service": "remote_trigger_service",
+      "protocol": "tcp",
+      "description": "Tailscale Remote Trigger Gateway for AGY-IDE and VNC"
+    }
+  }
+}

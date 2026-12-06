@@ -1,0 +1,1 @@
+../.agents/scripts/sniper_pre_tool_hook.py
