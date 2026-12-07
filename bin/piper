@@ -163,6 +163,11 @@ def register_citc_stream_session(
 
 
 def cmd_cl_new(args: argparse.Namespace) -> int:
+    _desc = args.description
+    if any(k in _desc.lower() for k in ("production", "control_plane", "control-plane", "bin/piper", ".agents", "g3doc")):
+        if not re.search(r"(POSTMORTEM-[A-Za-z0-9_-]+|ROI:\s*\d)", _desc):
+            print("Error: Control-plane CL requires POSTMORTEM-<id> or ROI:<x>h/<y>h in description.", file=sys.stderr)
+            return 2
     meta = create_cl(description=args.description, repo_root=REPO_ROOT)
     cl_id = meta["cl_id"]
     print(f"Allocated CL: {cl_id}")
