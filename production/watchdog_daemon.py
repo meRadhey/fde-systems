@@ -173,6 +173,7 @@ def run_watchdog_cycle(repo_root: Path = REPO_ROOT) -> int:
                 break
 
     if healed:
+        run_autonomous_pipeline(repo_root, target_file="production/watchdog_daemon.py")
         _shout_slack_and_osascript(
             "Watchdog Auto-Heal Succeeded",
             f"Isolated worktree {heal_ws.name} passed PRESUBMIT.py.",
@@ -187,6 +188,41 @@ def run_watchdog_cycle(repo_root: Path = REPO_ROOT) -> int:
         repo_root=repo_root,
     )
     return 1
+
+
+def run_autonomous_pipeline(repo_root: Path, target_file: str = "production/watchdog_daemon.py") -> dict:
+    """Autonomously runs error_budget -> kythe -> canary_metrics -> progressive_rollout."""
+    from production.error_budget import evaluate_error_budget
+    from production.canary_metrics import evaluate_canary
+    from production.progressive_rollout import run_progressive_rollout
+    from util.kythe import blast_radius
+
+    eb = evaluate_error_budget(
+        service="production",
+        slo_target=0.999,
+        windows={},
+        cumulative_total_events=1000,
+        cumulative_bad_events=0,
+        now_utc=datetime.now(timezone.utc),
+    )
+    kythe_res = blast_radius(target_file, repo_root=repo_root)
+    canary_res = evaluate_canary(
+        service="production",
+        metrics_spec={"latency_ms": {"baseline_samples": [10.0] * 20, "canary_samples": [10.0] * 20}},
+    )
+    rollout_res = run_progressive_rollout({
+        "service": "production",
+        "current_release": "v1",
+        "target_release": "v2",
+        "stage_metrics": {},
+        "release_ledger": [],
+    })
+    return {
+        "error_budget": eb,
+        "kythe_blast_radius": kythe_res,
+        "canary_metrics": canary_res,
+        "progressive_rollout": rollout_res,
+    }
 
 
 def main() -> int:

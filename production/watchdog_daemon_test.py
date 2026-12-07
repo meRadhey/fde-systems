@@ -28,6 +28,15 @@ class WatchdogDaemonTest(unittest.TestCase):
                 rc = watchdog_daemon.run_watchdog_cycle(root)
                 self.assertEqual(rc, 0)
 
+    def test_autonomous_pipeline_wires_error_budget_kythe_canary_rollout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            result = watchdog_daemon.run_autonomous_pipeline(root, target_file="production/watchdog_daemon.py")
+            self.assertIn("error_budget", result)
+            self.assertIn("kythe_blast_radius", result)
+            self.assertIn("canary_metrics", result)
+            self.assertIn("progressive_rollout", result)
+
 
 if __name__ == "__main__":
     unittest.main()
