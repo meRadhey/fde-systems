@@ -354,7 +354,11 @@ def _trigger_dead_mans_switch(payload: dict, repo_root: Optional[Path] = None) -
         try:
             subprocess.Popen(
                 ["osascript", "-e", 'display notification "Slack alert failed! Check .citc/unacked_shouts.jsonl" with title "FDE Watchdog Dead-Mans Switch" sound name "Basso"'],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
             )
         except Exception:
             pass

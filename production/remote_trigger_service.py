@@ -476,8 +476,8 @@ class RemoteTriggerHandler(BaseHTTPRequestHandler):
             is_local_mac = client_ip in ["127.0.0.1", "::1", TAILSCALE_IP]
 
             try:
-                subprocess.Popen(["open", "-a", "Antigravity", REPO_DIR])
-                subprocess.Popen(["osascript", "-e", 'tell application "Antigravity" to activate'])
+                subprocess.Popen(["open", "-a", "Antigravity", REPO_DIR], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+                subprocess.Popen(["osascript", "-e", 'tell application "Antigravity" to activate'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
             except Exception:
                 pass
 

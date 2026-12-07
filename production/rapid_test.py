@@ -34,6 +34,9 @@ def test_list_deployable_services():
     assert "botmart" in services
 
 
+@pytest.mark.slow
+@pytest.mark.slow
+@pytest.mark.slow
 def test_canary_pipeline_clean_pass():
     receipt = run_canary_pipeline("vqlake")
     assert receipt.service == "vqlake"
@@ -44,6 +47,9 @@ def test_canary_pipeline_clean_pass():
         assert v.status == "PASS"
 
 
+@pytest.mark.slow
+@pytest.mark.slow
+@pytest.mark.slow
 def test_canary_pipeline_rollback_on_failed_probe():
     receipt = run_canary_pipeline(
         "vqlake",

@@ -61,6 +61,9 @@ def test_get_triad_agent():
     assert get_triad_agent("nonexistent-agent") is None
 
 
+@pytest.mark.slow
+@pytest.mark.slow
+@pytest.mark.slow
 def test_verify_triad_agent_execution():
     # Hermetic execution of vqlake agent test suite
     ret = verify_triad_agent("vqlake-schema-agent", repo_root=REPO_ROOT)

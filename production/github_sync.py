@@ -90,8 +90,11 @@ def _trigger_headless_healer(repo_root: Path) -> None:
             [sys.executable, str(healer_script), "--service", "control_plane"],
             cwd=repo_root,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
         )
     except Exception:
         pass

@@ -160,7 +160,7 @@ def cmd_vnc(args):
     local, target, _ = resolve_mesh_context(args.target)
     vnc_url = f"vnc://{target['ip']}"
     print(f"🖥️ [Screen Share: {local['name']} -> {target['name']}] Launching macOS Screen Sharing ({vnc_url})...")
-    subprocess.Popen(["open", vnc_url])
+    subprocess.Popen(["open", vnc_url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
     print(f"✅ Screen Sharing window to {target['name']} initiated.")
     return 0
 
