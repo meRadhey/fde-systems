@@ -8,12 +8,12 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `0c290c5`  
-> **Synced At:** `2026-12-06 15:48:35 IST` (`2026-12-06T10:18:35Z`)  
+> **Live Master SHA:** `557b33f`  
+> **Synced At:** `2026-12-07 02:39:14 IST` (`2026-12-06T21:09:14Z`)  
 > **Archetype:** `Piper Control Plane & Multi-Service Orchestrator`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `7ecd1f97a119825ad6ca318f1336277928e8823c21c46204042e3848382bdba8`  
-> **Google Drive Mirror:** `<GOOGLE_DRIVE_MIRROR>/FDE-Systems/control_plane/control_plane_master_runbook_sre_architecture.md`
+> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/control_plane/control_plane_master_runbook_sre_architecture.md`
 <!-- NOTEBOOK_DRIVE_SYNC_END -->
 
 ## 1. Subsystem Overview & Core Mission

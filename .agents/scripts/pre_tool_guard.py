@@ -482,6 +482,8 @@ def main() -> int:
             stream_id = parts[1]
             lock_path = repo_root / ".citc" / "locks" / f"{stream_id}.lock"
             try:
+                if str(repo_root) not in sys.path:
+                    sys.path.insert(0, str(repo_root))
                 from base.locks import file_lock
                 with file_lock(str(lock_path), blocking=False):
                     pass
