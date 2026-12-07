@@ -1,0 +1,6 @@
+{
+  "service": "portfolio",
+  "stages": [1, 5, 25, 100],
+  "canary_gate": "python3 -m production.progressive_rollout --spec services/portfolio/rollout_spec.json",
+  "max_retries": 2
+}

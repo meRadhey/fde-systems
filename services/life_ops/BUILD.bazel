@@ -1,0 +1,115 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "models",
+    srcs = ["models.py"],
+)
+
+py_library(
+    name = "life_ops_valves",
+    srcs = ["life_ops_valves.py"],
+    deps = [
+        ":models",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "life_ops_reconciler",
+    srcs = ["life_ops_reconciler.py"],
+    deps = [
+        ":life_ops_valves",
+        ":models",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "life_ops_manifest_bootstrap",
+    srcs = ["life_ops_manifest_bootstrap.py"],
+    data = ["lifeops_sentinel_manifest.json"],
+    deps = [
+        "//base",
+    ],
+)
+
+py_library(
+    name = "life_ops_notifier",
+    srcs = ["life_ops_notifier.py"],
+    deps = [
+        ":life_ops_manifest_bootstrap",
+        ":models",
+    ],
+)
+
+py_library(
+    name = "life_ops_engine",
+    srcs = ["life_ops_engine.py"],
+    deps = [
+        ":life_ops_manifest_bootstrap",
+        ":life_ops_notifier",
+        ":life_ops_reconciler",
+        ":life_ops_valves",
+        ":models",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "engine_bin",
+    srcs = ["life_ops_engine.py"],
+    main = "life_ops_engine.py",
+    deps = [
+        ":life_ops_engine",
+        ":life_ops_manifest_bootstrap",
+        ":life_ops_notifier",
+        ":life_ops_reconciler",
+        ":life_ops_valves",
+        ":models",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "notebook_sync",
+    srcs = ["notebook_sync.py"],
+    deps = [
+        ":life_ops_engine",
+        ":life_ops_manifest_bootstrap",
+        ":life_ops_notifier",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "life_ops",
+    srcs = ["__init__.py"],
+    deps = [
+        ":life_ops_engine",
+        ":life_ops_manifest_bootstrap",
+        ":life_ops_notifier",
+        ":life_ops_reconciler",
+        ":life_ops_valves",
+        ":models",
+        ":notebook_sync",
+    ],
+)
+
+py_test(
+    name = "life_ops_test",
+    srcs = ["life_ops_test.py"],
+    data = ["lifeops_sentinel_manifest.json"],
+    deps = [
+        ":life_ops",
+        ":life_ops_engine",
+        ":life_ops_manifest_bootstrap",
+        ":life_ops_notifier",
+        ":life_ops_reconciler",
+        ":life_ops_valves",
+        ":models",
+        ":notebook_sync",
+        "//base",
+    ],
+)

@@ -1,0 +1,275 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "models",
+    srcs = ["models.py"],
+)
+
+py_library(
+    name = "ledger_engine",
+    srcs = ["ledger_engine.py"],
+    deps = [
+        ":models",
+        "//base:locks",
+    ],
+)
+
+py_library(
+    name = "zoho_reconciler",
+    srcs = ["zoho_reconciler.py"],
+    deps = [
+        ":models",
+        ":pincode_resolver",
+        ":sku_resolver",
+        "//base:trace",
+        "//util:currency",
+    ],
+)
+
+py_test(
+    name = "zoho_reconciler_test",
+    srcs = ["zoho_reconciler_test.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+        ":zoho_reconciler",
+    ],
+)
+
+py_library(
+    name = "ssot_store",
+    srcs = ["ssot_store.py"],
+    deps = [
+        ":models",
+        "//base:audit",
+        "//base:locks",
+    ],
+)
+
+py_test(
+    name = "ssot_store_test",
+    srcs = ["ssot_store_test.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+    ],
+)
+
+py_library(
+    name = "duckdb_reconciler",
+    srcs = ["duckdb_reconciler.py"],
+    deps = [
+        ":circuit_breaker",
+        ":models",
+        ":ssot_store",
+        ":zoho_reconciler",
+        "//base:trace",
+    ],
+)
+
+py_library(
+    name = "vision_ocr",
+    srcs = ["vision_ocr.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+        "//base:trace",
+        "//util:currency",
+    ],
+)
+
+py_test(
+    name = "vision_ocr_test",
+    srcs = ["vision_ocr_test.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+        ":vision_ocr",
+    ],
+)
+
+py_test(
+    name = "duckdb_reconciler_test",
+    srcs = ["duckdb_reconciler_test.py"],
+    deps = [
+        ":duckdb_reconciler",
+        ":models",
+        ":ssot_store",
+    ],
+)
+
+py_library(
+    name = "pincode_resolver",
+    srcs = ["pincode_resolver.py"],
+)
+
+py_library(
+    name = "sku_resolver",
+    srcs = ["sku_resolver.py"],
+)
+
+py_library(
+    name = "zoho_invoice_engine",
+    srcs = ["zoho_invoice_engine.py"],
+    deps = [
+        ":models",
+        ":pincode_resolver",
+        ":sku_resolver",
+        ":ssot_store",
+    ],
+)
+
+py_library(
+    name = "zoho_invoice_auditor",
+    srcs = ["zoho_invoice_auditor.py"],
+    deps = [
+        ":pincode_resolver",
+        ":ssot_store",
+        ":zoho_invoice_engine",
+    ],
+)
+
+py_test(
+    name = "zoho_invoice_engine_test",
+    srcs = ["zoho_invoice_engine_test.py"],
+    deps = [
+        ":duckdb_reconciler",
+        ":models",
+        ":sku_resolver",
+        ":ssot_store",
+        ":zoho_invoice_auditor",
+        ":zoho_invoice_engine",
+    ],
+)
+
+py_library(
+    name = "whatsapp_daemon",
+    srcs = ["whatsapp_daemon.py"],
+    data = ["extract_whatsapp.applescript"],
+    deps = [
+        ":circuit_breaker",
+        ":duckdb_reconciler",
+        ":models",
+        ":pincode_resolver",
+        ":sku_resolver",
+        ":ssot_store",
+        ":vision_ocr",
+        ":zoho_invoice_auditor",
+        ":zoho_invoice_engine",
+        "//base:trace",
+    ],
+)
+
+py_test(
+    name = "whatsapp_daemon_test",
+    srcs = ["whatsapp_daemon_test.py"],
+    deps = [
+        ":ssot_store",
+        ":whatsapp_daemon",
+    ],
+)
+
+py_test(
+    name = "held_healer_test",
+    srcs = ["held_healer_test.py"],
+    deps = [
+        ":models",
+        ":pincode_resolver",
+        ":sku_resolver",
+        ":ssot_store",
+        ":whatsapp_daemon",
+    ],
+)
+
+py_test(
+    name = "vqlake_test",
+    srcs = ["vqlake_test.py"],
+    data = [
+        "fixtures/golden_zoho_invoices.json",
+    ],
+    deps = [
+        ":ledger_engine",
+        ":models",
+        ":zoho_reconciler",
+        "//util:currency",
+    ],
+)
+
+py_library(
+    name = "schema_forensic_gate",
+    srcs = ["schema_forensic_gate.py"],
+    deps = [
+        ":ssot_store",
+        "//base:audit",
+        "//base:locks",
+        "//base:trace",
+        "//production:rollback_controller",
+    ],
+)
+
+py_test(
+    name = "schema_forensic_gate_test",
+    srcs = ["schema_forensic_gate_test.py"],
+    deps = [
+        ":models",
+        ":schema_forensic_gate",
+        ":ssot_store",
+    ],
+)
+
+py_test(
+    name = "courier_cod_reconciler_test",
+    srcs = ["courier_cod_reconciler_test.py"],
+    deps = [
+        ":duckdb_reconciler",
+        ":models",
+        ":ssot_store",
+        ":vision_ocr",
+    ],
+)
+
+py_library(
+    name = "whatsapp_export_ingestor",
+    srcs = ["whatsapp_export_ingestor.py"],
+    deps = [
+        ":duckdb_reconciler",
+        ":models",
+        ":ssot_store",
+        ":vision_ocr",
+        ":whatsapp_daemon",
+        "//base:trace",
+    ],
+)
+
+py_test(
+    name = "whatsapp_export_ingestor_test",
+    srcs = ["whatsapp_export_ingestor_test.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+        ":whatsapp_export_ingestor",
+    ],
+)
+
+py_library(
+    name = "cod_dashboard",
+    srcs = ["cod_dashboard.py"],
+    deps = [
+        ":duckdb_reconciler",
+        ":ssot_store",
+        ":vision_ocr",
+        "//base:trace",
+    ],
+)
+
+py_test(
+    name = "cod_dashboard_test",
+    srcs = ["cod_dashboard_test.py"],
+    deps = [
+        ":cod_dashboard",
+        ":models",
+        ":ssot_store",
+    ],
+)

@@ -1,0 +1,28 @@
+{
+  "service": "life_ops",
+  "version": "1.0.0",
+  "archetype": "B: Signal/Pattern Engine",
+  "slo_targets": [
+    {
+      "name": "policy_fsm_integrity_ratio",
+      "metric": "life_ops_fsm_transition_ratio",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "100% of policy and bill renewal items must follow canonical T-30/T-15/T-7 escalation FSM."
+    },
+    {
+      "name": "zero_drift_schema_ratio",
+      "metric": "life_ops_pydantic_v2_schema_compliance",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "All tracked operational records must conform to strict LifeOpsItem schema."
+    },
+    {
+      "name": "hermetic_test_pass_ratio",
+      "metric": "life_ops_hermetic_test_ratio",
+      "target_percent": 100.0,
+      "window_days": 7,
+      "description": "All unit tests must pass hermetically with zero ambient network access."
+    }
+  ]
+}

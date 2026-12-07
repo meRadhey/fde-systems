@@ -1,0 +1,17 @@
+# OWNERS for //services/idfc_dispute
+# Governs access control and AI agent mutation constraints.
+
+set noparent
+
+# Primary Legal Engineering & SRE Owners (Human Architects)
+alice@local
+tuli@vanquishnutrition.com
+sre-cold-verifier@google.com
+
+# AI Agent Mutation Boundaries:
+# Autonomous AI Agents are STRICTLY PROHIBITED from directly modifying:
+#   - case_facts.json (Evidentiary facts baseline)
+#   - gotchas.json (Regulatory & procedural traps)
+#   - research_dossier.json (Verified RBI statutory registry)
+#   - *_gate.py (Litigation & forensic gates)
+# All modifications require Human Architect sign-off.

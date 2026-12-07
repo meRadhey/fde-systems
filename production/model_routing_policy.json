@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0.0",
+  "task_to_tier": {
+    "RECON": "flash_lite",
+    "LINT_TEST": "flash_lite",
+    "SERVICE_IMPL": "flash",
+    "HIGH_RISK_DESIGN": "pro"
+  },
+  "tier_to_default_model": {
+    "flash_lite": "gemini-3.5-flash-lite",
+    "flash": "gemini-3.8-flash",
+    "pro": "gemini-3.1-pro"
+  },
+  "slo_and_latency_ceilings": {
+    "max_p95_latency_ms": 5000.0,
+    "max_burn_rate": 6.0,
+    "min_budget_remaining_ratio_for_pro": 0.15
+  },
+  "overload_shedding_caps": {
+    "max_client_rejection_probability": 0.50,
+    "block_and_reset_rejection_probability": 0.80,
+    "max_server_cpu_pct": 85.0
+  },
+  "safe_bounds": {
+    "budget_ratio_min": 0.0,
+    "budget_ratio_max": 1.0,
+    "latency_ms_min": 0.0,
+    "latency_ms_max": 60000.0,
+    "burn_rate_min": 0.0,
+    "burn_rate_max": 100.0
+  }
+}

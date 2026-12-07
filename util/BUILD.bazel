@@ -1,0 +1,110 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+py_library(
+    name = "util",
+    srcs = [
+        "__init__.py",
+        "ast_visitor.py",
+        "critique.py",
+        "currency.py",
+        "dapper.py",
+        "kythe.py",
+        "lineage_compiler.py",
+        "monarchy.py",
+        "rosie.py",
+        "sniper.py",
+        "text_sanitizer.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//base",
+        "//production",
+    ],
+)
+
+py_library(
+    name = "currency",
+    srcs = ["currency.py"],
+    visibility = ["//visibility:public"],
+    deps = ["//base"],
+)
+
+py_test(
+    name = "kythe_test",
+    srcs = ["kythe_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "rosie_test",
+    srcs = ["rosie_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "util_test",
+    srcs = ["util_test.py"],
+    deps = [":util"],
+)
+
+py_test(
+    name = "critique_test",
+    srcs = ["critique_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "sniper_test",
+    srcs = ["sniper_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "lineage_compiler_test",
+    srcs = ["lineage_compiler_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "dapper_test",
+    srcs = ["dapper_test.py"],
+    deps = [
+        ":util",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "monarchy_test",
+    srcs = ["monarchy_test.py"],
+    deps = [
+        ":util",
+        "//base",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "monarchy_e2e_sandbox_test",
+    srcs = ["monarchy_e2e_sandbox_test.py"],
+    deps = [
+        ":util",
+        "//base",
+        "//production",
+    ],
+)

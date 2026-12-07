@@ -1,0 +1,123 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "base",
+    srcs = [
+        "__init__.py",
+        "agent_dispatcher.py",
+        "agents.py",
+        "audit.py",
+        "citc.py",
+        "cl.py",
+        "fuse_guard.py",
+        "keychain_vault.py",
+        "locks.py",
+        "logging.py",
+        "memory.py",
+        "sponge.py",
+        "trace.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//production:model_router",
+        "//production:session_cost",
+    ],
+)
+
+py_library(
+    name = "locks",
+    srcs = ["locks.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "trace",
+    srcs = ["trace.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "audit",
+    srcs = ["audit.py"],
+    visibility = ["//visibility:public"],
+    deps = [":locks"],
+)
+
+py_library(
+    name = "keychain_vault",
+    srcs = ["keychain_vault.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "agent_dispatcher",
+    srcs = ["agent_dispatcher.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":keychain_vault",
+        "//production:model_router",
+        "//production:session_cost",
+    ],
+)
+
+py_test(
+    name = "agent_dispatcher_test",
+    srcs = ["agent_dispatcher_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "keychain_vault_test",
+    srcs = ["keychain_vault_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "audit_test",
+    srcs = ["audit_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "sponge_test",
+    srcs = ["sponge_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "memory_test",
+    srcs = ["memory_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "cl_test",
+    srcs = ["cl_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "citc_test",
+    srcs = ["citc_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "agents_test",
+    srcs = ["agents_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "fuse_guard_test",
+    srcs = ["fuse_guard_test.py"],
+    deps = [":base"],
+)
+
+py_test(
+    name = "trace_test",
+    srcs = ["trace_test.py"],
+    deps = [":base"],
+)

@@ -1,0 +1,33 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from production import watchdog_daemon
+
+
+class WatchdogDaemonTest(unittest.TestCase):
+    def test_quarantined_halts_without_spawning_worktree(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".citc").mkdir()
+            (root / ".citc" / "healer_quarantine.json").write_text('{"quarantined": true}')
+            with mock.patch.object(watchdog_daemon, "_shout_slack_and_osascript") as shout, \
+                 mock.patch("subprocess.run") as sub_run:
+                rc = watchdog_daemon.run_watchdog_cycle(root)
+                self.assertEqual(rc, 1)
+                shout.assert_called_once()
+                sub_run.assert_not_called()
+
+    def test_healthy_cycle_returns_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ok_proc = mock.Mock(returncode=0, stdout="abc123\trefs/heads/main\n", stderr="")
+            with mock.patch("subprocess.run", return_value=ok_proc):
+                rc = watchdog_daemon.run_watchdog_cycle(root)
+                self.assertEqual(rc, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

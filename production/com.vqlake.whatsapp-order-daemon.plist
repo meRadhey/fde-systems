@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.vqlake.whatsapp-order-daemon</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/opt/homebrew/bin/python3.11</string>
+        <string>-u</string>
+        <string>${HOME}/Projects/FDE-Systems/services/vqlake/whatsapp_daemon.py</string>
+        <string>--watch</string>
+        <string>--interval</string>
+        <string>3.0</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>${HOME}/Projects/FDE-Systems</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONUNBUFFERED</key>
+        <string>1</string>
+        <key>SLACK_BOT_TOKEN</key>
+        <string>${SLACK_BOT_TOKEN}</string>
+        <key>RANCHO_SLACK_BOT_TOKEN</key>
+        <string>${SLACK_BOT_TOKEN}</string>
+        <key>META_SCUBA_SLACK_BOT_TOKEN</key>
+        <string>${SLACK_BOT_TOKEN}</string>
+        <key>PATH</key>
+        <string>${HOME}/.gemini/antigravity/bin:${HOME}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <key>PYTHONPATH</key>
+        <string>${HOME}/Projects/FDE-Systems</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>${HOME}/Library/Logs/vqlake-whatsapp-order-daemon.log</string>
+    <key>StandardErrorPath</key>
+    <string>${HOME}/Library/Logs/vqlake-whatsapp-order-daemon.log</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+</dict>
+</plist>

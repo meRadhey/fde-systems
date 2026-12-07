@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "version": "1.0.0",
+  "authority": "Reserve Bank of India & Indian Statutes",
+  "verified_registry": {
+    "RBI/2023-24/60": {
+      "circular_code": "RBI/2023-24/60",
+      "notification_number": "DoR.MCS.REC.38/01.01.001/2023-24",
+      "date": "2023-09-13",
+      "title": "Responsible Lending Conduct – Release of Movable / Immovable Property Documents on Repayment / Settlement of Personal / SME Loans",
+      "key_mandate": "Regulated Entities shall release all original property documents and issue No Dues Certificate (NDC/NOC) within 30 days of full settlement. Failure attracts statutory compensation of ₹5,000 per day of delay to the borrower.",
+      "penal_compensation_per_day": 5000.0,
+      "statutory_tat_days": 30
+    },
+    "RBI/2015-16/16": {
+      "circular_code": "RBI/2015-16/16",
+      "notification_number": "DNBR (PD) CC.No.054/03.10.119/2015-16",
+      "date": "2015-07-01",
+      "title": "Master Direction - Fair Practices Code for Lenders",
+      "key_mandate": "Lenders must convey in writing all terms and conditions, fees, and charges. Lenders cannot charge unconscionable fees or enforce unagreed debit conditions.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 0
+    },
+    "RBI/2023-24/102": {
+      "circular_code": "RBI/2023-24/102",
+      "notification_number": "DoR.STR.REC.58/13.07.010/2023-24",
+      "date": "2023-12-29",
+      "title": "Fair Lending Practice - Penal Charges in Loan Accounts",
+      "key_mandate": "Penal charges must be clearly designated as penal charges and shall not be capitalized. No additional component shall be added to the rate of interest.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 0
+    },
+    "RB-IOS-2021": {
+      "circular_code": "RB-IOS-2021",
+      "notification_number": "RBI/2021-22/126",
+      "date": "2021-11-12",
+      "title": "Reserve Bank - Integrated Ombudsman Scheme, 2021",
+      "key_mandate": "Clause 10 maintainability, Clause 14(8)(e) summary conciliation, and Clause 15 non-compliance reporting for failure of Regulated Entity to execute conciliated settlement.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 30
+    },
+    "ICA-1872-SEC10": {
+      "circular_code": "ICA-1872-SEC10",
+      "notification_number": "Indian Contract Act, 1872",
+      "date": "1872-04-25",
+      "title": "Section 10: What agreements are contracts",
+      "key_mandate": "All agreements are contracts if they are made by the free consent of parties competent to contract, for a lawful consideration. Blank acceptance tables (consensus defect) invalidate contractual enforceability.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 0
+    },
+    "CICRA-2005": {
+      "circular_code": "CICRA-2005",
+      "notification_number": "Act No. 30 of 2005 / CEPD.PRD.No.S544/13.01.001/2023-24",
+      "date": "2005-06-23",
+      "title": "Credit Information Companies (Regulation) Act, 2005 & RBI Master Direction on Credit Information",
+      "key_mandate": "Regulated entities are strictly barred from reporting disputed, unadjudicated charges as overdue/default to credit bureaus (CIBIL/Experian). Mandates rectification within 30 days and statutory compensation of ₹100 per day for wrongful adverse reporting.",
+      "penal_compensation_per_day": 100.0,
+      "statutory_tat_days": 30
+    },
+    "RBI-CCO-2020": {
+      "circular_code": "RBI-CCO-2020",
+      "notification_number": "DoS.CO.PPG./SEC.01/11.01.005/2020-21",
+      "date": "2020-09-11",
+      "title": "Compliance Functions in Technology & Operations - Role of Chief Compliance Officer (CCO)",
+      "key_mandate": "Chief Compliance Officer must independently review customer grievance escalations involving branch conduct risk and sales target mis-selling.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 0
+    },
+    "BSA-2023-SEC63": {
+      "circular_code": "BSA-2023-SEC63",
+      "notification_number": "Act No. 47 of 2023",
+      "date": "2023-12-25",
+      "title": "Bharatiya Sakshya Adhiniyam, 2023 (Section 63 Admissibility of Electronic Records)",
+      "key_mandate": "Digital evidence and contemporaneous email correspondence must be accompanied by cryptographic hash verification and chain of custody certification.",
+      "penal_compensation_per_day": 0.0,
+      "statutory_tat_days": 0
+    }
+  }
+}

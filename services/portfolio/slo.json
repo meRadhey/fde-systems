@@ -1,0 +1,28 @@
+{
+  "service": "portfolio",
+  "version": "1.0.0",
+  "slo_targets": [
+    {
+      "name": "double_entry_balance_ratio",
+      "metric": "portfolio_double_entry_equality_ratio",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "100% of portfolio ledger transactions must satisfy sum(debits) == sum(credits)."
+    },
+    {
+      "name": "zero_float_ast_compliance",
+      "metric": "portfolio_zero_float_ast_compliance",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "Strict ban on float types and hardcoded 84.0 FX in valuation and tax-lot engines."
+    },
+    {
+      "name": "tax_lot_fifo_integrity",
+      "metric": "portfolio_tax_lot_fifo_compliance",
+      "target_percent": 100.0,
+      "window_days": 30,
+      "description": "Tax lots must deplete in strict FIFO order without over-sell."
+    }
+  ],
+  "archetype": "C: Transactional Core"
+}

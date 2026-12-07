@@ -1,0 +1,432 @@
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "production",
+    srcs = [
+        "__init__.py",
+        "agent_sandbox_gate.py",
+        "canary_metrics.py",
+        "circuit_breaker.py",
+        "error_budget.py",
+        "eval_harness.py",
+        "flake_quarantine.py",
+        "gate_runner.py",
+        "headless_healer.py",
+        "launchd_manager.py",
+        "load_shedder.py",
+        "metascuba_alert.py",
+        "postmortem_gate.py",
+        "progressive_rollout.py",
+        "rapid.py",
+        "remote_trigger_service.py",
+        "rollback_controller.py",
+        "rto_rpo_drill.py",
+        "runtime_guards.py",
+        "session_cost.py",
+        "slack_notifier.py",
+        "sre_gates.py",
+        "tailscale_bridge.py",
+        "tap_runner.py",
+        "tool_proxy.py",
+        "visibility_governance_gate.py",
+        "watchdog_probe.py",
+    ],
+    data = [
+        "golden_evals.json",
+        "port_registry.json",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//base",
+        "//util",
+    ],
+)
+
+py_binary(
+    name = "gate_runner",
+    srcs = ["gate_runner.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "rapid_test",
+    srcs = ["rapid_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "production_test",
+    srcs = ["production_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "sre_gates_test",
+    srcs = ["sre_gates_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "tap_test",
+    srcs = ["tap_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "tool_proxy",
+    srcs = ["tool_proxy.py"],
+    visibility = ["//visibility:public"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "tool_proxy_test",
+    srcs = ["tool_proxy_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "flake_quarantine_test",
+    srcs = ["flake_quarantine_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "error_budget_test",
+    srcs = ["error_budget_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "canary_metrics_test",
+    srcs = ["canary_metrics_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "postmortem_gate_test",
+    srcs = ["postmortem_gate_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "agent_sandbox_gate_test",
+    srcs = ["agent_sandbox_gate_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "gate_runner_test",
+    srcs = ["gate_runner_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "visibility_governance_gate_test",
+    srcs = ["visibility_governance_gate_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "e2e_chaos_audit_test",
+    srcs = ["e2e_chaos_audit.py"],
+    main = "e2e_chaos_audit.py",
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "load_shedder_test",
+    srcs = ["load_shedder_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "circuit_breaker_test",
+    srcs = ["circuit_breaker_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "rollback_controller_test",
+    srcs = ["rollback_controller_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "session_cost",
+    srcs = ["session_cost.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":production",
+    ],
+)
+
+py_test(
+    name = "session_cost_test",
+    srcs = ["session_cost_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "metascuba_alert",
+    srcs = ["metascuba_alert.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+    ],
+)
+
+py_test(
+    name = "metascuba_alert_test",
+    srcs = ["metascuba_alert_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "headless_healer_test",
+    srcs = ["headless_healer_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "eval_harness",
+    srcs = ["eval_harness.py"],
+    data = ["golden_evals.json"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":production",
+    ],
+)
+
+py_test(
+    name = "eval_harness_test",
+    srcs = ["eval_harness_test.py"],
+    data = ["golden_evals.json"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "runtime_guards",
+    srcs = ["runtime_guards.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":production",
+    ],
+)
+
+py_test(
+    name = "runtime_guards_test",
+    srcs = ["runtime_guards_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "rto_rpo_drill",
+    srcs = ["rto_rpo_drill.py"],
+    visibility = ["//visibility:private"],
+    deps = [
+        ":production",
+    ],
+)
+
+py_test(
+    name = "rto_rpo_drill_test",
+    srcs = ["rto_rpo_drill_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "model_router",
+    srcs = ["model_router.py"],
+    data = [
+        "model_routing_policy.json",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "model_router_test",
+    srcs = ["model_router_test.py"],
+    data = [
+        "model_routing_policy.json",
+    ],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "service_pillar_auditor",
+    srcs = ["service_pillar_auditor.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "service_pillar_auditor_test",
+    srcs = ["service_pillar_auditor_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_binary(
+    name = "remote_trigger_service",
+    srcs = ["remote_trigger_service.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        ":tool_proxy",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "remote_trigger_service_test",
+    srcs = ["remote_trigger_service_test.py"],
+    deps = [
+        ":production",
+        ":tool_proxy",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "watchdog_probe_test",
+    srcs = ["watchdog_probe_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//tools",
+        "//util",
+    ],
+)
+
+py_binary(
+    name = "progressive_rollout",
+    srcs = ["progressive_rollout.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "progressive_rollout_test",
+    srcs = ["progressive_rollout_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "outage_e2e_test",
+    srcs = ["outage_e2e_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "piper_canonical_commands_test",
+    srcs = ["piper_canonical_commands_test.py"],
+    deps = [
+        ":production",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "slack_closed_loop_test",
+    srcs = ["slack_closed_loop_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)

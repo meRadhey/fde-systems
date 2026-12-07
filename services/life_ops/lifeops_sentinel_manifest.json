@@ -1,0 +1,31 @@
+{
+  "display_information": {
+    "name": "LifeOps Sentinel",
+    "description": "Zero-Human-In-The-Loop Personal Compliance & Obligation Sentinel",
+    "background_color": "#0F172A"
+  },
+  "features": {
+    "bot_user": {
+      "display_name": "LifeOps Sentinel",
+      "always_online": true
+    }
+  },
+  "oauth_config": {
+    "scopes": {
+      "bot": [
+        "chat:write",
+        "im:write",
+        "channels:manage",
+        "groups:write",
+        "commands"
+      ]
+    }
+  },
+  "settings": {
+    "interactivity": {
+      "is_enabled": true
+    },
+    "socket_mode_enabled": true,
+    "org_deploy_enabled": false
+  }
+}

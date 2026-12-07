@@ -1,0 +1,9 @@
+# JVM Heap Limit for 16GB Apple Silicon Host (Strict 1GB Cap)
+startup --host_jvm_args=-Xmx1024m
+startup --host_jvm_args=-Xms256m
+
+# Hermetic Test & Build Output
+build --test_output=errors
+build --action_env=PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+test --test_strategy=standalone
+test --nocache_test_results

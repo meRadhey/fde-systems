@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""Valve 0: Deterministic PreToolUse Guard for FDE-Systems Monorepo.
+
+Intercepts write_file and edit_file tool calls to enforce the Google SRE
+CitC / Piper Single-Writer and Monorepo Trunk Protection Invariants:
+1. Orchestrator / Root session is FORBIDDEN from mutating trunk code or
+   static agent definitions (.agents/subagents/, .agents/skills/,
+   .agents/commands/, .agents/scripts/, .agents/hooks.json, services/, base/,
+   net/, util/, production/, third_party/, g3doc/, root manifests).
+2. All code and static config modifications MUST occur inside isolated CitC
+   workspaces (.citc/stream_<cl_id>) via 'bin/piper do "<intent>"' or subagents.
+3. Edits to .citc/, .sessions/, .gemini/, and runtime .agents/ state
+   (handoff.json, TRUNK_SEALED, sessions/, cl/, telemetry/) are ALLOWED.
+
+Input:  JSON payload on sys.stdin containing toolCall
+Output: JSON on sys.stdout: {"decision": "allow" | "deny", "reason": "..."}
+Exit:   0 = Allow tool execution
+        1 = Deny tool execution (Hard Block)
+"""
+
+import json
+import os
+import re
+import shlex
+import string
+import sys
+from pathlib import Path
+
+_p = Path(__file__).resolve()
+_REPO_ROOT_STR = str(_p.parents[1])
+if _REPO_ROOT_STR not in sys.path:
+    sys.path.insert(0, _REPO_ROOT_STR)
+
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1")
+_DUMP_CMDS = frozenset({"cat", "nl", "less", "more"})
+_BOUNDED_READERS = frozenset({"rg", "head", "tail"})
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_REDIRECT_OPS = frozenset({">", ">>", "<", "1>", "1>>", "2>", "2>>", "&>", "&>>", ">&", "<&"})
+_WORDCHARS = string.ascii_letters + string.digits + "_-./:~@+,=%^[]{}!$*?"
+
+
+def _is_large_file(target_path: Path) -> bool:
+    """Return True if target_path exists and exceeds 15,000 bytes or 250 lines."""
+    if not target_path.is_file():
+        return False
+    try:
+        if target_path.stat().st_size > 15000:
+            return True
+        with target_path.open("rb") as f:
+            return sum(1 for _ in f) > 250
+    except OSError:
+        return False
+
+
+def _strip_heredoc_bodies(cmd_str: str) -> str:
+    """Strip heredoc body lines so <<EOF payloads are not parsed as commands."""
+    kept: list[str] = []
+    delim: str | None = None
+    for line in cmd_str.splitlines():
+        if delim is not None:
+            if line.strip() == delim:
+                delim = None
+            continue
+        kept.append(line)
+        match = _HEREDOC_RE.search(line)
+        if match:
+            delim = match.group(2)
+    return "\n".join(kept)
+
+
+def _tokenize_shell(cmd_str: str) -> list[str]:
+    """Tokenize shell command preserving operators and quoted arguments."""
+    cleaned = _strip_heredoc_bodies(cmd_str)
+    lexer = shlex.shlex(cleaned, posix=True, punctuation_chars=";|&<>")
+    lexer.wordchars = _WORDCHARS
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return cleaned.split()
+
+
+def _split_tokens(tokens: list[str], seps: set[str]) -> list[list[str]]:
+    """Split token list on any separator token in seps."""
+    groups: list[list[str]] = []
+    current: list[str] = []
+    for tok in tokens:
+        if tok in seps:
+            if current:
+                groups.append(current)
+                current = []
+        else:
+            current.append(tok)
+    if current:
+        groups.append(current)
+    return groups
+
+
+def _extract_cmd_and_args(stage: list[str]) -> tuple[str, list[str]]:
+    """Skip env assignments/wrappers and return (command_basename, args)."""
+    idx = 0
+    while idx < len(stage):
+        tok = stage[idx]
+        if _ENV_ASSIGN_RE.match(tok) or tok in {"env", "command"}:
+            idx += 1
+            continue
+        return Path(tok).name, stage[idx + 1 :]
+    return "", []
+
+
+def _is_bounded_reader_stage(cmd_name: str, cmd_args: list[str]) -> bool:
+    """Return True if a pipeline stage runs rg, head, tail, or sed -n."""
+    if cmd_name in _BOUNDED_READERS:
+        return True
+    if cmd_name == "sed":
+        return any(
+            arg in {"-n", "--quiet", "--silent"}
+            or (arg.startswith("-") and not arg.startswith("--") and "n" in arg[1:])
+            for arg in cmd_args
+        )
+    return False
+
+
+def _has_large_dump_command(cmd_str: str, repo_root: Path) -> bool:
+    """Detect standalone cat/nl/less/more on large files (>250 lines or >15000 bytes)."""
+    tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+    for statement in _split_tokens(tokens, {";", "&&", "||", "&"}):
+        stages = _split_tokens(statement, {"|"})
+        parsed_stages = [_extract_cmd_and_args(stage) for stage in stages]
+        if any(_is_bounded_reader_stage(name, sargs) for name, sargs in parsed_stages):
+            continue
+        for cmd_name, cmd_args in parsed_stages:
+            if cmd_name not in _DUMP_CMDS:
+                continue
+            if any(arg.startswith("<<") for arg in cmd_args):
+                continue
+            after_double_dash = False
+            skip_next = False
+            for arg in cmd_args:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if arg in _REDIRECT_OPS or (
+                    len(arg) >= 2 and arg[0].isdigit() and arg[1:] in _REDIRECT_OPS
+                ):
+                    skip_next = True
+                    continue
+                if not after_double_dash and arg == "--":
+                    after_double_dash = True
+                    continue
+                if not after_double_dash and arg.startswith("-"):
+                    continue
+                expanded = Path(os.path.expanduser(arg))
+                candidates = (
+                    [expanded]
+                    if expanded.is_absolute()
+                    else [Path(os.getcwd()) / expanded, repo_root / expanded]
+                )
+                if any(_is_large_file(candidate) for candidate in candidates):
+                    return True
+    return False
+
+
+def _emit_deny(
+    tool_name: str,
+    deny_reason: str,
+    repo_root: Path | None = None,
+    target: str = "tool-call",
+) -> int:
+    """Emit deny JSON decision, dispatch deduplicated Slack alert, and return 1."""
+    if repo_root is not None:
+        try:
+            if str(repo_root) not in sys.path:
+                sys.path.insert(0, str(repo_root))
+            from production.slack_notifier import send_slack_alert
+
+            send_slack_alert(
+                title="PreToolUse Invariant Intercept",
+                message=f"[{tool_name}] {target}: {deny_reason}",
+                severity="WARNING",
+                canonical_pillar="Pillar 4 (Critique OWNERS & Binary Access Control)",
+            )
+        except Exception as err:
+            try:
+                err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
+                err_log.parent.mkdir(parents=True, exist_ok=True)
+                with err_log.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"error": str(err)}) + "\n")
+            except Exception:
+                pass
+    print(json.dumps({"decision": "deny", "reason": deny_reason}))
+    return 1
+
+
+def check_control_plane_and_read_receipts(rel_in_repo: Path, repo_root: Path) -> tuple[bool, str]:
+    """Enforce CONTROL_PLANE_FREEZE outside services/ and .citc/ read receipts for tracked files."""
+    import re
+
+    rel_str = str(rel_in_repo)
+    parts = rel_in_repo.parts
+    if not parts:
+        return True, "Empty relative path"
+
+    # 1. Read receipt check for existing tracked files when read_receipts.jsonl is active
+    receipts_file = repo_root / ".citc" / "read_receipts.jsonl"
+    if receipts_file.exists() and (repo_root / rel_in_repo).exists():
+        try:
+            receipts_text = receipts_file.read_text(encoding="utf-8", errors="ignore")
+            if rel_str not in receipts_text:
+                return False, f"Missing .citc/ read receipt (rg or util/sniper.py) for {rel_str}"
+        except Exception as err:
+            try:
+                err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
+                err_log.parent.mkdir(parents=True, exist_ok=True)
+                with err_log.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps({"error": str(err)}) + "\n")
+            except Exception:
+                pass
+
+    # 2. CONTROL_PLANE_FREEZE: services/* is always unlocked for Phase B sprints
+    if parts[0] == "services":
+        _emit_dapper_span(repo_root, cl_id="", verdict="ALLOW_SERVICES", target=rel_str)
+        return True, "services/* unlocked for Phase B sprints"
+
+    # Non-services/* paths require Tier-1 or Tier-2 unlock metadata
+    active_sess = repo_root / ".citc" / "active_session.json"
+    if not active_sess.exists() and repo_root.parent.name == ".citc":
+        active_sess = repo_root.parent.parent / ".citc" / "active_session.json"
+    unlock_token = ""
+    cl_id = ""
+    sess_data = {}
+    if active_sess.exists():
+        try:
+            sess_data = json.loads(active_sess.read_text(encoding="utf-8"))
+            cl_id = str(sess_data.get("cl_id") or "")
+            unlock_token = str(sess_data.get("unlock_metadata") or sess_data.get("description") or "")
+            m = re.search(r"(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)", unlock_token)
+            if m:
+                unlock_token = m.group(1)
+        except Exception as err:
+            err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
+            err_log.parent.mkdir(parents=True, exist_ok=True)
+            with err_log.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"error": str(err)}) + "\n")
+
+    tier1_prefixes = ("PRESUBMIT.py", "AGENTS.md", "GEMINI.md", ".agents/hooks.json", "bin/piper", ".agents/scripts/")
+    tier2_prefixes = ("production/", "tools/")
+    is_tier1 = any(rel_str == p or rel_str.startswith(p) for p in tier1_prefixes)
+    is_tier2 = any(rel_str.startswith(p) for p in tier2_prefixes)
+
+    if is_tier2:
+        leases = sess_data.get("cl_unlock_leases", {})
+        lease = leases.get(cl_id, {}) if isinstance(leases, dict) else {}
+        if lease:
+            import time as _time
+            ttl = int(lease.get("ttl_sec", 0))
+            minted = int(lease.get("minted_at", 0))
+            allowed = lease.get("allowed_paths", [])
+            lease_tok = str(lease.get("unlock_metadata", ""))
+            if (
+                0 < ttl <= 1800
+                and (_time.time() - minted) <= ttl
+                and re.search(r"(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)", lease_tok)
+                and any(rel_str.startswith(ap) or rel_str == ap for ap in allowed)
+            ):
+                _emit_dapper_span(repo_root, cl_id=cl_id, verdict="ALLOW_TIER2_LEASE", target=rel_str)
+                return True, f"CONTROL_PLANE_FREEZE Tier-2 unlocked via CL lease ({lease_tok})"
+
+    if re.match(r"^(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)$", unlock_token):
+        if is_tier1:
+            _emit_dapper_span(repo_root, cl_id=cl_id, verdict="ALLOW_TIER1_UNLOCK", target=rel_str)
+            return True, f"CONTROL_PLANE_FREEZE Tier-1 unlocked via {unlock_token}"
+        _emit_dapper_span(repo_root, cl_id=cl_id, verdict="ALLOW_UNLOCK", target=rel_str)
+        return True, f"CONTROL_PLANE_FREEZE unlocked via {unlock_token}"
+
+    _emit_dapper_span(repo_root, cl_id=cl_id, verdict="DENY_FREEZE", target=rel_str)
+    return False, f"CONTROL_PLANE_FREEZE: Mutation to '{rel_str}' blocked without Monarchy CL unlock metadata (POSTMORTEM-<id> or ROI:<x>h/<y>h)."
+
+
+def _emit_dapper_span(repo_root: Path, cl_id: str, verdict: str, target: str) -> None:
+    """Emit structured Dapper trace span to .citc/dapper_traces.jsonl."""
+    import uuid
+    from datetime import datetime, timezone
+    dapper_file = repo_root / ".citc" / "dapper_traces.jsonl"
+    dapper_file.parent.mkdir(parents=True, exist_ok=True)
+    span = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "trace_id": os.environ.get("FDE_TRACE_ID") or uuid.uuid4().hex[:16],
+        "span_id": uuid.uuid4().hex[:12],
+        "cl_id": cl_id,
+        "verdict": verdict,
+        "target": target,
+    }
+    with dapper_file.open("a", encoding="utf-8") as df:
+        df.write(json.dumps(span) + "\n")
+
+
+
+def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
+    """Append a JSONL read-receipt to .citc/read_receipts.jsonl."""
+    import hashlib
+    from datetime import datetime, timezone
+    try:
+        resolved = target_path.resolve()
+        if not resolved.exists() or not resolved.is_file():
+            return
+        try:
+            rel_str = str(resolved.relative_to(repo_root.resolve()))
+        except ValueError:
+            rel_str = str(resolved)
+        if rel_str.startswith(".citc/") and not rel_str.startswith(".citc/stream_"):
+            return
+        if rel_str.startswith(".citc/stream_"):
+            _sparts = Path(rel_str).parts
+            if len(_sparts) >= 3:
+                rel_str = str(Path(*_sparts[2:]))
+        sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
+        cl_id = os.environ.get("FDE_CL_ID", "")
+        trace_id = os.environ.get("FDE_TRACE_ID", "")
+        sess_file = repo_root / ".citc" / "active_session.json"
+        if not cl_id and sess_file.exists():
+            try:
+                cl_id = json.loads(sess_file.read_text()).get("cl_id", "")
+            except Exception:
+                pass
+        receipts = repo_root / ".citc" / "read_receipts.jsonl"
+        receipts.parent.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "cl_id": cl_id,
+            "trace_id": trace_id,
+            "target_file": rel_str,
+            "file_sha256": sha,
+        }
+        with open(receipts, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+        # Also record worktree-relative receipt inside <worktree_root>/.citc/read_receipts.jsonl
+        res_parts = resolved.parts
+        for idx in range(len(res_parts) - 2):
+            if res_parts[idx] == ".citc" and res_parts[idx + 1].startswith("stream_"):
+                wt_root = Path(*res_parts[: idx + 2])
+                wt_rel = str(Path(*res_parts[idx + 2 :]))
+                if not wt_rel.startswith(".citc/"):
+                    wt_receipts = wt_root / ".citc" / "read_receipts.jsonl"
+                    wt_receipts.parent.mkdir(parents=True, exist_ok=True)
+                    wt_entry = {**entry, "target_file": wt_rel}
+                    with open(wt_receipts, "a", encoding="utf-8") as wf:
+                        wf.write(json.dumps(wt_entry) + "\n")
+                break
+    except Exception:
+        pass
+
+def _has_valid_mpa_lease(repo_root: Path) -> bool:
+    """Return True only when .citc/mpa_lease.json is unexpired and has a valid SHA256 signature."""
+    import hashlib
+    import time
+
+    lease_path = repo_root / ".citc" / "mpa_lease.json"
+    if not lease_path.exists():
+        return False
+    try:
+        lease = json.loads(lease_path.read_text(encoding="utf-8"))
+        expires_at = float(lease.get("expires_at", 0))
+        sig = str(lease.get("signature", ""))
+        if expires_at <= time.time() or len(sig) != 64:
+            return False
+        payload = f"{lease.get('cl_id', '')}:{expires_at}:{lease.get('approver', '')}"
+        expected = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        return sig == expected
+    except Exception:
+        return False
+
+
+def main() -> int:
+    _p = Path(__file__).resolve()
+    repo_root = _p.parents[4] if _p.parents[2].parent.name == ".citc" else _p.parents[2]
+
+    # 0. Emergency bypass check ONLY via valid, unexpired .citc/mpa_lease.json
+    if _has_valid_mpa_lease(repo_root):
+        print(json.dumps({"decision": "allow", "reason": "Bypass granted via valid .citc/mpa_lease.json"}))
+        return 0
+
+    try:
+        raw_input = sys.stdin.read().strip()
+        if not raw_input:
+            return _emit_deny("unknown", "PreToolUse empty stdin payload (fail-closed)", repo_root=repo_root)
+        data = json.loads(raw_input)
+    except Exception as e:
+        # If payload parsing fails, fail closed on write tools
+        return _emit_deny("unknown", f"PreToolUse payload parse error: {e}", repo_root=repo_root)
+
+    # Extract tool call
+    tc = data.get("toolCall", {})
+    tool_name = tc.get("name") or data.get("tool_name", "")
+    args = tc.get("args") or data.get("args", {})
+
+    # Guard run_command against destructive commands, AI self-submit, & large file dumps
+    if tool_name == "run_command":
+        cmd_str = args.get("CommandLine") or args.get("command") or ""
+        cmd_lower = cmd_str.lower()
+        if "rm -rf" in cmd_lower or "rm -r " in cmd_lower:
+            return _emit_deny(tool_name, "Destructive rm command hard-blocked by pre_tool_guard", repo_root=repo_root)
+        self_submit_patterns = (
+            "git commit",
+            "git push",
+        )
+        # Allow git commit/push ONLY when cwd is a verified .citc/stream_* worktree or invoked via bin/piper
+        cwd_str = str(Path.cwd()).lower()
+        in_verified_worktree = "/.citc/stream_" in cwd_str
+        is_piper_cmd = "bin/piper" in cmd_lower or cmd_lower.strip().startswith("piper ")
+        is_citc_cmd = in_verified_worktree or is_piper_cmd
+        if any(pat in cmd_lower for pat in self_submit_patterns) and not is_citc_cmd:
+            deny_reason = (
+                "🚨 SRE INVARIANT BREACH (Trunk Direct Mutation Prohibited):\n"
+                "Direct commits or pushes to master trunk are forbidden.\n"
+                "Mutations must occur inside an isolated CitC workspace (.citc/stream_<cl_id>) via 'piper'."
+            )
+            return _emit_deny(tool_name, deny_reason, repo_root=repo_root)
+        # Check for shell redirections or command injections targeting protected repo trunk directories outside CitC
+        redirection_tokens = (">", ">>", "| tee", "|tee", "sed -i", "truncate ")
+        protected_prefixes = (
+            "services/", "base/", "net/", "util/", "production/", "third_party/",
+            "BUILD.bazel", "WORKSPACE", "PRESUBMIT.py", ".agents/hooks.json"
+        )
+        if not is_citc_cmd:
+            has_redirect = any(token in cmd_str for token in redirection_tokens)
+            targets_protected = any(p in cmd_str for p in protected_prefixes)
+            has_python_write = "open(" in cmd_str and any(m in cmd_str for m in ["'w'", '"w"', "'a'", '"a"'])
+            if (has_redirect and targets_protected) or (has_python_write and targets_protected):
+                deny_reason = (
+                    "🚨 SRE INVARIANT BREACH (Trunk Shell Redirection Prohibited):\n"
+                    "Direct shell output redirection (>, >>, tee, sed -i, open(...,'w')) to master trunk is blocked.\n"
+                    "Mutations must occur inside an isolated CitC workspace (.citc/stream_<cl_id>) via 'piper'."
+                )
+                return _emit_deny(tool_name, deny_reason, repo_root=repo_root)
+
+        if _has_large_dump_command(cmd_str, repo_root):
+            return _emit_deny(
+                tool_name,
+                "Token-bleed guard: use /opt/homebrew/bin/rg -n or bounded sed/head instead of cat on large files.",
+                repo_root=repo_root,
+            )
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    # Guard read_file against full-file token-bleed on large files
+    if tool_name in ("read_file", "view_file", "grep_search"):
+        target_path_str = (
+            args.get("TargetFile")
+            or args.get("Path")
+            or args.get("path")
+            or args.get("AbsolutePath")
+            or args.get("SearchPath")
+            or ""
+        )
+        if target_path_str:
+            _record_read_receipt(repo_root, Path(target_path_str))
+        if tool_name in ("view_file", "grep_search"):
+            print(json.dumps({"decision": "allow"}))
+            return 0
+        target_path_str = args.get("TargetFile") or args.get("Path") or args.get("path") or ""
+        if not target_path_str:
+            print(json.dumps({"decision": "allow"}))
+            return 0
+        target_path = Path(target_path_str)
+        if _is_large_file(target_path):
+            start = args.get("StartLine")
+            end = args.get("EndLine")
+            range_too_big = start is None or end is None
+            if not range_too_big:
+                try:
+                    range_too_big = (int(end) - int(start) + 1) > 200
+                except (TypeError, ValueError):
+                    range_too_big = True
+            if range_too_big:
+                return _emit_deny(
+                    tool_name,
+                    "Token-bleed guard: run /opt/homebrew/bin/rg -n first, then read_file with StartLine/EndLine (<=200 lines).",
+                    repo_root=repo_root,
+                )
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    # Guard invoke_subagent against inherit/missing/unknown Model
+    if tool_name == "invoke_subagent":
+        model = str(args.get("Model") or "").strip().lower()
+        if model in {"inherit", ""}:
+            return _emit_deny(
+                tool_name,
+                (
+                    "🚨 SRE TOKEN INVARIANT BREACH: invoke_subagent with Model='inherit' or unspecified is "
+                    "strictly prohibited. Subagents MUST explicitly pass Model='flash_lite' (for "
+                    "verifiers/linters/testers) or Model='flash' (for code builders)."
+                ),
+                repo_root=repo_root,
+            )
+        if model not in {"flash_lite", "flash", "pro"}:
+            return _emit_deny(
+                tool_name,
+                f"🚨 SRE TOKEN INVARIANT BREACH: Unknown model '{model}'. Valid: flash_lite, flash, pro.",
+                repo_root=repo_root,
+            )
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    # We only guard mutating tools: write_file and edit_file
+    if tool_name not in {"write_file", "edit_file"}:
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    target_path_str = args.get("TargetFile") or args.get("Path") or args.get("path") or ""
+    if not target_path_str:
+        print(json.dumps({"decision": "allow"}))
+        return 0
+
+    target_path = Path(target_path_str).resolve()
+
+    # Allow paths outside repo_root (e.g., /tmp or brain artifacts under ~/.gemini)
+    try:
+        rel_path = target_path.relative_to(repo_root)
+    except ValueError:
+        print(json.dumps({"decision": "allow", "reason": "Path outside repo_root allowed"}))
+        return 0
+
+    parts = rel_path.parts
+
+    # Check if target is inside an isolated CitC workspace under repo_root
+    if parts and parts[0] == ".citc":
+        if len(parts) >= 3 and parts[1].startswith("stream_"):
+            stream_id = parts[1]
+            lock_path = repo_root / ".citc" / "locks" / f"{stream_id}.lock"
+            try:
+                if str(repo_root) not in sys.path:
+                    sys.path.insert(0, str(repo_root))
+                from base.locks import file_lock
+                with file_lock(str(lock_path), blocking=False):
+                    pass
+            except BlockingIOError:
+                reason = f"WORKTREE_LOCK_CONTENTION: {stream_id} is locked by another active agent"
+                print(json.dumps({"decision": "deny", "reason": reason}))
+                return 1
+            inner_rel = Path(*parts[2:])
+            allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root)
+            if not allowed:
+                return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
+        print(json.dumps({"decision": "allow", "reason": "CitC isolated workspace mutation allowed"}))
+        return 0
+
+    # Allow runtime state paths on trunk:
+    # - .sessions/
+    # - .gemini/
+    # - .agents/handoff.json, .agents/TRUNK_SEALED, .agents/sessions/, .agents/cl/, .agents/telemetry/
+    if parts and parts[0] == ".sessions":
+        print(json.dumps({"decision": "allow", "reason": ".sessions state mutation allowed"}))
+        return 0
+
+    if parts and parts[0] == ".gemini":
+        print(json.dumps({"decision": "allow", "reason": "Brain / config mutation allowed"}))
+        return 0
+
+    if len(parts) == 2 and parts[0] == ".agents" and parts[1] in {"handoff.json", "TRUNK_SEALED"}:
+        print(json.dumps({"decision": "allow", "reason": ".agents metadata mutation allowed"}))
+        return 0
+
+    if len(parts) >= 2 and parts[0] == ".agents" and parts[1] in {"sessions", "cl", "telemetry"}:
+        print(json.dumps({"decision": "allow", "reason": ".agents runtime state mutation allowed"}))
+        return 0
+
+    # Deny ANY OTHER path inside repo_root directly on monorepo trunk
+    deny_reason = (
+        f"🚨 SRE INVARIANT BREACH (Valve 0: Monorepo Trunk Protection):\n"
+        f"Direct mutation of '{rel_path.as_posix()}' on trunk is strictly prohibited.\n"
+        f"Google Piper protocol mandates:\n"
+        f"1. Create an isolated CitC workspace via: bin/piper cl new '<desc>' --worktree\n"
+        f"2. Or dispatch the autonomous 1-line loop via: bin/piper do '<service>: <intent>'\n"
+        f"3. Run changes in .citc/stream_<cl_id> and pass TAP hermetic presubmit."
+    )
+    return _emit_deny(tool_name, deny_reason, repo_root=repo_root, target=rel_path.as_posix())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

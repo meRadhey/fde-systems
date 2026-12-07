@@ -1,0 +1,6 @@
+module(
+    name = "fde_systems",
+    version = "1.0.0",
+)
+
+bazel_dep(name = "rules_python", version = "0.36.0")

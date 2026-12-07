@@ -1,0 +1,4 @@
+package(default_visibility = ["//visibility:public"])
+
+# Third-party dependencies governed by Google Single-Version Rule (SVR)
+exports_files(["README.md"])

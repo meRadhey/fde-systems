@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""bin/portfolio-pulse · Canonical Morning Wealth Pulse CLI & Launchd Runner."""
+
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+from services.portfolio.sync_engine import IndMoneySyncEngine
+
+
+def main():
+    print("[PORTFOLIO-PULSE] Triggering Autonomous 4-Pillar Sync -> #tuli-portfolio-pulse Pipeline...")
+    result = IndMoneySyncEngine().run_autonomous_pulse_pipeline()
+    ok = bool(result.get("slack_ok"))
+    msg = str(result.get("slack_msg", ""))
+    regime = result.get("regime")
+    pillars_synced = result.get("pillars_synced")
+    if ok:
+        print(
+            f"[PORTFOLIO-PULSE] SUCCESS (pillars_synced={pillars_synced}, regime={regime}): {msg}"
+        )
+        sys.exit(0)
+    else:
+        pillars_err = result.get("pillars_error")
+        err_detail = f"{msg} (pillars_error={pillars_err})" if pillars_err else msg
+        print(f"[PORTFOLIO-PULSE] ERROR: {err_detail}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

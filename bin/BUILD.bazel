@@ -1,0 +1,9 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "piper",
+    "portfolio-pulse",
+    "store-fred-key",
+    "store-portfolio-slack-token",
+    "vqlake-wa-daemon",
+])

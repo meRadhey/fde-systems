@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fde-systems"
+version = "1.0.0"
+description = "Google Canonical Monorepo for Forward Deployed Engineer Systems"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.0.0",
+]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+addopts = "-ra -q --disable-socket"
+testpaths = [
+    "base",
+    "net",
+    "util",
+    "production",
+    "services",
+]
+python_files = ["*_test.py", "test_*.py"]

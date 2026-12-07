@@ -1,0 +1,74 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "tools",
+    srcs = [
+        "__init__.py",
+        "account_pool.py",
+        "agy_remote_run.py",
+        "notebook_drive_sync.py",
+        "service_onboard.py",
+        "session_bind.py",
+        "worktree_guard.py",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//base",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "account_pool_test",
+    srcs = ["account_pool_test.py"],
+    deps = [
+        ":tools",
+        "//base",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "notebook_drive_sync_test",
+    srcs = ["notebook_drive_sync_test.py"],
+    deps = [
+        ":tools",
+        "//base",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "session_bind_test",
+    srcs = ["session_bind_test.py"],
+    deps = [
+        ":tools",
+    ],
+)
+
+py_test(
+    name = "worktree_guard_test",
+    srcs = ["worktree_guard_test.py"],
+    deps = [
+        ":tools",
+    ],
+)
+
+py_test(
+    name = "service_onboard_test",
+    srcs = ["service_onboard_test.py"],
+    deps = [
+        ":tools",
+    ],
+)
+
+py_test(
+    name = "agy_remote_run_test",
+    srcs = ["agy_remote_run_test.py"],
+    deps = [
+        ":tools",
+        "//production",
+    ],
+)

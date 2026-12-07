@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.fde.remote_trigger</string>
+
+    <key>UserName</key>
+    <string>vishaltuli</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/env</string>
+        <string>python3</string>
+        <string>-m</string>
+        <string>production.remote_trigger_service</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>$HOME/Projects/FDE-Systems</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>PYTHONPATH</key>
+        <string>$HOME/Projects/FDE-Systems</string>
+        <key>HOME</key>
+        <string>$HOME</string>
+    </dict>
+
+    <key>StandardOutPath</key>
+    <string>/tmp/fde_remote_trigger.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/fde_remote_trigger.log</string>
+</dict>
+</plist>

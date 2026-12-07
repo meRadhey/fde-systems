@@ -1,0 +1,15 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    ".DS_Store",
+    "//visibility:public",
+    "botmart_master_runbook_sre_architecture.md",
+    "control_plane_master_runbook_sre_architecture.md",
+    "idfc_dispute_master_runbook_sre_architecture.md",
+    "index.md",
+    "life_ops_master_runbook_sre_architecture.md",
+    "piper_architecture.md",
+    "piper_architecture.png",
+    "portfolio_master_runbook_sre_architecture.md",
+    "vqlake_master_runbook_sre_architecture.md",
+])

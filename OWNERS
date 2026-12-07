@@ -1,0 +1,8 @@
+set noparent
+vishaltuli@local
+
+# Per-file granular rules
+per-file *.bazel=vishaltuli@local
+per-file MODULE.bazel=vishaltuli@local
+per-file .bazelrc=vishaltuli@local
+per-file PRESUBMIT.py=vishaltuli@local

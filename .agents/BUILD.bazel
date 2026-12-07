@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob([
+    "agents/*.md",
+    "commands/*.md",
+    "hooks.json",
+    "rules/*.md",
+    "scripts/*.py",
+    "skills/**/*.md",
+    "subagents/*.md",
+]))

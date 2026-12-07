@@ -1,0 +1,149 @@
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "models",
+    srcs = ["models.py"],
+    deps = [
+        ":cio_valves",
+    ],
+)
+
+py_library(
+    name = "cio_valves",
+    srcs = ["cio_valves.py"],
+)
+
+py_library(
+    name = "cio_market_pillars",
+    srcs = ["cio_market_pillars.py"],
+    deps = [
+        ":cio_valves",
+        "//base",
+        "//net",
+    ],
+)
+
+py_library(
+    name = "valuation_engine",
+    srcs = ["valuation_engine.py"],
+    deps = [
+        ":models",
+    ],
+)
+
+py_library(
+    name = "sync_engine",
+    srcs = ["sync_engine.py"],
+    deps = [
+        ":cio_market_pillars",
+        ":cio_valves",
+        ":groww_bridge",
+        ":kite_bridge",
+        ":models",
+        ":valuation_engine",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "kite_bridge",
+    srcs = ["kite_bridge.py"],
+    deps = [
+        "//base",
+    ],
+)
+
+py_library(
+    name = "groww_bridge",
+    srcs = ["groww_bridge.py"],
+    deps = [
+        "//base",
+    ],
+)
+
+py_library(
+    name = "slack_watchdog",
+    srcs = ["slack_watchdog.py"],
+    deps = [
+        ":cio_valves",
+        ":models",
+        ":sync_engine",
+        "//base",
+    ],
+)
+
+py_library(
+    name = "portfolio",
+    srcs = ["__init__.py"],
+    deps = [
+        ":cio_market_pillars",
+        ":cio_valves",
+        ":groww_bridge",
+        ":kite_bridge",
+        ":models",
+        ":portfolio_engine",
+        ":slack_watchdog",
+        ":sync_engine",
+        ":valuation_engine",
+    ],
+)
+
+py_library(
+    name = "portfolio_engine",
+    srcs = ["portfolio_engine.py"],
+    deps = [
+        ":cio_valves",
+        ":models",
+        ":valuation_engine",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "portfolio_engine_test",
+    srcs = ["portfolio_engine_test.py"],
+    data = [
+        "fixtures/golden_portfolio.json",
+    ],
+    deps = [
+        ":portfolio_engine",
+        "//base",
+    ],
+)
+
+py_test(
+    name = "cio_market_pillars_test",
+    srcs = ["cio_market_pillars_test.py"],
+    deps = [
+        ":cio_market_pillars",
+        ":groww_bridge",
+        ":kite_bridge",
+        ":models",
+        ":slack_watchdog",
+    ],
+)
+
+py_test(
+    name = "cio_valves_test",
+    srcs = ["cio_valves_test.py"],
+    data = [
+        "fixtures/golden_portfolio.json",
+    ],
+    deps = [
+        ":cio_valves",
+    ],
+)
+
+py_test(
+    name = "portfolio_test",
+    srcs = ["portfolio_test.py"],
+    data = [
+        "fixtures/golden_portfolio.json",
+    ],
+    deps = [
+        ":portfolio",
+        "//base",
+    ],
+)
