@@ -144,6 +144,37 @@ class PreToolGuardTest(unittest.TestCase):
             receipts = (tmp_root / ".citc" / "read_receipts.jsonl").read_text()
             self.assertIn("services/vqlake/whatsapp_daemon.py", receipts)
 
+            # 1b. read_file on .citc/stream_*/ path must record worktree-relative receipt in <worktree>/.citc/read_receipts.jsonl
+            wt_root = tmp_root / ".citc" / "stream_cl_123"
+            wt_target = wt_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            wt_target.parent.mkdir(parents=True)
+            wt_target.write_text("print('wt ok')\n", encoding="utf-8")
+            wt_read_payload = {
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {
+                        "Path": str(wt_target),
+                        "StartLine": 1,
+                        "EndLine": 1,
+                    },
+                }
+            }
+            res_wt_read = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(wt_read_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_wt_read.returncode, 0, f"stderr={res_wt_read.stderr}")
+            wt_receipts_path = wt_root / ".citc" / "read_receipts.jsonl"
+            self.assertTrue(wt_receipts_path.exists(), "Expected <worktree>/.citc/read_receipts.jsonl to be created")
+            wt_records = [json.loads(ln) for ln in wt_receipts_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertTrue(
+                any(r.get("target_file") == "services/vqlake/whatsapp_daemon.py" for r in wt_records),
+                f"Expected worktree-relative receipt in {wt_records}",
+            )
+
             # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
             deny_payload = {
                 "toolCall": {
@@ -369,6 +400,37 @@ class PreToolGuardTest(unittest.TestCase):
             self.assertEqual(res_read.returncode, 0, f"stderr={res_read.stderr}")
             receipts = (tmp_root / ".citc" / "read_receipts.jsonl").read_text()
             self.assertIn("services/vqlake/whatsapp_daemon.py", receipts)
+
+            # 1b. read_file on .citc/stream_*/ path must record worktree-relative receipt in <worktree>/.citc/read_receipts.jsonl
+            wt_root = tmp_root / ".citc" / "stream_cl_123"
+            wt_target = wt_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            wt_target.parent.mkdir(parents=True)
+            wt_target.write_text("print('wt ok')\n", encoding="utf-8")
+            wt_read_payload = {
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {
+                        "Path": str(wt_target),
+                        "StartLine": 1,
+                        "EndLine": 1,
+                    },
+                }
+            }
+            res_wt_read = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(wt_read_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_wt_read.returncode, 0, f"stderr={res_wt_read.stderr}")
+            wt_receipts_path = wt_root / ".citc" / "read_receipts.jsonl"
+            self.assertTrue(wt_receipts_path.exists(), "Expected <worktree>/.citc/read_receipts.jsonl to be created")
+            wt_records = [json.loads(ln) for ln in wt_receipts_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertTrue(
+                any(r.get("target_file") == "services/vqlake/whatsapp_daemon.py" for r in wt_records),
+                f"Expected worktree-relative receipt in {wt_records}",
+            )
 
             # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
             deny_payload = {

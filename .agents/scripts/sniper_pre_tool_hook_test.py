@@ -237,6 +237,34 @@ class SniperPreToolHookTest(unittest.TestCase):
             self.assertEqual(ret, 1)
             self.assertEqual(out.get("decision"), "deny")
 
+    def test_worktree_falls_back_to_trunk_read_receipts_when_absent(self):
+        """When <worktree>/.citc/read_receipts.jsonl is absent, fallback to <trunk>/.citc/read_receipts.jsonl."""
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            trunk = Path(tmp)
+            wt = trunk / ".citc" / "stream_cl_test"
+            svc_dir = wt / "services" / "vqlake"
+            svc_dir.mkdir(parents=True)
+            (wt / ".citc").mkdir(parents=True, exist_ok=True)
+            target = svc_dir / "whatsapp_daemon.py"
+            content = b"# trunk receipt fallback test\n"
+            target.write_bytes(content)
+            sha = hashlib.sha256(content).hexdigest()
+            (trunk / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/whatsapp_daemon.py", "file_sha256": sha}) + "\n",
+                encoding="utf-8",
+            )
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(target)},
+                }
+            }
+            ret, out = self._run_hook(payload)
+            self.assertEqual(ret, 0, msg=f"Expected trunk fallback allow, got {out}")
+            self.assertEqual(out.get("decision"), "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

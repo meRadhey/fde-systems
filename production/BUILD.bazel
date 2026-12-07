@@ -422,6 +422,16 @@ py_test(
 )
 
 py_test(
+    name = "piper_monarchy_autolock_test",
+    srcs = ["piper_monarchy_autolock_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//tools",
+    ],
+)
+
+py_test(
     name = "slack_closed_loop_test",
     srcs = ["slack_closed_loop_test.py"],
     deps = [

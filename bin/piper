@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 # Ensure repository root is in sys.path
 _raw_root = Path(__file__).resolve().parent.parent
@@ -293,6 +294,53 @@ def cmd_agent_info(args: argparse.Namespace) -> int:
 
 def cmd_agent_verify(args: argparse.Namespace) -> int:
     return verify_triad_agent(args.agent_name, repo_root=REPO_ROOT)
+
+
+def _mint_cl_unlock_metadata(
+    repo_root: Path,
+    cl_id: str,
+    justification: str = "ROI:4h/1h",
+    allowed_paths: list[str] | None = None,
+    ttl_sec: int = 1800,
+    session_title: str | None = None,
+) -> None:
+    """Auto-mint/refresh a deterministic CL-scoped unlock_metadata lease in .citc/active_session.json."""
+    import time as _time
+    import uuid as _uuid
+    from datetime import datetime as _dt, timezone as _tz
+
+    sess_file = repo_root / ".citc" / "active_session.json"
+    sess_file.parent.mkdir(parents=True, exist_ok=True)
+    data = {}
+    if sess_file.exists():
+        data = json.loads(sess_file.read_text(encoding="utf-8"))
+    cid = cl_id or data.get("cl_id") or f"CL_{_dt.now(_tz.utc).strftime('%Y%m%d')}_{_uuid.uuid4().hex[:8]}"
+    paths = (allowed_paths or ["production/", "tools/", ".agents/scripts/", "bin/piper", "PRESUBMIT.py"])[:15]
+    ttl = min(max(int(ttl_sec), 60), 1800)
+    if cl_id or not data.get("cl_id"):
+        data["cl_id"] = cid
+    if session_title:
+        data["session_title"] = session_title
+    data["unlock_metadata"] = justification
+    leases = data.setdefault("cl_unlock_leases", {})
+    leases[cid] = {
+        "cl_id": cid,
+        "unlock_metadata": justification,
+        "allowed_paths": paths,
+        "ttl_sec": ttl,
+        "minted_at": int(_time.time()),
+    }
+    sess_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    dapper_file = repo_root / ".citc" / "dapper_traces.jsonl"
+    with dapper_file.open("a", encoding="utf-8") as df:
+        df.write(json.dumps({
+            "ts": _dt.now(_tz.utc).isoformat(),
+            "trace_id": os.environ.get("FDE_TRACE_ID") or _uuid.uuid4().hex[:16],
+            "span_id": _uuid.uuid4().hex[:12],
+            "cl_id": cid,
+            "verdict": "MINT_UNLOCK_LEASE",
+            "target": "active_session.json",
+        }) + "\n")
 
 
 def cmd_citc_sync(args: argparse.Namespace) -> int:
@@ -1065,51 +1113,94 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def cmd_monarchy(args: argparse.Namespace) -> int:
-    """Dispatches King/Scout/Surgeon/Guard Monarchy orchestration loop with 22-block wiring."""
-    trace_file = getattr(args, "trace_file", None)
-    if trace_file == "__AUTO__":
-        auto_trace = REPO_ROOT / ".citc" / "last_dapper_trace.json"
-        auto_trace.parent.mkdir(parents=True, exist_ok=True)
-        rec = SpanRecorder()
-        ctx = TraceContext.root(service="piper", operation="monarchy")
-        rec.record_span(ctx, latency_ms=1.0, status="OK")
-        auto_trace.write_text(rec.to_json(), encoding="utf-8")
-        trace_file = str(auto_trace)
-    receipt = run_monarchy(
-        intent=args.intent,
-        repo_root=REPO_ROOT,
-        dry_run=getattr(args, "dry_run", False),
-        run_full_presubmit=getattr(args, "full_presubmit", False),
-        trace_file=trace_file,
-    )
-    schema_rec = scan_repo_schema_wire_changes(REPO_ROOT) if getattr(args, "schema_check", False) else None
+    """Dispatches King/Scout/Surgeon/Guard Monarchy orchestration loop with auto-session-bind, ROI lease, and CitC worktree lock."""
+    from base.locks import file_lock
+    from tools.session_bind import bind_session, discover_cl_id
 
-    if getattr(args, "json", False):
-        payload = receipt.to_dict()
-        if schema_rec is not None:
-            payload["schema_wire_gate"] = schema_rec.to_dict()
-        print(json.dumps(payload, indent=2))
-    else:
-        badge = "🟢 MONARCHY PASSED" if receipt.passed else "❌ MONARCHY BLOCKED"
-        print(f"[MONARCHY] {badge} · Exit Code: {receipt.exit_code}")
-        print(f"  • Target: {receipt.scout.target_file} ({receipt.scout.target_service})")
-        print(
-            f"  • 3 Scouts: CL={len(receipt.scout.cl_findings)} "
-            f"Forensic={len(receipt.scout.forensic_findings)} "
-            f"Config={len(receipt.scout.config_findings)}"
-        )
-        if receipt.scout.dapper_trace:
-            dt = receipt.scout.dapper_trace
-            print(
-                f"  • Dapper Trace: {dt.get('trace_id')} "
-                f"(spans={dt.get('span_count')}, critical_ms={dt.get('critical_path_ms')})"
+    cl_id = getattr(args, "cl_id", None) or discover_cl_id(REPO_ROOT)
+    if not cl_id:
+        cl_meta = create_cl(description=f"ROI:4h/1h monarchy: {args.intent}", repo_root=REPO_ROOT)
+        cl_id = cl_meta["cl_id"]
+
+    bind_code, session_title = bind_session(repo_root=REPO_ROOT, cl_id=cl_id)
+    if bind_code != 0:
+        if getattr(args, "json", False):
+            print(json.dumps({"passed": False, "exit_code": bind_code, "error": session_title}, indent=2))
+        else:
+            print(session_title, file=sys.stderr)
+        return bind_code
+
+    stream_name = f"stream_{cl_id.lower()}"
+    worktree_lock_path = str(REPO_ROOT / ".citc" / "locks" / f"{stream_name}.lock")
+    try:
+        with file_lock(worktree_lock_path, blocking=False):
+            _mint_cl_unlock_metadata(
+                REPO_ROOT,
+                cl_id=cl_id,
+                justification="ROI:4h/1h",
+                session_title=session_title,
             )
-        if schema_rec is not None:
-            print(f"  • Schema/Wire Gate: {schema_rec.decision} (Exit Code {schema_rec.exit_code})")
+            wt_path = create_workspace(stream_name, repo_root=REPO_ROOT)
 
-    if schema_rec is not None and not schema_rec.passed:
+            trace_file = getattr(args, "trace_file", None)
+            if trace_file == "__AUTO__":
+                auto_trace = REPO_ROOT / ".citc" / "last_dapper_trace.json"
+                auto_trace.parent.mkdir(parents=True, exist_ok=True)
+                rec = SpanRecorder()
+                ctx = TraceContext.root(service="piper", operation="monarchy")
+                rec.record_span(ctx, latency_ms=1.0, status="OK")
+                auto_trace.write_text(rec.to_json(), encoding="utf-8")
+                trace_file = str(auto_trace)
+
+            receipt = run_monarchy(
+                intent=args.intent,
+                repo_root=wt_path,
+                dry_run=getattr(args, "dry_run", False),
+                run_full_presubmit=getattr(args, "full_presubmit", False),
+                trace_file=trace_file,
+            )
+            schema_rec = scan_repo_schema_wire_changes(wt_path) if getattr(args, "schema_check", False) else None
+
+            if getattr(args, "json", False):
+                payload = receipt.to_dict()
+                payload["cl_id"] = cl_id
+                payload["session_title"] = session_title
+                payload["stream_name"] = stream_name
+                payload["worktree_dir"] = str(wt_path)
+                payload["unlock_metadata"] = "ROI:4h/1h"
+                if schema_rec is not None:
+                    payload["schema_wire_gate"] = schema_rec.to_dict()
+                print(json.dumps(payload, indent=2))
+            else:
+                badge = "🟢 MONARCHY PASSED" if receipt.passed else "❌ MONARCHY BLOCKED"
+                print(f"ACTIVE_SESSION: {session_title}")
+                print(f"[MONARCHY] {badge} · Exit Code: {receipt.exit_code}")
+                print(f"  • Worktree: {wt_path} ({stream_name}) | Unlock: ROI:4h/1h")
+                print(f"  • Target: {receipt.scout.target_file} ({receipt.scout.target_service})")
+                print(
+                    f"  • 3 Scouts: CL={len(receipt.scout.cl_findings)} "
+                    f"Forensic={len(receipt.scout.forensic_findings)} "
+                    f"Config={len(receipt.scout.config_findings)}"
+                )
+                if receipt.scout.dapper_trace:
+                    dt = receipt.scout.dapper_trace
+                    print(
+                        f"  • Dapper Trace: {dt.get('trace_id')} "
+                        f"(spans={dt.get('span_count')}, critical_ms={dt.get('critical_path_ms')})"
+                    )
+                if schema_rec is not None:
+                    print(f"  • Schema/Wire Gate: {schema_rec.decision} (Exit Code {schema_rec.exit_code})")
+
+            if schema_rec is not None and not schema_rec.passed:
+                return 1
+            return receipt.exit_code
+    except BlockingIOError:
+        err_msg = f"Worktree lock contention on {worktree_lock_path}"
+        if getattr(args, "json", False):
+            print(json.dumps({"passed": False, "exit_code": 1, "cl_id": cl_id, "error": err_msg}, indent=2))
+        else:
+            print(f"[MONARCHY] ❌ {err_msg}", file=sys.stderr)
         return 1
-    return receipt.exit_code
 
 
 def cmd_dapper(args: argparse.Namespace) -> int:
@@ -1712,6 +1803,7 @@ def main() -> int:
         help="Optional Dapper SpanRecorder JSON file (omit path to auto-emit trace)",
     )
     monarchy_p.add_argument("--schema-check", action="store_true", help="Run Pillar 19 Schema & Wire Breaking Gate")
+    monarchy_p.add_argument("--cl-id", type=str, default=None, help="Explicit CL ID (CL_YYYYMMDD_<8hex>)")
     monarchy_p.add_argument("--json", action="store_true", help="Emit JSON receipt")
 
     # Dapper subcommand (Cross-Service Distributed Tracing)

@@ -263,7 +263,15 @@ def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
             rel_str = str(resolved.relative_to(repo_root.resolve()))
         except ValueError:
             rel_str = str(resolved)
-        if rel_str.startswith(".citc/"):
+        res_parts = resolved.parts
+        wt_root: Path | None = None
+        wt_rel: str | None = None
+        for idx in range(len(res_parts) - 2):
+            if res_parts[idx] == ".citc" and res_parts[idx + 1].startswith("stream_"):
+                wt_root = Path(*res_parts[: idx + 2])
+                wt_rel = str(Path(*res_parts[idx + 2 :]))
+                break
+        if rel_str.startswith(".citc/") and (wt_rel is None or wt_rel.startswith(".citc/")):
             return
         sha = hashlib.sha256(resolved.read_bytes()).hexdigest()
         cl_id = os.environ.get("FDE_CL_ID", "")
@@ -287,18 +295,12 @@ def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
             f.write(json.dumps(entry) + "\n")
 
         # Also record worktree-relative receipt inside <worktree_root>/.citc/read_receipts.jsonl
-        res_parts = resolved.parts
-        for idx in range(len(res_parts) - 2):
-            if res_parts[idx] == ".citc" and res_parts[idx + 1].startswith("stream_"):
-                wt_root = Path(*res_parts[: idx + 2])
-                wt_rel = str(Path(*res_parts[idx + 2 :]))
-                if not wt_rel.startswith(".citc/"):
-                    wt_receipts = wt_root / ".citc" / "read_receipts.jsonl"
-                    wt_receipts.parent.mkdir(parents=True, exist_ok=True)
-                    wt_entry = {**entry, "target_file": wt_rel}
-                    with open(wt_receipts, "a", encoding="utf-8") as wf:
-                        wf.write(json.dumps(wt_entry) + "\n")
-                break
+        if wt_root is not None and wt_rel is not None and not wt_rel.startswith(".citc/"):
+            wt_receipts = wt_root / ".citc" / "read_receipts.jsonl"
+            wt_receipts.parent.mkdir(parents=True, exist_ok=True)
+            wt_entry = {**entry, "target_file": wt_rel}
+            with open(wt_receipts, "a", encoding="utf-8") as wf:
+                wf.write(json.dumps(wt_entry) + "\n")
     except Exception:
         pass
 

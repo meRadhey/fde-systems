@@ -501,7 +501,10 @@ def CheckDeterministicServiceContract(workspace_root: str) -> List[str]:
     errors: List[str] = []
 
     # (a) Silent except: pass check against .citc/legacy_silent_catches_baseline.json
+    main_root = Path(*root.parts[: root.parts.index(".citc")]) if ".citc" in root.parts else root
     baseline_path = root / ".citc" / "legacy_silent_catches_baseline.json"
+    if not baseline_path.exists():
+        baseline_path = main_root / ".citc" / "legacy_silent_catches_baseline.json"
     baseline_keys = set()
     if baseline_path.exists():
         try:

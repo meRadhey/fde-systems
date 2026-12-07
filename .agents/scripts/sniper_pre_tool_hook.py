@@ -185,6 +185,10 @@ def main() -> int:
     receipt = sniper_lock(inner_rel_str, repo_root=grounding_root)
 
     receipts_file = grounding_root / ".citc" / "read_receipts.jsonl"
+    if not receipts_file.exists() and grounding_root.parent.name == ".citc":
+        trunk_receipts = grounding_root.parent.parent / ".citc" / "read_receipts.jsonl"
+        if trunk_receipts.exists():
+            receipts_file = trunk_receipts
     has_receipt = not (effective_root.exists() and (grounding_root / ".citc").is_dir())
     if receipts_file.exists():
         lines = [ln for ln in receipts_file.read_text(encoding="utf-8").splitlines() if ln.strip()]

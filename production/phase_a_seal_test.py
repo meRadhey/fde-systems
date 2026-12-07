@@ -21,6 +21,9 @@ class PhaseASealTest(unittest.TestCase):
     def test_02_deterministic_service_contract_allows_baseline_36_positive(self) -> None:
         root = Path(__file__).resolve().parents[1]
         baseline = root / ".citc" / "legacy_silent_catches_baseline.json"
+        if not baseline.exists() and root.parent.name == ".citc":
+            baseline = root.parent.parent / ".citc" / "legacy_silent_catches_baseline.json"
+            root = root.parent.parent
         self.assertTrue(baseline.exists())
         data = json.loads(baseline.read_text(encoding="utf-8"))
         self.assertGreaterEqual(data["count"], 36)
