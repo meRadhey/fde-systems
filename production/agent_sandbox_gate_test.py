@@ -9,7 +9,7 @@ import json
 import os
 import sys
 from datetime import datetime, timezone
-import tempfile
+import pathlib, tempfile
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -161,10 +161,12 @@ class TestAgentSandboxEvaluationEngine(unittest.TestCase):
             "approver_token": token,
             "coverage": {"pre_change_coverage_pct": 90.0, "post_change_coverage_pct": 90.0},
         }
-        report = evaluate_agent_sandbox_gate(manifest, TEST_SECRET)
-        self.assertTrue(report.passed)
-        self.assertEqual(report.exit_code, 0)
-        self.assertTrue(report.governance_lock.passed)
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            report = evaluate_agent_sandbox_gate(manifest, TEST_SECRET, repo_root=pathlib.Path(tmp))
+            self.assertTrue(report.passed)
+            self.assertEqual(report.exit_code, 0)
+            self.assertTrue(report.governance_lock.passed)
 
 
 class TestCLIContract(unittest.TestCase):

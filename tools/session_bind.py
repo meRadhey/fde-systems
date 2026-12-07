@@ -36,6 +36,18 @@ VALID_CHANGE_TYPES = frozenset({"FEAT", "FIX", "HARDEN", "HOTFIX", "PERF", "AUDI
 VALID_PACKAGES = frozenset({"base", "production", "infra"})
 
 
+
+def _resolve_session_file(repo_root: Path) -> Path:
+    """Resolves per-conversation or per-worktree session file, falling back to active_session.json."""
+    conv_id = os.environ.get("AGY_CONVERSATION_ID", "").strip()
+    if conv_id:
+        safe_id = re.sub(r"[^a-zA-Z0-9._-]", "_", conv_id)
+        return repo_root / ".citc" / "sessions" / f"{safe_id}.json"
+    if repo_root.name.startswith("stream_"):
+        return repo_root / ".citc" / "sessions" / f"{repo_root.name}.json"
+    return repo_root / ".citc" / "active_session.json"
+
+
 def validate_session_title(title: str) -> bool:
     """Returns True if title conforms to canonical SRE taxonomy and is not generic."""
     if not isinstance(title, str) or not title.strip():
@@ -134,7 +146,7 @@ def discover_cl_id(repo_root: Path, explicit_cl_id: Optional[str] = None) -> Opt
             return cls[0].name
 
     # Check active_session.json in .citc
-    active_json = repo_root / ".citc" / "active_session.json"
+    active_json = _resolve_session_file(repo_root)
     if active_json.is_file():
         try:
             with open(active_json, "r", encoding="utf-8") as f:
@@ -327,7 +339,7 @@ def bind_session(
     except Exception:
         head_sha = ""
 
-    active_json = repo_root / ".citc" / "active_session.json"
+    active_json = _resolve_session_file(repo_root)
     if (
         cl_id is None
         and service is None
@@ -365,8 +377,9 @@ def bind_session(
     citc_dir = repo_root / ".citc"
     try:
         citc_dir.mkdir(parents=True, exist_ok=True)
-        active_json = citc_dir / "active_session.json"
-        tmp_json = citc_dir / f"active_session.json.tmp.{os.getpid()}"
+        active_json = _resolve_session_file(repo_root)
+        active_json.parent.mkdir(parents=True, exist_ok=True)
+        tmp_json = active_json.parent / f"{active_json.name}.tmp.{os.getpid()}"
 
         # Compute live FinOps cost & token telemetry from .citc/session_usage.jsonl
         cum_tokens = 0
@@ -434,7 +447,8 @@ def expire_session(
         now_utc = datetime.now(timezone.utc)
 
     citc_dir = repo_root / ".citc"
-    active_json = citc_dir / "active_session.json"
+    active_json = _resolve_session_file(repo_root)
+    active_json.parent.mkdir(parents=True, exist_ok=True)
     if not active_json.is_file():
         return 0, {"status": "NO_ACTIVE_SESSION"}
 
@@ -457,7 +471,7 @@ def expire_session(
     data["updated_at_utc"] = now_utc.isoformat()
 
     try:
-        tmp_json = citc_dir / f"active_session.json.tmp.{os.getpid()}"
+        tmp_json = active_json.parent / f"{active_json.name}.tmp.{os.getpid()}"
         with open(tmp_json, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
             f.write("\n")
@@ -483,7 +497,7 @@ def status_session(
         - 1: Missing or non-conforming session title.
         - 2: Corrupt JSON or I/O failure.
     """
-    active_json = repo_root / ".citc" / "active_session.json"
+    active_json = _resolve_session_file(repo_root)
     if not active_json.is_file():
         return 1, {"error": "No active session bound (missing .citc/active_session.json)"}
 

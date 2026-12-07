@@ -408,5 +408,60 @@ class TestCliExecution(unittest.TestCase):
             self.assertIn("\033]0;[TRUNK] CLEAN\007", res_tmp.stdout)
 
 
+
+class TestScopedSessionFile(unittest.TestCase):
+    """Per-conversation and per-worktree isolation for session_bind."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo_root = Path(self.tmp.name)
+        (self.repo_root / ".citc").mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_scoped_by_agy_conversation_id(self):
+        old_env = os.environ.get("AGY_CONVERSATION_ID")
+        try:
+            os.environ["AGY_CONVERSATION_ID"] = "conv-abc-123"
+            code, _ = bind_session(
+                repo_root=self.repo_root,
+                service="services/vqlake",
+                cl_id="CL_20261207_11223344",
+                slug="scoped-conv-test",
+                
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue((self.repo_root / ".citc" / "sessions" / "conv-abc-123.json").exists())
+            self.assertFalse((self.repo_root / ".citc" / "active_session.json").exists())
+            st_code, st_data = status_session(repo_root=self.repo_root)
+            self.assertEqual(st_code, 0)
+            self.assertEqual(st_data["service"], "services/vqlake")
+        finally:
+            if old_env is None:
+                os.environ.pop("AGY_CONVERSATION_ID", None)
+            else:
+                os.environ["AGY_CONVERSATION_ID"] = old_env
+
+    def test_scoped_by_worktree_path(self):
+        wt_root = self.repo_root / ".citc" / "stream_cl_20261207_99887766"
+        wt_root.mkdir(parents=True)
+        old_env = os.environ.pop("AGY_CONVERSATION_ID", None)
+        try:
+            code, _ = bind_session(
+                repo_root=wt_root,
+                service="services/portfolio",
+                cl_id="CL_20261207_99887766",
+                slug="scoped-wt-test",
+                
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue((wt_root / ".citc" / "sessions" / "stream_cl_20261207_99887766.json").exists())
+            self.assertFalse((wt_root / ".citc" / "active_session.json").exists())
+        finally:
+            if old_env is not None:
+                os.environ["AGY_CONVERSATION_ID"] = old_env
+
+
 if __name__ == "__main__":
     unittest.main()
