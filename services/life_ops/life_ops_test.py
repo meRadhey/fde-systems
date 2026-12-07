@@ -417,22 +417,39 @@ class LifeOpsSubsystemTest(unittest.TestCase):
         b1 = build_pattern_1_countdown_quest(item, days_left=7, stats=stats)
         self.assertEqual(b1[0]["type"], "header")
         self.assertIn("T-7 DAYS", b1[0]["text"]["text"])
+        self.assertIn("₹18000.00", b1[0]["text"]["text"])
+        self.assertEqual(b1[1]["type"], "divider")
+        self.assertEqual(b1[2]["type"], "section")
+        self.assertEqual(len(b1[2]["text"]["text"].splitlines()), 2)
 
         # Pattern 2: BOSS FIGHT
         b2 = build_pattern_2_boss_fight(item, stats, days_overdue=2)
         self.assertEqual(b2[0]["type"], "header")
         self.assertIn("BOSS FIGHT", b2[0]["text"]["text"])
+        self.assertIn("₹18000.00", b2[0]["text"]["text"])
+        self.assertEqual(b2[1]["type"], "divider")
+        self.assertEqual(b2[2]["type"], "section")
+        self.assertNotIn("# ₹", b2[2]["text"]["text"])
+        self.assertEqual(len(b2[2]["text"]["text"].splitlines()), 2)
 
         # Pattern 3: VICTORY STAMP (Buttonless)
         b3 = build_pattern_3_victory_stamp(item, VerificationSource.DUAL_VERIFIED, xp_gained=150, stats=stats)
         self.assertEqual(b3[0]["type"], "header")
         self.assertIn("🏆 SETTLED", b3[0]["text"]["text"])
+        self.assertIn("₹18000.00", b3[0]["text"]["text"])
+        self.assertEqual(b3[1]["type"], "divider")
+        self.assertEqual(b3[2]["type"], "section")
+        self.assertEqual(len(b3[2]["text"]["text"].splitlines()), 2)
         self.assertFalse(any(b["type"] == "actions" for b in b3))
 
         # Pattern 4: REVIVAL PULSE
         b4 = build_pattern_4_revival_pulse(attempt=1, exit_code=0)
         self.assertEqual(b4[0]["type"], "header")
         self.assertIn("REVIVED & READY TO BANG ON", b4[0]["text"]["text"])
+        self.assertIn("₹", b4[0]["text"]["text"])
+        self.assertEqual(b4[1]["type"], "divider")
+        self.assertEqual(b4[2]["type"], "section")
+        self.assertEqual(len(b4[2]["text"]["text"].splitlines()), 2)
 
         # Pattern 5: LOOT VERIFICATION
         cand = ExtractedMatchCandidate(
@@ -447,6 +464,10 @@ class LifeOpsSubsystemTest(unittest.TestCase):
         b5 = build_pattern_5_loot_verification(cand)
         self.assertEqual(b5[0]["type"], "header")
         self.assertIn("VERIFY EXTRACTION", b5[0]["text"]["text"])
+        self.assertIn("₹18000.00", b5[0]["text"]["text"])
+        self.assertEqual(b5[1]["type"], "divider")
+        self.assertEqual(b5[2]["type"], "section")
+        self.assertEqual(len(b5[2]["text"]["text"].splitlines()), 2)
 
     def test_verify_data_lineage_probe(self) -> None:
         """Lineage: Asserts 8-edge data lineage matrix verification function."""

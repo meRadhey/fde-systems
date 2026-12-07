@@ -65,26 +65,31 @@ def build_pattern_1_countdown_quest(
     days_left: int,
     stats: GamifiedLedgerStats,
 ) -> List[Dict[str, Any]]:
-    """Pattern 1: COUNTDOWN QUEST (T-180..T-1) with HUD streak pill."""
-    hud_text = f"🔥 *Streak:* {stats.clean_streak_days}d · *Lvl {stats.level}* ({stats.total_xp} XP) · *Auto-Watch ON*"
+    """Pattern 1: COUNTDOWN QUEST (T-180..T-1) with high-contrast gaming HUD."""
+    hud_text = (
+        f"🎮 *HUD:* 🔥 `{stats.clean_streak_days}d Streak` · "
+        f"⚡ `Lvl {stats.level}` (`{stats.total_xp} XP`) · 🛡️ `Auto-Watch ON`"
+    )
     due_str = item.due_date.strftime("%d %b %Y, %H:%M")
     blocks = [
         {
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": f"⏳ T-{days_left} DAYS · ₹{item.total_payable}",
+                "text": f"⏳ QUEST · T-{days_left} DAYS · PAY ₹{item.total_payable}",
                 "emoji": True,
             },
         },
+        {"type": "divider"},
         {
             "type": "section",
-            "fields": [
-                {"type": "mrkdwn", "text": f"*Merchant / Asset:*\n*{item.title}*"},
-                {"type": "mrkdwn", "text": f"*Category:*\n`{item.category.value}`"},
-                {"type": "mrkdwn", "text": f"*Due Date:*\n{due_str}"},
-                {"type": "mrkdwn", "text": f"*Total Payable:*\n*₹{item.total_payable}*"},
-            ],
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"🎯 *{item.title}* · `{item.category.value.upper()}`\n"
+                    f"📅 *Due:* `{due_str}` · *Payable:* *₹{item.total_payable}*"
+                ),
+            },
         },
         {
             "type": "context",
@@ -118,18 +123,23 @@ def build_pattern_2_boss_fight(
     days_overdue: int = 1,
     is_nach_bounce: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Pattern 2: BOSS FIGHT · BREACH (OVERDUE / NACH_BOUNCE)."""
-    header_title = "🚨 BOSS FIGHT · NACH BOUNCE DETECTED 🚨" if is_nach_bounce else f"🚨 BOSS FIGHT · OVERDUE +{days_overdue}D 🚨"
+    """Pattern 2: BOSS FIGHT · BREACH (OVERDUE / NACH_BOUNCE) high-contrast HUD."""
+    breach_tag = "NACH BOUNCE" if is_nach_bounce else f"OVERDUE +{days_overdue}D"
+    header_title = f"🚨 BOSS FIGHT · {breach_tag} · PAY ₹{item.total_payable}"
     blocks = [
         {
             "type": "header",
             "text": {"type": "plain_text", "text": header_title, "emoji": True},
         },
+        {"type": "divider"},
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": f"# ₹{item.total_payable} *(+₹{item.late_fee} late fee)*\n*Asset / Policy:* *{item.title}*",
+                "text": (
+                    f"👹 *{item.title}* · `{item.category.value.upper()}`\n"
+                    f"💥 *Damage:* *₹{item.total_payable}* *(+₹{item.late_fee} late fee)* · *Action:* `SLAY NOW`"
+                ),
             },
         },
         {
@@ -137,7 +147,10 @@ def build_pattern_2_boss_fight(
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": "💔 *Streak Broken (0d)* · *Slay boss to rebuild habit chain!*",
+                    "text": (
+                        f"💔 *HP CRIT:* `Streak Broken (0d)` · ⚡ `Lvl {stats.level}` (`{stats.total_xp} XP`) · "
+                        "⚔️ _Slay boss to rebuild habit chain_"
+                    ),
                 }
             ],
         },
@@ -163,7 +176,7 @@ def build_pattern_3_victory_stamp(
     xp_gained: int,
     stats: GamifiedLedgerStats,
 ) -> List[Dict[str, Any]]:
-    """Pattern 3: ZERO-TAP VICTORY STAMP (Auto-Settled) — Buttonless Victory Receipt."""
+    """Pattern 3: ZERO-TAP VICTORY STAMP (Auto-Settled) — Buttonless Gaming HUD."""
     proof_badge = (
         "DUAL_VERIFIED (iMessage + Email)"
         if source == VerificationSource.DUAL_VERIFIED
@@ -177,27 +190,30 @@ def build_pattern_3_victory_stamp(
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": f"🏆 SETTLED (+{xp_gained} XP) · ₹{item.total_payable} — {item.title}",
+                "text": f"🏆 SETTLED · ₹{item.total_payable} · +{xp_gained} XP",
                 "emoji": True,
             },
         },
+        {"type": "divider"},
         {
             "type": "section",
-            "fields": [
-                {"type": "mrkdwn", "text": f"*Proof Badge:*\n`{proof_badge}`"},
-                {"type": "mrkdwn", "text": f"*Next Due:*\n*{next_due_str}*"},
-            ],
-        },
-        {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": quote_text},
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"✅ *{item.title}* · `{proof_badge}` · *Next:* `{next_due_str}`\n"
+                    f"{quote_text}"
+                ),
+            },
         },
         {
             "type": "context",
             "elements": [
                 {
                     "type": "mrkdwn",
-                    "text": f"🔥 *Streak:* {stats.clean_streak_days}d · *Lvl {stats.level}* ({stats.total_xp} XP) · *100% Zero-Click*",
+                    "text": (
+                        f"🎮 *HUD:* 🔥 `{stats.clean_streak_days}d Streak` · "
+                        f"⚡ `Lvl {stats.level}` (`{stats.total_xp} XP`) · `100% Zero-Click`"
+                    ),
                 }
             ],
         },
@@ -211,29 +227,37 @@ def build_pattern_4_revival_pulse(
     dm_sent: bool = True,
     timestamp_ist: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Pattern 4: FULL-HP REVIVAL PULSE (Self-Heal Confirmed)."""
-    ts_line = f"• *Pulse Time:* `{timestamp_ist}`\n" if timestamp_ist else ""
+    """Pattern 4: FULL-HP REVIVAL PULSE (Self-Heal Confirmed) high-contrast HUD."""
+    ts_tag = f" · `{timestamp_ist}`" if timestamp_ist else ""
     blocks = [
         {
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": "✨️ ❤️ REVIVED & READY TO BANG ON ✌️",
+                "text": "✨️ ❤️ REVIVED & READY TO BANG ON ✌️ · 100/100 HP · ₹0 LOSS",
                 "emoji": True,
             },
         },
+        {"type": "divider"},
         {
             "type": "section",
             "text": {
                 "type": "mrkdwn",
                 "text": (
-                    "*LifeOps Sentinel is fresh, sharp, and back at 100/100 HP.*\n"
-                    f"{ts_line}"
-                    f"• *Self-Heal:* `Attempt {attempt}/2 · Exit {exit_code}`\n"
-                    f"• *@tuli DM Alert:* `{'Confirmed Sent' if dm_sent else 'Suppressed/Clean'}`\n"
-                    "• *Sensors:* `chat.db TCC OK` | `Envelope Index OK` | `FileLock Ledger OK` | `LaunchD Active`"
+                    f"🛡️ *LifeOps Sentinel 100/100 HP* · `Heal {attempt}/2 (Exit {exit_code})` · "
+                    f"@tuli DM: `{'Sent' if dm_sent else 'Clean'}`{ts_tag}\n"
+                    "📡 *Sensors:* `chat.db OK` | `Envelope OK` | `FileLock OK` | `LaunchD Active`"
                 ),
             },
+        },
+        {
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": "🎮 *HUD:* 💚 `100/100 HP` · 🛡️ `Zero-Bleed Shield Armed`",
+                }
+            ],
         },
     ]
     return blocks
@@ -242,29 +266,37 @@ def build_pattern_4_revival_pulse(
 def build_pattern_5_loot_verification(
     candidate: ExtractedMatchCandidate,
 ) -> List[Dict[str, Any]]:
-    """Pattern 5: LOOT / PROOF VERIFICATION (Candidate Match)."""
+    """Pattern 5: LOOT / PROOF VERIFICATION (Candidate Match) high-contrast HUD."""
     ts_str = candidate.timestamp_utc.strftime("%d %b %H:%M")
     blocks = [
         {
             "type": "header",
             "text": {
                 "type": "plain_text",
-                "text": f"🔍 VERIFY EXTRACTION · ₹{candidate.amount}",
+                "text": f"🔍 VERIFY EXTRACTION · CLAIM ₹{candidate.amount}",
                 "emoji": True,
             },
         },
+        {"type": "divider"},
         {
             "type": "section",
-            "fields": [
-                {"type": "mrkdwn", "text": f"*Medium:*\n`{candidate.source.value}`"},
-                {"type": "mrkdwn", "text": f"*Sender:*\n*{candidate.sender}*"},
-                {"type": "mrkdwn", "text": f"*Timestamp:*\n{ts_str}"},
-                {"type": "mrkdwn", "text": f"*Target Item:*\n`{candidate.item_id}`"},
-            ],
+            "text": {
+                "type": "mrkdwn",
+                "text": (
+                    f"💎 *Loot:* `{candidate.item_id}` · *Via:* `{candidate.source.value}` · "
+                    f"*From:* *{candidate.sender}* (`{ts_str}`)\n"
+                    f"> \"{candidate.raw_snippet}\""
+                ),
+            },
         },
         {
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": f"> \"{candidate.raw_snippet}\""},
+            "type": "context",
+            "elements": [
+                {
+                    "type": "mrkdwn",
+                    "text": f"🎮 *HUD:* 🗝️ `Match {candidate.match_id}` · ⚖️ _Confirm ₹{candidate.amount} proof to claim XP_",
+                }
+            ],
         },
         {
             "type": "actions",
