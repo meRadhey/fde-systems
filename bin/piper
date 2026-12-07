@@ -856,8 +856,8 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
 
         # Record SUBMITTED status
         final_meta = update_status(cl_id, "SUBMITTED", repo_root=REPO_ROOT)
-    
-    # If CitC worktree exists for this stream, clean it up post-submit
+
+    # Point-of-No-Return: always prune CitC worktree once merged to master (even if post-merge hooks return 1)
     if stream and stream != "master":
         try:
             remove_workspace(stream, repo_root=REPO_ROOT)

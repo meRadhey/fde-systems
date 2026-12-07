@@ -340,7 +340,7 @@ def generate_runbook_content(
             f"> **Archetype:** `{meta['archetype']}`  \n"
             f"> **SLO Version:** `{meta['version']}`  \n"
             f"> **Runbook SHA-256:** `{body_sha}`  \n"
-            f"> **Google Drive Mirror:** {mirror_info}\n"
+            f"> **Google Drive Mirror:** {mirror_info.replace(str(Path.home()), '$HOME')}\n"
             f"{SYNC_HEADER_END}\n\n"
         )
 
@@ -429,7 +429,7 @@ def generate_runbook_content(
         f"> **Archetype:** `{meta['archetype']}`  \n"
         f"> **SLO Version:** `{meta['version']}`  \n"
         f"> **Runbook SHA-256:** `{body_sha}`  \n"
-        f"> **Google Drive Mirror:** {mirror_info}\n"
+        f"> **Google Drive Mirror:** {mirror_info.replace(str(Path.home()), '$HOME')}\n"
         f"{SYNC_HEADER_END}\n\n"
     )
 
