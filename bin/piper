@@ -419,6 +419,7 @@ def cmd_critique(args: argparse.Namespace) -> int:
 
 
 def cmd_submit(args: argparse.Namespace) -> int:
+    submit_t0 = time.monotonic()
     cl_id = getattr(args, "cl_id", None) or getattr(args, "cl_id_opt", None)
     if not cl_id:
         active_sess = REPO_ROOT / ".citc" / "active_session.json"
@@ -903,7 +904,7 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     try:
         from tools.cost_receipt import latest_session_cost_receipt
 
-        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl"))
+        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl", latency_ms=(time.monotonic() - submit_t0) * 1000.0))
     except Exception:
         pass
 
@@ -929,7 +930,7 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     try:
         from tools.cost_receipt import latest_session_cost_receipt
 
-        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl"))
+        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl", latency_ms=(time.monotonic() - submit_t0) * 1000.0))
     except Exception:
         pass
 

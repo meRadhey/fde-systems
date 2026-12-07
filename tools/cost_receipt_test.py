@@ -55,3 +55,25 @@ def test_latest_session_cost_receipt_reads_jsonl(tmp_path: Path) -> None:
     out = latest_session_cost_receipt(usage)
     assert out.startswith("[COST_RECEIPT] tokens(in=1000, cached=0, out=0)")
     assert "model=gemini-3.5-flash-lite" in out
+
+
+def test_cost_receipt_includes_latency_ms(tmp_path: Path) -> None:
+    out = format_cost_receipt(1000, 0, 500, "gemini-3.8-flash", latency_ms=142.5)
+    assert "latency=142.5ms" in out
+
+    usage = tmp_path / "session_usage.jsonl"
+    usage.write_text(
+        json.dumps(
+            {
+                "model": "gemini-3.8-flash",
+                "uncached_input_tokens": 1000,
+                "cached_input_tokens": 0,
+                "output_tokens": 500,
+                "latency_ms": 88.2,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert "latency=88.2ms" in latest_session_cost_receipt(usage)
+    assert "latency=250.0ms" in latest_session_cost_receipt(usage, latency_ms=250.0)
