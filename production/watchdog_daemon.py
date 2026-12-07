@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -189,7 +190,20 @@ def run_watchdog_cycle(repo_root: Path = REPO_ROOT) -> int:
 
 
 def main() -> int:
-    return run_watchdog_cycle(REPO_ROOT)
+    t0 = time.monotonic()
+    rc = run_watchdog_cycle(REPO_ROOT)
+    try:
+        from tools.cost_receipt import latest_session_cost_receipt
+
+        print(
+            latest_session_cost_receipt(
+                REPO_ROOT / ".citc" / "session_usage.jsonl",
+                latency_ms=(time.monotonic() - t0) * 1000.0,
+            )
+        )
+    except Exception as exc:
+        print(f"[COST_RECEIPT_WARN] {exc}", file=sys.stderr)
+    return rc
 
 
 if __name__ == "__main__":

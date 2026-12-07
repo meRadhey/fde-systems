@@ -28,6 +28,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -1070,6 +1071,7 @@ def main(
     argv: Optional[List[str]] = None,
     alert_transport: Optional[Callable[[Any, float], Tuple[int, str]]] = None,
 ) -> int:
+    t0 = time.monotonic()
     root = REPO_ROOT
     if argv:
         for i, tok in enumerate(argv):
@@ -1106,6 +1108,18 @@ def main(
             alert_transport=alert_transport,
         )
         return 1
+    finally:
+        try:
+            from tools.cost_receipt import latest_session_cost_receipt
+
+            print(
+                latest_session_cost_receipt(
+                    REPO_ROOT / ".citc" / "session_usage.jsonl",
+                    latency_ms=(time.monotonic() - t0) * 1000.0,
+                )
+            )
+        except Exception as cost_exc:
+            print(f"[COST_RECEIPT_WARN] {cost_exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

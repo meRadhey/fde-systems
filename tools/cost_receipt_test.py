@@ -77,3 +77,31 @@ def test_cost_receipt_includes_latency_ms(tmp_path: Path) -> None:
     )
     assert "latency=88.2ms" in latest_session_cost_receipt(usage)
     assert "latency=250.0ms" in latest_session_cost_receipt(usage, latency_ms=250.0)
+
+
+def test_presubmit_rejects_service_without_cost_receipt_enforcement(tmp_path: Path) -> None:
+    import PRESUBMIT
+
+    for pkg in ("bin", "scripts", ".agents"):
+        (tmp_path / pkg).mkdir(parents=True)
+        (tmp_path / pkg / "BUILD.bazel").write_text("# ok\n", encoding="utf-8")
+        (tmp_path / pkg / "OWNERS").write_text("*\n", encoding="utf-8")
+
+    svc = tmp_path / "services" / "fake_svc"
+    svc.mkdir(parents=True)
+    (svc / "AGENTS.md").write_text("# //services/fake_svc\n", encoding="utf-8")
+    (svc / "GEMINI.md").write_text("# gemini\n", encoding="utf-8")
+    (svc / "OWNERS").write_text("*\n", encoding="utf-8")
+    (svc / "BUILD.bazel").write_text('package(default_visibility = ["//visibility:private"])\n', encoding="utf-8")
+    (svc / "slo.json").write_text("{}\n", encoding="utf-8")
+    (svc / "CONTEXT.md").write_text("# ctx\n", encoding="utf-8")
+
+    assert PRESUBMIT.check_service_canonical_parity(tmp_path) is False
+
+
+def test_daemons_wire_cost_receipt_with_latency_ms() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("production/watchdog_daemon.py", "production/headless_healer.py"):
+        src = (root / rel).read_text(encoding="utf-8")
+        assert "latest_session_cost_receipt" in src, f"{rel} missing latest_session_cost_receipt"
+        assert "latency_ms=" in src, f"{rel} missing latency_ms= wiring"

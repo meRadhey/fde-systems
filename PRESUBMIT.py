@@ -272,6 +272,8 @@ def check_service_canonical_parity(root: Path) -> bool:
                 expected_ref = f"//services/{entry.name}"
                 if expected_ref not in agents_text:
                     missing_refs.append(f"services/{entry.name}/AGENTS.md (missing {expected_ref})")
+                if "cost_receipt" not in agents_text:
+                    missing_refs.append(f"services/{entry.name}/AGENTS.md (missing cost_receipt)")
             elif req_name == "BUILD.bazel":
                 build_text = req_path.read_text(encoding="utf-8")
                 if 'package(default_visibility = ["//visibility:private"])' not in build_text:

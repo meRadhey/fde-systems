@@ -28,3 +28,5 @@
    - Derivatives/DTX me `units * price * contract_multiplier == notional_value` strict invariant hai.
 5. **Valve 5 — Corporate Actions (`SPLIT | BONUS | DIVIDEND | CRYPTO_FORK`):**
    - Stock split/bonus par units badhengi aur `cost_basis_per_unit` ratio se divide hoga — **Total Cost Basis invariant** (`old_qty * old_basis == new_qty * new_basis`) preserve rahega.
+6. **Valve 6 — Deterministic Cost Receipt (`tools/cost_receipt.py`):**
+   - Har `//services/portfolio` run ke completion par `cost_receipt` (`latest_session_cost_receipt`) audit hona compulsory hai.

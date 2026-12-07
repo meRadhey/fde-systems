@@ -30,3 +30,5 @@
    - `com.botmart.rill-dashboard`
 6. **Hermetic Testing (`--disable-socket`):**
    - `botmart_test.py` offline `--disable-socket` mode me 100% hermetic pass hona compulsory hai.
+7. **Deterministic Cost Receipt (`tools/cost_receipt.py`):**
+   - Har agent task aur daemon cycle ke completion par `cost_receipt` (`latest_session_cost_receipt`) emit aur audit hona compulsory hai.

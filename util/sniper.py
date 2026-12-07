@@ -222,7 +222,11 @@ def sniper_lock(raw_intent: str, repo_root: Optional[Path | str] = None) -> Snip
         )
 
     service_pkg, agent_name = detect_domain_service(keywords)
-    target_path, l_start, l_end, evidence = locate_target_file(root, service_pkg, keywords)
+    explicit = (root / raw_intent.strip()).resolve()
+    if raw_intent.strip() and explicit.is_file() and explicit.is_relative_to(root):
+        target_path, l_start, l_end, evidence = explicit, 1, 20, [f"{explicit.name}:1: explicit path lock"]
+    else:
+        target_path, l_start, l_end, evidence = locate_target_file(root, service_pkg, keywords)
 
     if not target_path or not target_path.is_file():
         return SniperLockReceipt(

@@ -48,3 +48,6 @@
   - Python `float` strictly BANNED hai.
   - Sabhi calculations 2-decimal rupee precision (`Decimal("0.01")`) me hongi.
   - Invariant: `amount + late_fee == total_payable` exact equality pass hona anivarya hai.
+
+* **Valve 6 — Deterministic Cost Receipt (`tools/cost_receipt.py`):**
+  - Har `//services/life_ops` task aur daemon run ke end par `cost_receipt` (`latest_session_cost_receipt`) emit hona anivarya hai.

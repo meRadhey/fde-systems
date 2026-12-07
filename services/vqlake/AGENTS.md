@@ -28,3 +28,5 @@
    - Production launchd daemons: `com.fde.vqlake.whatsapp_sync` + `com.fde.vqlake.cod_dashboard`.
 7. **Hermetic Testing (`--disable-socket`):**
    - Sabhi unit tests (`vqlake_test.py`, `ssot_store_test.py`, `duckdb_reconciler_test.py`, `vision_ocr_test.py`, `zoho_invoice_engine_test.py`, `whatsapp_daemon_test.py`, `held_healer_test.py`) offline `--disable-socket` par Exit Code `0` dene chahiye.
+8. **Deterministic Cost Receipt (`tools/cost_receipt.py`):**
+   - Har `//services/vqlake` agent task aur daemon run ke end par `cost_receipt` (`latest_session_cost_receipt`) emit aur verify hona compulsory hai.

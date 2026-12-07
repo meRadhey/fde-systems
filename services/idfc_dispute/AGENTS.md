@@ -86,3 +86,9 @@ All subagents generating or dispatching outbound emails for `//services/idfc_dis
   * `BANNED_RECIPIENTS` (`compliance@idfcfirstbank.com`) is strictly prohibited across `To`, `CC`, and `BCC`.
   * When `is_rbi=True`: `crpc@rbi.org.in` is mandatory in `To` and strictly forbidden in `CC`/`BCC`.
   * When `is_rbi=False`: `ceo@*`, `pno@*`, and `secretarial@*` are mandatory in `To`.
+
+---
+
+## 5. Deterministic Cost Receipt Enforcement (`tools/cost_receipt.py`)
+
+* Every subagent execution and daemon run under `//services/idfc_dispute` MUST emit and audit a deterministic `cost_receipt` (`latest_session_cost_receipt`).
