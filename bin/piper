@@ -197,6 +197,7 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
             if svc.lower() in desc_lower:
                 service = svc
                 break
+        _sess_p = REPO_ROOT / ".citc" / "active_session.json"
         register_citc_stream_session(
             cl_id=cl_id,
             cl_stream_name=stream_name,
@@ -228,6 +229,14 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
     except Exception as exc:
         pass
 
+        if _sess_p.is_file():
+            try:
+                _sd = json.loads(_sess_p.read_text(encoding="utf-8"))
+                _sd["description"] = args.description
+                _sd["unlock_metadata"] = args.description
+                _sess_p.write_text(json.dumps(_sd, indent=2) + "\n", encoding="utf-8")
+            except Exception:
+                pass
     return 0
 
 
