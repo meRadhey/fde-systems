@@ -202,3 +202,53 @@ def test_cmd_monarchy_fails_closed_when_session_bind_fails(monkeypatch, tmp_path
     assert rc == 1
     assert called is False
     assert not (tmp_path / ".citc" / "active_session.json").exists()
+
+
+def test_cmd_cl_new_mints_cl_unlock_leases(monkeypatch, tmp_path: Path):
+    _init_git_repo(tmp_path)
+    piper_bin = Path(__file__).resolve().parents[1] / "bin" / "piper"
+    piper = _load_piper(piper_bin)
+    monkeypatch.setattr(piper, "REPO_ROOT", tmp_path)
+
+    desc = "ROI:4h/1h base: mint cl_unlock_leases in cmd_cl_new"
+    rc = piper.cmd_cl_new(SimpleNamespace(description=desc, worktree=True))
+    assert rc == 0
+
+    sess = json.loads((tmp_path / ".citc" / "active_session.json").read_text(encoding="utf-8"))
+    cl_id = sess["cl_id"]
+    assert cl_id.startswith("CL_")
+    assert validate_session_title(sess["session_title"])
+    assert sess["description"] == desc
+    assert sess["unlock_metadata"] == desc
+    assert "cl_unlock_leases" in sess and cl_id in sess["cl_unlock_leases"]
+    lease = sess["cl_unlock_leases"][cl_id]
+    assert lease["cl_id"] == cl_id
+    assert lease["unlock_metadata"] == desc
+    assert lease["description"] == desc
+    assert lease["ttl_sec"] == 1800
+    assert "bin/piper" in lease["allowed_paths"]
+
+
+def test_cmd_cl_new_mints_cl_unlock_leases_even_if_bind_fails(monkeypatch, tmp_path: Path):
+    _init_git_repo(tmp_path)
+    piper_bin = Path(__file__).resolve().parents[1] / "bin" / "piper"
+    piper = _load_piper(piper_bin)
+    monkeypatch.setattr(piper, "REPO_ROOT", tmp_path)
+
+    def boom(**_kw):
+        raise RuntimeError("bind failed")
+
+    monkeypatch.setattr("tools.session_bind.bind_session", boom)
+
+    desc = "ROI:4h/1h base: mint lease without worktree"
+    rc = piper.cmd_cl_new(SimpleNamespace(description=desc, worktree=False))
+    assert rc == 0
+
+    sess = json.loads((tmp_path / ".citc" / "active_session.json").read_text(encoding="utf-8"))
+    cl_id = sess["cl_id"]
+    assert cl_id.startswith("CL_")
+    assert sess["description"] == desc
+    assert sess["unlock_metadata"] == desc
+    assert cl_id in sess["cl_unlock_leases"]
+    assert sess["cl_unlock_leases"][cl_id]["unlock_metadata"] == desc
+

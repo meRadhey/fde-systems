@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import Optional
 
 # Ensure repository root is in sys.path
 _raw_root = Path(__file__).resolve().parent.parent
@@ -198,7 +199,6 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
             if svc.lower() in desc_lower:
                 service = svc
                 break
-        _sess_p = REPO_ROOT / ".citc" / "active_session.json"
         register_citc_stream_session(
             cl_id=cl_id,
             cl_stream_name=stream_name,
@@ -216,9 +216,10 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
         print("-" * 80)
 
     # Auto-bind canonical SRE session title
+    session_title: Optional[str] = None
     try:
         from tools.session_bind import bind_session
-        code, session_title = bind_session(
+        code, bound_title = bind_session(
             repo_root=REPO_ROOT,
             cl_id=cl_id,
             service=service if getattr(args, "worktree", False) else None,
@@ -226,18 +227,18 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
             slug=None,
         )
         if code == 0:
+            session_title = bound_title
             print(f"ACTIVE_SESSION: {session_title}")
-    except Exception as exc:
+    except Exception:
         pass
 
-        if _sess_p.is_file():
-            try:
-                _sd = json.loads(_sess_p.read_text(encoding="utf-8"))
-                _sd["description"] = args.description
-                _sd["unlock_metadata"] = args.description
-                _sess_p.write_text(json.dumps(_sd, indent=2) + "\n", encoding="utf-8")
-            except Exception:
-                pass
+    _mint_cl_unlock_metadata(
+        REPO_ROOT,
+        cl_id=cl_id,
+        justification=args.description or "ROI:4h/1h",
+        session_title=session_title,
+        description=args.description,
+    )
     return 0
 
 
@@ -303,6 +304,7 @@ def _mint_cl_unlock_metadata(
     allowed_paths: list[str] | None = None,
     ttl_sec: int = 1800,
     session_title: str | None = None,
+    description: Optional[str] = None,
 ) -> None:
     """Auto-mint/refresh a deterministic CL-scoped unlock_metadata lease in .citc/active_session.json."""
     import time as _time
@@ -321,15 +323,20 @@ def _mint_cl_unlock_metadata(
         data["cl_id"] = cid
     if session_title:
         data["session_title"] = session_title
+    if description is not None:
+        data["description"] = description
     data["unlock_metadata"] = justification
     leases = data.setdefault("cl_unlock_leases", {})
-    leases[cid] = {
+    lease_entry = {
         "cl_id": cid,
         "unlock_metadata": justification,
         "allowed_paths": paths,
         "ttl_sec": ttl,
         "minted_at": int(_time.time()),
     }
+    if description is not None:
+        lease_entry["description"] = description
+    leases[cid] = lease_entry
     sess_file.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     dapper_file = repo_root / ".citc" / "dapper_traces.jsonl"
     with dapper_file.open("a", encoding="utf-8") as df:
