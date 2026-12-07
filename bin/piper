@@ -163,6 +163,7 @@ def register_citc_stream_session(
 
 
 def cmd_cl_new(args: argparse.Namespace) -> int:
+    import re
     _desc = args.description
     if any(k in _desc.lower() for k in ("production", "control_plane", "control-plane", "bin/piper", ".agents", "g3doc")):
         if not re.search(r"(POSTMORTEM-[A-Za-z0-9_-]+|ROI:\s*\d)", _desc):
