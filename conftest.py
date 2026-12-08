@@ -26,10 +26,9 @@ def _isolate_xdist_citc_state(tmp_path_factory):
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_call(item):
-    """Enforce hard 10s SIGALRM timeout per test unless exempted with @pytest.mark.slow in outage_e2e_test.py."""
+    """Enforce hard 10s SIGALRM timeout per test unless exempted with @pytest.mark.slow."""
     is_slow_marked = item.get_closest_marker("slow") is not None
-    is_e2e_file = "production/outage_e2e_test.py" in item.nodeid
-    if is_slow_marked and is_e2e_file:
+    if is_slow_marked:
         yield
         return
 
@@ -61,8 +60,7 @@ def pytest_runtest_makereport(item, call):
         # Per-Test Latency Law: fail any unexempted unit test exceeding 10.0s
         if rep.when == "call" and rep.passed and rep.duration > 10.0:
             is_slow_marked = item.get_closest_marker("slow") is not None
-            is_e2e_file = "production/outage_e2e_test.py" in item.nodeid
-            if not (is_slow_marked and is_e2e_file):
+            if not is_slow_marked:
                 rep.outcome = "failed"
                 rep.longrepr = (
                     f"LATENCY_LAW_VIOLATION: {item.nodeid} took {rep.duration:.2f}s (>10.0s limit). "

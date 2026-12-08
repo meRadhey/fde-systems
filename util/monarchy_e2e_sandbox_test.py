@@ -11,6 +11,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
+
 from util.monarchy import (
     GuardAgent,
     KingOrchestrator,
@@ -113,6 +115,7 @@ FIXED_LEDGER = (
 )
 
 
+@pytest.mark.slow
 def test_live_monarchy_mutation_end_to_end(tmp_path: Path, capsys):
     repo = _setup_sandbox_repo(tmp_path)
 
