@@ -1408,8 +1408,16 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             "stderr": err,
         })
 
+    healer_triggered = False
+    if combined_exit != 0 and not getattr(args, "no_heal", False):
+        healer_triggered = True
+        try:
+            heal_monorepo(REPO_ROOT)
+        except Exception as exc:
+            sys.stderr.write(f"[PREFLIGHT] heal_monorepo warning: {exc}\n")
+
     if getattr(args, "json", False):
-        print(json.dumps({"exit_code": combined_exit, "checks": results}, indent=2))
+        print(json.dumps({"exit_code": combined_exit, "healer_triggered": healer_triggered, "checks": results}, indent=2))
     else:
         for r in results:
             status = "PASS" if r["exit_code"] == 0 else f"FAIL({r['exit_code']})"
