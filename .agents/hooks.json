@@ -49,6 +49,11 @@
     "Stop": [
       {
         "type": "command",
+        "command": "PYTHONPATH=. python3 tools/cost_receipt.py .citc/session_usage.jsonl",
+        "timeout": 10
+      },
+      {
+        "type": "command",
         "command": "python3 PRESUBMIT.py",
         "timeout": 60
       }
