@@ -1660,8 +1660,20 @@ def cmd_dirt(args: argparse.Namespace) -> int:
     return 0 if all_ok else 1
 
 
+def _quota_zone(used: float) -> str:
+    if used >= 100.0:
+        return "HARD_LOCK"
+    if used >= 75.0:
+        return "RED"
+    if used >= 50.0:
+        return "ORANGE"
+    if used >= 25.0:
+        return "YELLOW"
+    return "GREEN"
+
+
 def _check_cloud_build_quota(repo_root: Path, add_minutes: float = 0.0, cap_minutes: float = 100.0) -> tuple[bool, float]:
-    """Enforces 100-min/day Cloud Build hard lock in .citc/cloud_build_quota.json."""
+    """Enforces 100-min/day Cloud Build hard lock with 25/50/75/100 zone alerts."""
     quota_file = repo_root / ".citc" / "cloud_build_quota.json"
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     used = 0.0
@@ -1676,8 +1688,15 @@ def _check_cloud_build_quota(repo_root: Path, add_minutes: float = 0.0, cap_minu
         return False, used
     if add_minutes > 0.0:
         used = round(used + add_minutes, 2)
+        zone = _quota_zone(used)
         quota_file.parent.mkdir(parents=True, exist_ok=True)
-        quota_file.write_text(json.dumps({"date": today, "minutes_used": used}, indent=2), encoding="utf-8")
+        quota_file.write_text(json.dumps({"date": today, "minutes_used": used, "zone": zone}, indent=2), encoding="utf-8")
+        if zone in {"RED", "HARD_LOCK"}:
+            subprocess.run(
+                ["osascript", "-e", f'display notification "Cloud Build {zone}: {used:.1f}/100.0 min" with title "FDE-Systems Quota Alert" sound name "Basso"'],
+                capture_output=True,
+                check=False,
+            )
     return True, used
 
 
