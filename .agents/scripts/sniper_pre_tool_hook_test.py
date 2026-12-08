@@ -10,6 +10,11 @@ import unittest
 from pathlib import Path
 
 WORKTREE_ROOT = Path(__file__).resolve().parent.parent.parent
+ACTIVE_WORKTREE = (
+    WORKTREE_ROOT
+    if ".citc/stream_" in str(WORKTREE_ROOT)
+    else WORKTREE_ROOT / ".citc" / "stream_test"
+)
 HOOK_SCRIPT = WORKTREE_ROOT / ".agents" / "scripts" / "sniper_pre_tool_hook.py"
 
 
@@ -36,7 +41,7 @@ class SniperPreToolHookTest(unittest.TestCase):
             "toolCall": {
                 "name": "edit_file",
                 "args": {
-                    "Path": str(WORKTREE_ROOT / "services" / "vqlake" / "whatsapp_daemon.py"),
+                    "Path": str(ACTIVE_WORKTREE / "services" / "vqlake" / "whatsapp_daemon.py"),
                 },
             }
         }
@@ -210,7 +215,7 @@ class SniperPreToolHookTest(unittest.TestCase):
             "toolCall": {
                 "name": "edit_file",
                 "args": {
-                    "Path": str(WORKTREE_ROOT / ".." / ".." / "services" / "vqlake" / "whatsapp_daemon.py"),
+                    "Path": str(ACTIVE_WORKTREE / ".." / ".." / "services" / "vqlake" / "whatsapp_daemon.py"),
                 },
             }
         }

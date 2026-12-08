@@ -28,6 +28,7 @@ def _run_hook(
     cwd_override: str | None = None,
 ) -> subprocess.CompletedProcess:
     env = os.environ.copy()
+    env["PYTHONPATH"] = str(REPO_ROOT)
     env.pop("PIPER_PERMIT_TRUNK_WRITE", None)
     env.pop("PIPER_HUMAN_APPROVED", None)
     if env_override:
@@ -83,15 +84,30 @@ class TestMutantGroupAHooks:
         })
         assert res_bad.returncode == 1
 
-        receipts_file = wt / ".citc" / "read_receipts.jsonl"
-        receipts_file.write_text(
-            json.dumps({"target_file": "services/botmart/BUILD.bazel"}) + "\n",
-            encoding="utf-8",
-        )
-        res_good = _run_hook("scripts/sniper_pre_tool_hook.py", {
-            "toolCall": {"name": "edit_file", "args": {"Path": str(wt / "services" / "botmart" / "main.py")}}
-        })
-        assert res_good.returncode == 0
+        wt_rel = ".citc/stream_cl_test_sniper/services/botmart/main.py"
+        wt_root = REPO_ROOT / ".citc" / "stream_cl_test_sniper"
+        receipts_file = wt_root / ".citc" / "read_receipts.jsonl"
+        receipts_file.parent.mkdir(parents=True, exist_ok=True)
+        (wt_root / "services" / "botmart").mkdir(parents=True, exist_ok=True)
+        (wt_root / "services" / "botmart" / "BUILD.bazel").write_text("", encoding="utf-8")
+        (wt_root / "services" / "botmart" / "main.py").write_text("", encoding="utf-8")
+        try:
+            import hashlib
+            receipts_file.write_text(
+                json.dumps({
+                    "target_file": "services/botmart/main.py",
+                    "file_sha256": hashlib.sha256(b"").hexdigest(),
+                }) + "\n",
+                encoding="utf-8",
+            )
+            res_good = _run_hook("scripts/sniper_pre_tool_hook.py", {
+                "toolCall": {"name": "edit_file", "args": {"Path": wt_rel}}
+            })
+            assert res_good.returncode == 0
+        finally:
+            if wt_root.exists():
+                import shutil
+                shutil.rmtree(wt_root, ignore_errors=True)
 
 
 # ==============================================================================
