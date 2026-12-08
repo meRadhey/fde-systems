@@ -648,6 +648,48 @@ def _rebase_with_retry(ws_path: Path, max_attempts: int = 3) -> bool:
     return False
 
 
+def _run_push_and_canary(
+    repo_root: Path,
+    service: str,
+    ws_path: Optional[Path] = None,
+) -> int:
+    """Push master to public remote and run Rapid canary pipeline, reverting on failure."""
+    push_cwd = ws_path or repo_root
+    push_res = subprocess.run(
+        ["git", "push", "public", "master"],
+        cwd=push_cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if push_res.returncode != 0:
+        print(
+            f"[SUBMIT] git push public failed (Exit Code {push_res.returncode}): {push_res.stderr}",
+            file=sys.stderr,
+        )
+        return 1
+
+    import production.rapid
+
+    rapid_receipt = production.rapid.run_canary_pipeline(service, repo_root=repo_root)
+    if not getattr(rapid_receipt, "passed", False):
+        action = getattr(rapid_receipt, "action_taken", "ROLLED_BACK")
+        print(
+            f"[SUBMIT] Rapid canary probe failed on services/{service} ({action}). Rolling back...",
+            file=sys.stderr,
+        )
+        subprocess.run(
+            ["git", "revert", "--no-edit", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return 1
+
+    return 0
+
+
 def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     cl_meta = get_cl(cl_id, repo_root=REPO_ROOT)
     author = cl_meta.get("author", "unknown@local")

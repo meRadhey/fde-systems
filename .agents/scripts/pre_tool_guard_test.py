@@ -801,6 +801,28 @@ class PreToolGuardTest(unittest.TestCase):
             self.assertEqual(res.returncode, 1, f"Expected Exit 1 when CL is SUBMITTED, got {res.returncode}: {res.stdout}")
             self.assertIn("INTENT_LOCK_MISSING", res.stderr + res.stdout)
 
+    def test_emit_deny_records_unacked_shout_for_watchdog(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            guard_copy = repo / ".agents" / "scripts" / "pre_tool_guard.py"
+            guard_copy.parent.mkdir(parents=True, exist_ok=True)
+            guard_copy.write_text((WORKTREE_ROOT / ".agents" / "scripts" / "pre_tool_guard.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+            target = repo / "services" / "vqlake" / "ledger.py"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("x = 1\n", encoding="utf-8")
+
+            payload = {"toolCall": {"name": "edit_file", "args": {"Path": str(target)}}}
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1)
+            shouts = repo / ".citc" / "unacked_shouts.jsonl"
+            self.assertTrue(shouts.is_file(), "Expected .citc/unacked_shouts.jsonl to be recorded on DENY")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -171,6 +171,13 @@ def _emit_deny(
     """Emit deny JSON decision, dispatch deduplicated Slack alert, and return 1."""
     if repo_root is not None:
         try:
+            shouts_path = repo_root / ".citc" / "unacked_shouts.jsonl"
+            shouts_path.parent.mkdir(parents=True, exist_ok=True)
+            with shouts_path.open("a", encoding="utf-8") as sf:
+                sf.write(json.dumps({"tool": tool_name, "target": target, "reason": deny_reason}) + "\n")
+        except Exception:
+            pass
+        try:
             if str(repo_root) not in sys.path:
                 sys.path.insert(0, str(repo_root))
             from production.slack_notifier import send_slack_alert
@@ -181,6 +188,9 @@ def _emit_deny(
                 severity="WARNING",
                 canonical_pillar="Pillar 4 (Critique OWNERS & Binary Access Control)",
             )
+            if os.environ.get("FDE_ENABLE_HOOK_HEALER") == "1":
+                from production.headless_healer import heal_monorepo
+                heal_monorepo(repo_root=repo_root)
         except Exception as err:
             try:
                 err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
