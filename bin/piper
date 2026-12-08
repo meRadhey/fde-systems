@@ -1146,9 +1146,15 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
         pass
 
     try:
+        from production.session_cost import compute_session_cost, compute_unit_economics
         from tools.cost_receipt import latest_session_cost_receipt
 
-        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl", latency_ms=(time.monotonic() - submit_t0) * 1000.0))
+        usage_path = REPO_ROOT / ".citc" / "session_usage.jsonl"
+        print(latest_session_cost_receipt(usage_path, latency_ms=(time.monotonic() - submit_t0) * 1000.0))
+        if usage_path.is_file():
+            sc = compute_session_cost(usage_path)
+            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1)
+            print(f"[UNIT_ECONOMICS] cost_per_successful_task=${ue.cost_per_successful_task_usd} USD (₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}")
     except Exception:
         pass
 
@@ -1175,9 +1181,15 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
         print(f"[SUBMIT] ⚠️ Post-submit GitHub zero-history push skipped: {exc}", file=sys.stderr)
 
     try:
+        from production.session_cost import compute_session_cost, compute_unit_economics
         from tools.cost_receipt import latest_session_cost_receipt
 
-        print(latest_session_cost_receipt(REPO_ROOT / ".citc" / "session_usage.jsonl", latency_ms=(time.monotonic() - submit_t0) * 1000.0))
+        usage_path = REPO_ROOT / ".citc" / "session_usage.jsonl"
+        print(latest_session_cost_receipt(usage_path, latency_ms=(time.monotonic() - submit_t0) * 1000.0))
+        if usage_path.is_file():
+            sc = compute_session_cost(usage_path)
+            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1)
+            print(f"[UNIT_ECONOMICS] cost_per_successful_task=${ue.cost_per_successful_task_usd} USD (₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}")
     except Exception:
         pass
 
