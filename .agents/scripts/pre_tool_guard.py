@@ -518,7 +518,9 @@ def main() -> int:
             cl_dir = repo_root / ".agents" / "cl"
             if stream_id.startswith("stream_cl_") and cl_dir.is_dir():
                 cl_id = "CL_" + stream_id[len("stream_cl_") :]
-                cl_file = cl_dir / f"{cl_id}.json"
+                cl_file = cl_dir / cl_id / "metadata.json"
+                if not cl_file.is_file():
+                    cl_file = cl_dir / f"{cl_id}.json"
                 if not cl_file.is_file():
                     reason = f"INTENT_LOCK_MISSING: Active DRAFT CL manifest not found for {cl_id}"
                     return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
@@ -535,9 +537,16 @@ def main() -> int:
             try:
                 if str(repo_root) not in sys.path:
                     sys.path.insert(0, str(repo_root))
-                from base.locks import file_lock
-                with file_lock(str(lock_path), blocking=False):
-                    pass
+                try:
+                    from base.locks import file_lock
+                    with file_lock(str(lock_path), blocking=False):
+                        pass
+                except ImportError:
+                    import fcntl
+                    lock_path.parent.mkdir(parents=True, exist_ok=True)
+                    with open(lock_path, "a+", encoding="utf-8") as _lf:
+                        fcntl.flock(_lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        fcntl.flock(_lf.fileno(), fcntl.LOCK_UN)
             except BlockingIOError:
                 reason = f"WORKTREE_LOCK_CONTENTION: {stream_id} is locked by another active agent"
                 return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
