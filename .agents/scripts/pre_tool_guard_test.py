@@ -102,7 +102,6 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
             )
             out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
             self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
@@ -359,7 +358,6 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
             )
             out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
             self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
@@ -692,7 +690,6 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("read_file", res.stderr)
@@ -719,7 +716,6 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("CONTROL_PLANE_FREEZE", res.stderr)
@@ -764,6 +760,46 @@ class PreToolGuardTest(unittest.TestCase):
                 any(r.get("target_file") == "services/vqlake/whatsapp_daemon.py" for r in records),
                 f"Expected synced receipt in {records}",
             )
+
+    def test_intent_lock_denies_write_when_cl_not_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            guard_copy = repo / ".agents" / "scripts" / "pre_tool_guard.py"
+            guard_copy.parent.mkdir(parents=True, exist_ok=True)
+            guard_copy.write_text((WORKTREE_ROOT / ".agents" / "scripts" / "pre_tool_guard.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+            cl_dir = repo / ".agents" / "cl"
+            cl_dir.mkdir(parents=True, exist_ok=True)
+            (cl_dir / "CL_20261208_deadbeef.json").write_text(
+                json.dumps({"cl_id": "CL_20261208_deadbeef", "status": "SUBMITTED"}),
+                encoding="utf-8",
+            )
+
+            wt_root = repo / ".citc" / "stream_cl_20261208_deadbeef"
+            target = wt_root / "services" / "vqlake" / "ledger.py"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("x = 1\n", encoding="utf-8")
+
+            (wt_root / ".citc").mkdir(parents=True, exist_ok=True)
+            (wt_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/ledger.py"}) + "\n",
+                encoding="utf-8",
+            )
+
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(target)},
+                }
+            }
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 1, f"Expected Exit 1 when CL is SUBMITTED, got {res.returncode}: {res.stdout}")
+            self.assertIn("INTENT_LOCK_MISSING", res.stderr + res.stdout)
 
 
 if __name__ == "__main__":

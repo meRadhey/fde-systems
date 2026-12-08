@@ -514,6 +514,23 @@ def main() -> int:
     if parts and parts[0] == ".citc":
         if len(parts) >= 3 and parts[1].startswith("stream_"):
             stream_id = parts[1]
+            # Intent-lock gate: if .agents/cl exists and stream_id is stream_cl_*, require active DRAFT CL
+            cl_dir = repo_root / ".agents" / "cl"
+            if stream_id.startswith("stream_cl_") and cl_dir.is_dir():
+                cl_id = "CL_" + stream_id[len("stream_cl_") :]
+                cl_file = cl_dir / f"{cl_id}.json"
+                if not cl_file.is_file():
+                    reason = f"INTENT_LOCK_MISSING: Active DRAFT CL manifest not found for {cl_id}"
+                    return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
+                try:
+                    cl_meta = json.loads(cl_file.read_text(encoding="utf-8"))
+                    cl_status = str(cl_meta.get("status", "")).upper()
+                except Exception:
+                    cl_status = "INVALID"
+                if cl_status != "DRAFT":
+                    reason = f"INTENT_LOCK_MISSING: CL {cl_id} status is {cl_status}, expected DRAFT"
+                    return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
+
             lock_path = repo_root / ".citc" / "locks" / f"{stream_id}.lock"
             try:
                 if str(repo_root) not in sys.path:

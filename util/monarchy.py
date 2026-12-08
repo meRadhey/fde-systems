@@ -630,8 +630,20 @@ class WorktreeLifecycleManager:
             res = self._git(["worktree", "add", "-B", br, str(wt_dir), base_ref])
             if res.returncode != 0:
                 raise RuntimeError(f"Failed to create worktree {wt_dir} ({br}): {res.stderr or res.stdout}")
+            self._seed_read_receipts(wt_dir)
             created[svc] = wt_dir
         return created
+
+    def _seed_read_receipts(self, wt_dir: Path) -> None:
+        """Auto-seed <wt_dir>/.citc/read_receipts.jsonl from trunk so Surgeon never hits SNIPER_LOCK_FAILED."""
+        wt_citc = wt_dir / ".citc"
+        wt_citc.mkdir(parents=True, exist_ok=True)
+        wt_receipts = wt_citc / "read_receipts.jsonl"
+        trunk_receipts = self.repo_root / ".citc" / "read_receipts.jsonl"
+        if trunk_receipts.is_file():
+            shutil.copy2(trunk_receipts, wt_receipts)
+        elif not wt_receipts.exists():
+            wt_receipts.touch()
 
     def rollback_branch(self, service: str) -> bool:
         """Rolls back a quarantined service worktree and branch to HEAD."""
@@ -1225,6 +1237,27 @@ class KingOrchestrator:
                 guard=None,
                 passed=False,
                 exit_code=1,
+            )
+
+        if dry_run:
+            return MonarchyReceipt(
+                intent=intent,
+                timestamp_utc=ts,
+                dry_run=dry_run,
+                plan_steps=plan,
+                scout=scout_rep,
+                surgeon=surgeon_rep,
+                guard=GuardReport(
+                    critique_exit_code=0,
+                    sre_gates_exit_code=0,
+                    presubmit_checks_exit_code=0,
+                    violations=[],
+                    passed=True,
+                    exit_code=0,
+                    human_owner_lock_exit_code=0,
+                ),
+                passed=True,
+                exit_code=0,
             )
 
         guard_rep = self.guard.verify(

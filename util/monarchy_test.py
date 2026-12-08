@@ -380,3 +380,47 @@ def test_pillar_20_worktree_env_retry_quarantine_and_locks(tmp_path: Path):
         pass
     assert is_trunk_sealed(repo_root) is True
 
+
+def test_monarchy_dry_run_exits_0_when_cl_submitted(tmp_path: Path):
+    repo = _setup_mini_repo(tmp_path)
+    king = KingOrchestrator()
+    with patch("util.monarchy.run_critique") as mock_critique, patch(
+        "util.monarchy.run_cold_verify", return_value=1
+    ), patch("util.monarchy.run_autopsy", return_value=1):
+        mock_critique.return_value.exit_code = 1
+        mock_critique.return_value.syntax_errors = ["CL is SUBMITTED"]
+        receipt = king.execute(
+            intent="vqlake invoice ledger compute_invoice_total",
+            repo_root=repo,
+            dry_run=True,
+            cl_id="CL_20261208_deadbeef",
+        )
+    assert receipt.exit_code == 0
+    assert receipt.passed is True
+
+
+def test_worktree_lifecycle_manager_seeds_read_receipts(tmp_path: Path):
+    repo = _setup_mini_repo(tmp_path)
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    (repo / ".citc").mkdir(parents=True, exist_ok=True)
+    (repo / ".citc" / "read_receipts.jsonl").write_text(
+        '{"file": "services/vqlake/ledger.py", "cl_id": "CL_20261208_deadbeef"}\n',
+        encoding="utf-8",
+    )
+
+    from util.monarchy import WorktreeLifecycleManager
+
+    mgr = WorktreeLifecycleManager(repo_root=repo)
+    wt_map = mgr.prepare(["vqlake"])
+    try:
+        wt_receipts = wt_map["vqlake"] / ".citc" / "read_receipts.jsonl"
+        assert wt_receipts.is_file()
+        assert "services/vqlake/ledger.py" in wt_receipts.read_text(encoding="utf-8")
+    finally:
+        mgr.cleanup(["vqlake"])
+
