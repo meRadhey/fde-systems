@@ -1624,6 +1624,8 @@ def cmd_prr(args: argparse.Namespace) -> int:
     print("-" * 80)
     if missing:
         print(f"Outcome: PRR FAILED ({len(missing)} missing artifacts)")
+        heal_receipt = heal_monorepo(repo_root=REPO_ROOT)
+        print(f"🩺 [Headless Healer] success={heal_receipt.success} exit_code={heal_receipt.exit_code} reason={heal_receipt.reason}")
         return 1
     print("Outcome: PRR CERTIFIED GREEN (All 7 SRE artifacts verified)")
     return 0
@@ -1652,6 +1654,9 @@ def cmd_dirt(args: argparse.Namespace) -> int:
         print(f"{'🟢' if ok else '❌'} [{name}] {detail}")
     print("-" * 80)
     print(f"Outcome: DiRT {'PASSED' if all_ok else 'FAILED'}")
+    if not all_ok:
+        heal_receipt = heal_monorepo(repo_root=REPO_ROOT)
+        print(f"🩺 [Headless Healer] success={heal_receipt.success} exit_code={heal_receipt.exit_code} reason={heal_receipt.reason}")
     return 0 if all_ok else 1
 
 
