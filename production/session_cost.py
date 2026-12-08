@@ -810,5 +810,59 @@ def compute_unit_economics(
     )
 
 
+# Local Borg-equivalent compute rates (GCP e2/n2-standard-equivalent per-second rates)
+CPU_USD_PER_SEC = Decimal("0.000009")       # ~$0.0324 / vCPU-hr
+RAM_USD_PER_GB_SEC = Decimal("0.0000012")   # ~$0.0043 / GB-hr
+WALL_USD_PER_SEC = Decimal("0.000001")      # baseline orchestration slot
+
+
+@dataclass(frozen=True)
+class LocalResourceCost:
+    """Deterministic local CPU, RAM, and wall-clock compute cost."""
+
+    cpu_sec: Decimal
+    peak_rss_mb: Decimal
+    wall_clock_sec: Decimal
+    compute_cost_usd: Decimal
+    compute_cost_inr: Decimal
+
+
+def compute_local_resource_cost(
+    cpu_sec: float | Decimal,
+    peak_rss_mb: float | Decimal,
+    wall_clock_sec: float | Decimal,
+    fx_rate: Decimal = DEFAULT_USD_TO_INR,
+) -> LocalResourceCost:
+    """Computes deterministic local CPU/RAM/wall-clock cost using Decimal math."""
+    c_sec = max(Decimal("0"), Decimal(str(cpu_sec)))
+    rss_mb = max(Decimal("0"), Decimal(str(peak_rss_mb)))
+    w_sec = max(Decimal("0"), Decimal(str(wall_clock_sec)))
+    ram_gb_sec = (rss_mb / Decimal("1024")) * w_sec
+    usd = (
+        c_sec * CPU_USD_PER_SEC
+        + ram_gb_sec * RAM_USD_PER_GB_SEC
+        + w_sec * WALL_USD_PER_SEC
+    ).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    inr = (usd * fx_rate).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    return LocalResourceCost(
+        cpu_sec=c_sec.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP),
+        peak_rss_mb=rss_mb.quantize(Decimal("0.1"), rounding=ROUND_HALF_UP),
+        wall_clock_sec=w_sec.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP),
+        compute_cost_usd=usd,
+        compute_cost_inr=inr,
+    )
+
+
+def measure_local_resource_cost(wall_clock_sec: float) -> LocalResourceCost:
+    """Measures current process CPU + peak RSS via resource.getrusage."""
+    import resource
+
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    cpu_sec = float(ru.ru_utime) + float(ru.ru_stime)
+    # macOS ru_maxrss is in bytes; Linux is in KiB
+    rss_mb = float(ru.ru_maxrss) / (1024.0 * 1024.0) if sys.platform == "darwin" else float(ru.ru_maxrss) / 1024.0
+    return compute_local_resource_cost(cpu_sec=cpu_sec, peak_rss_mb=rss_mb, wall_clock_sec=wall_clock_sec)
+
+
 if __name__ == "__main__":
     sys.exit(main())
