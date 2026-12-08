@@ -864,5 +864,80 @@ def measure_local_resource_cost(wall_clock_sec: float) -> LocalResourceCost:
     return compute_local_resource_cost(cpu_sec=cpu_sec, peak_rss_mb=rss_mb, wall_clock_sec=wall_clock_sec)
 
 
+@dataclass(frozen=True)
+class SpanCostAttribution:
+    """Dapper per-subagent / per-tool-call span cost attribution record."""
+
+    trace_id: str
+    span_id: str
+    parent_span_id: Optional[str]
+    subagent_role: str
+    tool_name: str
+    cost_usd: Decimal
+    exit_code: int
+
+
+def attribute_span_cost(
+    subagent_role: str,
+    tool_name: str,
+    cost_usd: Decimal,
+    ledger_path: Optional[Path] = None,
+    trace_id: Optional[str] = None,
+    span_id: Optional[str] = None,
+    parent_span_id: Optional[str] = None,
+) -> SpanCostAttribution:
+    """Attributes cost to active Dapper span (subagent/tool_call); alerts & heals on exit 1."""
+    from base.trace import generate_span_id, generate_trace_id, get_current_span
+
+    active = get_current_span()
+    resolved_trace = trace_id or (active.trace_id if active else generate_trace_id())
+    resolved_span = span_id or (active.span_id if active else generate_span_id())
+    resolved_parent = parent_span_id if parent_span_id is not None else (active.parent_span_id if active else None)
+
+    exit_code = 0 if cost_usd >= Decimal("0") else 1
+    if exit_code == 1:
+        try:
+            from production.metascuba_alert import send_slack_alert
+
+            send_slack_alert(
+                title="🚨 Dapper Span Cost Attribution Breach (Exit 1)",
+                message=f"subagent={subagent_role} tool={tool_name} trace={resolved_trace} cost=${cost_usd}",
+                severity="CRITICAL",
+                canonical_pillar="Pillar 8 (Dapper Span Attribution)",
+            )
+        except Exception:
+            pass
+        try:
+            from production.headless_healer import trigger_headless_heal
+
+            trigger_headless_heal(f"dapper_span_cost_breach:{subagent_role}:{tool_name}")
+        except Exception:
+            pass
+
+    if ledger_path is not None:
+        ledger_path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "trace_id": resolved_trace,
+            "span_id": resolved_span,
+            "parent_span_id": resolved_parent,
+            "subagent_role": subagent_role,
+            "tool_name": tool_name,
+            "cost_usd": str(cost_usd),
+            "exit_code": exit_code,
+        }
+        with ledger_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(rec) + "\n")
+
+    return SpanCostAttribution(
+        trace_id=resolved_trace,
+        span_id=resolved_span,
+        parent_span_id=resolved_parent,
+        subagent_role=subagent_role,
+        tool_name=tool_name,
+        cost_usd=cost_usd,
+        exit_code=exit_code,
+    )
+
+
 if __name__ == "__main__":
     sys.exit(main())
