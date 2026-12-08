@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Optional
 
@@ -29,10 +30,16 @@ def _default_http_post(
     payload: Dict[str, Any],
     headers: Dict[str, str],
 ) -> Dict[str, Any]:
+    if headers.get("Content-Type") == "application/x-www-form-urlencoded":
+        body = urllib.parse.urlencode(payload).encode("utf-8")
+        req_headers = dict(headers)
+    else:
+        body = json.dumps(payload).encode("utf-8")
+        req_headers = {"Content-Type": "application/json; charset=utf-8", **headers}
     req = urllib.request.Request(
         url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json; charset=utf-8", **headers},
+        data=body,
+        headers=req_headers,
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
@@ -77,7 +84,7 @@ class SlackMasterClient:
         res = self._http_post(
             f"{SLACK_API_BASE}/tooling.tokens.rotate",
             {"refresh_token": self._refresh_token},
-            {},
+            {"Content-Type": "application/x-www-form-urlencoded"},
         )
         if not res.get("ok"):
             raise SlackMasterError(f"tooling.tokens.rotate failed: {res.get('error', 'unknown_error')}")
