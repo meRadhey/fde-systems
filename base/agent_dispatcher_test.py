@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from base.agent_dispatcher import (
     MAX_DISPATCH_HOPS,
@@ -16,6 +17,8 @@ from base.agent_dispatcher import (
     dispatch_request,
     scan_services_for_unguarded_llm_calls,
 )
+from base.trace import TraceContext, reset_current_span, set_current_span
+from production.session_cost import attribute_span_cost
 
 
 class TestAgentDispatcher(unittest.TestCase):
@@ -197,6 +200,131 @@ class TestAgentDispatcher(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         violations = scan_services_for_unguarded_llm_calls(repo_root)
         self.assertEqual(violations, [])
+
+    def test_dapper_span_attribution_on_active_span_dispatch(self):
+        """Exit 0: Every dispatch automatically invokes attribute_span_cost with active Dapper trace_id/span_id."""
+        active_ctx = TraceContext(
+            trace_id="a" * 32,
+            span_id="b" * 16,
+            parent_span_id="c" * 16,
+        )
+        token = set_current_span(active_ctx)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                src_policy = Path(__file__).resolve().parent.parent / "production" / "model_routing_policy.json"
+                prod_dir = root / "production"
+                prod_dir.mkdir(parents=True, exist_ok=True)
+                (prod_dir / "model_routing_policy.json").write_text(
+                    src_policy.read_text(encoding="utf-8"),
+                    encoding="utf-8",
+                )
+
+                with patch(
+                    "base.agent_dispatcher.attribute_span_cost",
+                    wraps=attribute_span_cost,
+                ) as mock_attr:
+                    res_det = dispatch_request(
+                        service="vqlake",
+                        intent="validate schema",
+                        repo_root=root,
+                        task_type="SCHEMA",
+                    )
+                    res_llm = dispatch_request(
+                        service="botmart",
+                        intent="implement crm lead workflow",
+                        repo_root=root,
+                        task_type="SERVICE_IMPL",
+                        estimated_input_tokens=400,
+                        estimated_output_tokens=100,
+                    )
+
+                self.assertEqual(res_det.exit_code, 0)
+                self.assertEqual(res_llm.exit_code, 0)
+                self.assertEqual(mock_attr.call_count, 2)
+                for call in mock_attr.call_args_list:
+                    self.assertEqual(call.kwargs.get("trace_id"), "a" * 32)
+                    self.assertEqual(call.kwargs.get("span_id"), "b" * 16)
+                    self.assertEqual(call.kwargs.get("parent_span_id"), "c" * 16)
+
+                span_ledger = root / ".citc" / "span_cost_ledger.jsonl"
+                self.assertTrue(span_ledger.is_file())
+                rows = [json.loads(line) for line in span_ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(rows), 2)
+                self.assertEqual(rows[0]["trace_id"], "a" * 32)
+                self.assertEqual(rows[0]["span_id"], "b" * 16)
+                self.assertEqual(rows[0]["subagent_role"], "vqlake")
+                self.assertEqual(rows[1]["subagent_role"], "botmart")
+        finally:
+            reset_current_span(token)
+
+    def test_dapper_span_attribution_invoked_on_blocked_dispatch_exit_1(self):
+        """Exit 1 (Negative): Blocked dispatches still invoke attribute_span_cost with active Dapper IDs."""
+        active_ctx = TraceContext(
+            trace_id="d" * 32,
+            span_id="e" * 16,
+        )
+        token = set_current_span(active_ctx)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                with patch(
+                    "base.agent_dispatcher.attribute_span_cost",
+                    wraps=attribute_span_cost,
+                ) as mock_attr:
+                    res = dispatch_request(
+                        service="portfolio",
+                        intent="recursive retry loop",
+                        repo_root=root,
+                        current_hop=MAX_DISPATCH_HOPS + 1,
+                    )
+
+                self.assertEqual(res.exit_code, 1)
+                self.assertEqual(res.decision, "BLOCK_AND_RESET")
+                mock_attr.assert_called_once()
+                self.assertEqual(mock_attr.call_args.kwargs.get("trace_id"), "d" * 32)
+                self.assertEqual(mock_attr.call_args.kwargs.get("span_id"), "e" * 16)
+
+                span_ledger = root / ".citc" / "span_cost_ledger.jsonl"
+                rows = [json.loads(line) for line in span_ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(rows[0]["trace_id"], "d" * 32)
+                self.assertEqual(rows[0]["span_id"], "e" * 16)
+                self.assertEqual(rows[0]["subagent_role"], "portfolio")
+        finally:
+            reset_current_span(token)
+
+    def test_dapper_span_attribution_without_active_span_mints_valid_ids(self):
+        """Exit 0 (Negative/Fallback): Missing active span auto-mints valid Dapper trace_id/span_id."""
+        token = set_current_span(None)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                with patch(
+                    "base.agent_dispatcher.attribute_span_cost",
+                    wraps=attribute_span_cost,
+                ) as mock_attr:
+                    res = dispatch_request(
+                        service="idfc_dispute",
+                        intent="regex check",
+                        repo_root=root,
+                        task_type="REGEX",
+                    )
+
+                self.assertEqual(res.exit_code, 0)
+                mock_attr.assert_called_once()
+                self.assertIsNone(mock_attr.call_args.kwargs.get("trace_id"))
+                self.assertIsNone(mock_attr.call_args.kwargs.get("span_id"))
+
+                span_ledger = root / ".citc" / "span_cost_ledger.jsonl"
+                rows = [json.loads(line) for line in span_ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
+                self.assertEqual(len(rows), 1)
+                self.assertEqual(len(rows[0]["trace_id"]), 32)
+                self.assertEqual(len(rows[0]["span_id"]), 16)
+                self.assertNotEqual(rows[0]["trace_id"], "0" * 32)
+                self.assertNotEqual(rows[0]["span_id"], "0" * 16)
+        finally:
+            reset_current_span(token)
 
 
 if __name__ == "__main__":

@@ -28,13 +28,18 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from base.trace import get_current_span
 from production.model_router import (
     RouterDecisionReport,
     RoutingPolicy,
     evaluate_model_route,
     load_policy,
 )
-from production.session_cost import append_turn_usage, compute_session_cost
+from production.session_cost import (
+    append_turn_usage,
+    attribute_span_cost,
+    compute_session_cost,
+)
 
 VALID_DECISIONS = frozenset({
     "SHORT_CIRCUIT_DETERMINISTIC",
@@ -373,7 +378,22 @@ def _map_to_category(text: str) -> str:
 
 
 def _record_usage(repo_root: Path, res: DispatchResult, now_utc: datetime) -> None:
-    """Atomically record usage to .citc/session_usage.jsonl and sync active_session.json."""
+    """Atomically record usage to .citc/session_usage.jsonl, sync active_session.json, and attribute Dapper span cost."""
+    active_span = get_current_span()
+    span_ledger_file = repo_root / ".citc" / "span_cost_ledger.jsonl"
+    try:
+        attribute_span_cost(
+            subagent_role=res.service,
+            tool_name=f"dispatch:{res.decision}",
+            cost_usd=res.cost_usd,
+            ledger_path=span_ledger_file,
+            trace_id=active_span.trace_id if active_span else None,
+            span_id=active_span.span_id if active_span else None,
+            parent_span_id=active_span.parent_span_id if active_span else None,
+        )
+    except Exception as exc:
+        sys.stderr.write(f"[agent_dispatcher] Dapper span cost attribution error: {exc}\n")
+
     try:
         ledger_file = repo_root / ".citc" / "session_usage.jsonl"
         active_file = repo_root / ".citc" / "active_session.json"
@@ -387,8 +407,8 @@ def _record_usage(repo_root: Path, res: DispatchResult, now_utc: datetime) -> No
             active_session_path=active_file if active_file.is_file() else None,
             now_utc=now_utc,
         )
-    except Exception:
-        pass
+    except Exception as exc:
+        sys.stderr.write(f"[agent_dispatcher] Usage ledger record error: {exc}\n")
 
 
 def scan_services_for_unguarded_llm_calls(repo_root: Path) -> List[str]:

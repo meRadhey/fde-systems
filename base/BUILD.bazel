@@ -57,6 +57,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         ":keychain_vault",
+        ":trace",
         "//production:model_router",
         "//production:session_cost",
     ],
