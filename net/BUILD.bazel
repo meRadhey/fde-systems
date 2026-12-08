@@ -6,13 +6,20 @@ py_library(
         "__init__.py",
         "cdp_client.py",
         "http_fetch.py",
+        "slack_master.py",
     ],
     visibility = ["//visibility:public"],
-    deps = [],
+    deps = ["//base"],
 )
 
 py_test(
     name = "net_test",
     srcs = ["net_test.py"],
+    deps = [":net"],
+)
+
+py_test(
+    name = "slack_master_test",
+    srcs = ["slack_master_test.py"],
     deps = [":net"],
 )
