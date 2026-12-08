@@ -1,3 +1,4 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 package(default_visibility = ["//visibility:private"])
@@ -272,4 +273,15 @@ py_test(
         ":models",
         ":ssot_store",
     ],
+)
+
+oci_image(
+    name = "image",
+    architecture = "amd64",
+    labels = {
+        "org.opencontainers.image.source": "//services/vqlake",
+        "org.opencontainers.image.title": "vqlake",
+    },
+    os = "linux",
+    workdir = "/app",
 )

@@ -3,10 +3,12 @@ name: builder
 description: "Worktree-isolated TDD implementation subagent invoking builder skill."
 model: flash
 tools:
-  - read_file
-  - write_file
-  - edit_file
-  - run_command
+  - VIEW_FILE
+  - SEARCH_DIR
+  - FIND_FILE
+  - WRITE_FILE
+  - EDIT_FILE
+  - RUN_COMMAND
 skills:
   - builder
 ---

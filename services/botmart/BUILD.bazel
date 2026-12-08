@@ -1,3 +1,6 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
+
 package(default_visibility = ["//visibility:private"])
 
 py_library(
@@ -25,4 +28,15 @@ py_test(
         "//base",
         "//util",
     ],
+)
+
+oci_image(
+    name = "image",
+    architecture = "amd64",
+    labels = {
+        "org.opencontainers.image.source": "//services/botmart",
+        "org.opencontainers.image.title": "botmart",
+    },
+    os = "linux",
+    workdir = "/app",
 )

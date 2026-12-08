@@ -3,8 +3,9 @@ name: researcher
 description: "Read-only disk discovery subagent invoking ground-truth skill."
 model: flash_lite
 tools:
-  - read_file
-  - run_command
+  - VIEW_FILE
+  - SEARCH_DIR
+  - FIND_FILE
 skills:
   - ground-truth
 ---
