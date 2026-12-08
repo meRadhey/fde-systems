@@ -129,3 +129,27 @@ def test_piper_emit_post_submit_telemetry_wired() -> None:
     assert "[COMPLETE_SLO]" in src
     assert "[UNIT_ECONOMICS]" in src
     assert "latest_session_cost_receipt" in src
+
+
+def test_cost_receipt_cli_emits_slo_and_unit_economics(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    usage = tmp_path / "session_usage.jsonl"
+    usage.write_text(
+        json.dumps({"uncached_input_tokens": 1000, "cached_input_tokens": 0, "output_tokens": 200, "model": "gemini-3.8-flash"})
+        + "\n",
+        encoding="utf-8",
+    )
+    root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [sys.executable, str(root / "tools" / "cost_receipt.py"), str(usage)],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0
+    assert "[COST_RECEIPT]" in proc.stdout
+    assert "[COMPLETE_SLO]" in proc.stdout
+    assert "[UNIT_ECONOMICS]" in proc.stdout

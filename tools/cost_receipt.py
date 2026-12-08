@@ -118,3 +118,21 @@ if __name__ == "__main__":
 
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".citc/session_usage.jsonl")
     print(latest_session_cost_receipt(path))
+    if path.is_file():
+        try:
+            from production.session_cost import compute_session_cost, compute_unit_economics
+
+            sc = compute_session_cost(path)
+            slo_breaches = 1 if getattr(sc, "budget_breached", False) else 0
+            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1, slo_breaches=slo_breaches)
+            print(
+                f"[COMPLETE_SLO] status={'FAIL' if slo_breaches else 'PASS'} | "
+                f"budget_remaining=${sc.budget_remaining_usd} USD | turns={sc.turns_recorded}"
+            )
+            print(
+                f"[UNIT_ECONOMICS] cumulative=${sc.cost_usd} USD (₹{sc.cost_inr} INR) | "
+                f"cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
+                f"(₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}"
+            )
+        except Exception as exc:
+            print(f"[COST_RECEIPT] ⚠️ SLO/Unit Economics skipped: {exc}", file=sys.stderr)
