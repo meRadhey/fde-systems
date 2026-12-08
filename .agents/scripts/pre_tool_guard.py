@@ -496,6 +496,17 @@ def main() -> int:
                 f"🚨 SRE TOKEN INVARIANT BREACH: Unknown model '{model}'. Valid: flash_lite, flash, pro.",
                 repo_root=repo_root,
             )
+        subagent_type = str(args.get("TypeName") or "").strip().lower()
+        if subagent_type in {"builder", "monarchy"}:
+            from util.sniper import REQUIRED_GROUND_TRUTH_FILES
+
+            missing = [f for f in REQUIRED_GROUND_TRUTH_FILES if not (repo_root / f).is_file()]
+            if missing:
+                return _emit_deny(
+                    tool_name,
+                    f"🚨 GROUND-TRUTH GATE BREACH: Missing required disk files before {subagent_type}: {', '.join(missing)}",
+                    repo_root=repo_root,
+                )
         print(json.dumps({"decision": "allow"}))
         return 0
 

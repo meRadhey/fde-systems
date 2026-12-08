@@ -91,3 +91,65 @@ def test_sniper_lock_ungrounded():
     assert receipt_empty.exit_code == 1
     assert receipt_empty.status == "UNGROUNDED"
     assert receipt_empty.error_message is not None
+
+
+def _seed_ground_truth_repo(tmp_path: Path) -> None:
+    """Create minimal required ground-truth disk files."""
+    import json
+
+    (tmp_path / ".agents").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".agents" / "hooks.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".citc").mkdir(parents=True, exist_ok=True)
+    (tmp_path / ".citc" / "active_session.json").write_text(
+        json.dumps({"cl_id": "CL_20261208_00000001"}), encoding="utf-8"
+    )
+    (tmp_path / "BUILD.bazel").write_text("# root", encoding="utf-8")
+    (tmp_path / "production").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "production" / "port_registry.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "services" / "botmart").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "services" / "botmart" / "lead_sniper.py").write_text(
+        "def buy_lead(): pass\n", encoding="utf-8"
+    )
+
+
+def test_verify_ground_truth_passes_when_grounded(tmp_path: Path) -> None:
+    from util.sniper import verify_ground_truth
+
+    _seed_ground_truth_repo(tmp_path)
+    receipt = verify_ground_truth(
+        "botmart lead cdp sniper buy lead", repo_root=tmp_path, interactive=False
+    )
+    assert receipt.exit_code == 0
+    assert receipt.status == "LOCKED"
+
+
+def test_verify_ground_truth_fails_on_missing_disk_files(tmp_path: Path) -> None:
+    from util.sniper import verify_ground_truth
+
+    receipt = verify_ground_truth(
+        "botmart lead cdp sniper buy lead", repo_root=tmp_path, interactive=False
+    )
+    assert receipt.exit_code == 1
+    assert "Missing required ground-truth files" in (receipt.error_message or "")
+
+
+def test_verify_ground_truth_fails_closed_non_interactive(tmp_path: Path) -> None:
+    from util.sniper import verify_ground_truth
+
+    _seed_ground_truth_repo(tmp_path)
+    receipt = verify_ground_truth(
+        "bhai please kardo na", repo_root=tmp_path, interactive=False
+    )
+    assert receipt.exit_code == 1
+
+
+def test_verify_ground_truth_interactive_resolves_ambiguity(tmp_path: Path) -> None:
+    from unittest.mock import patch
+    from util.sniper import verify_ground_truth
+
+    _seed_ground_truth_repo(tmp_path)
+    with patch("builtins.input", side_effect=["botmart", "buy_lead", "pytest"]):
+        receipt = verify_ground_truth(
+            "bhai please kardo na", repo_root=tmp_path, interactive=True
+        )
+    assert receipt.exit_code == 0

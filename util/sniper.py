@@ -286,3 +286,61 @@ def format_sniper_receipt(receipt: SniperLockReceipt) -> str:
         "=" * 80,
     ])
     return "\n".join(lines)
+
+
+REQUIRED_GROUND_TRUTH_FILES = (
+    ".agents/hooks.json",
+    ".citc/active_session.json",
+    "BUILD.bazel",
+    "production/port_registry.json",
+)
+
+
+def verify_ground_truth(
+    raw_intent: str,
+    repo_root: Optional[Path | str] = None,
+    interactive: Optional[bool] = None,
+) -> SniperLockReceipt:
+    """Binary 0/1 Ground-Truth Gate: checks required disk files + sniper_lock.
+
+    If intent is ungrounded and interactive is True (or sys.stdin.isatty()),
+    prompts max 3 clarifying questions before failing closed with exit_code=1.
+    """
+    root = Path(repo_root).resolve() if repo_root else find_repo_root()
+    missing = [rel for rel in REQUIRED_GROUND_TRUTH_FILES if not (root / rel).is_file()]
+    if missing:
+        return SniperLockReceipt(
+            intent=raw_intent,
+            target_service="unknown",
+            target_agent="unknown",
+            target_file="",
+            file_bytes=0,
+            delta=raw_intent,
+            gate_test_cmd="",
+            test_target_file="",
+            ast_valid=False,
+            exit_code=1,
+            status="UNGROUNDED",
+            error_message=f"Missing required ground-truth files: {', '.join(missing)}",
+        )
+
+    receipt = sniper_lock(raw_intent, repo_root=root)
+    is_interactive = sys.stdin.isatty() if interactive is None else interactive
+    if receipt.exit_code != 0 and is_interactive:
+        questions = (
+            "1/3 Target service or package? ",
+            "2/3 Target file or symbol? ",
+            "3/3 Exit-0 check command? ",
+        )
+        answers: list[str] = []
+        for q in questions:
+            try:
+                ans = input(q).strip()
+            except EOFError:
+                break
+            if ans:
+                answers.append(ans)
+        if answers:
+            refined = f"{raw_intent} {' '.join(answers)}".strip()
+            receipt = sniper_lock(refined, repo_root=root)
+    return receipt

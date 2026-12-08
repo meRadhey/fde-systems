@@ -70,7 +70,7 @@ from util.dapper import SpanRecorder, TraceContext
 from util.kythe import blast_radius, build_code_graph, who_calls
 from util.monarchy import run_monarchy, safe_trunk_unseal_guard
 from util.rosie import cleanup_lsc, execute_lsc
-from util.sniper import format_sniper_receipt, sniper_lock
+from util.sniper import format_sniper_receipt, sniper_lock, verify_ground_truth
 
 
 def register_citc_stream_session(
