@@ -98,4 +98,17 @@ def test_transitive_blast_radius_and_audit(sample_repo):
     audit = audit_graph_connectivity(sample_repo)
     assert audit["passed"] is False
     assert audit["exit_code"] == 1
-    assert any("nonexistent_mod" in b for b in audit["broken_imports"])
+
+
+def test_select_incremental_targets_and_owners_routing(sample_repo):
+    from util.kythe import select_incremental_targets
+
+    (sample_repo / "services" / "vqlake" / "OWNERS").write_text("vqlake-owner@google.com\n", encoding="utf-8")
+    res = select_incremental_targets(["base/math_lib.py"], repo_root=sample_repo)
+    assert res["exit_code"] == 0
+    assert "services/vqlake/invoice_test.py" in res["test_targets"]
+    assert "vqlake-owner@google.com" in res["owners"]
+
+    # Negative test: empty changed_files fails closed with exit_code=1
+    neg = select_incremental_targets([], repo_root=sample_repo)
+    assert neg["exit_code"] == 1

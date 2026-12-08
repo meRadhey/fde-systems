@@ -349,3 +349,51 @@ def audit_graph_connectivity(
         "total_calls": len(cg.calls),
         "total_imports": len(cg.imports),
     }
+
+
+def select_incremental_targets(
+    changed_files: List[str],
+    repo_root: Optional[str | Path] = None,
+) -> Dict[str, Any]:
+    """Kythe incremental test target selection + OWNERS auto-routing (fail-closed on empty)."""
+    if not changed_files:
+        return {"exit_code": 1, "test_targets": [], "owners": [], "error": "no changed_files provided"}
+    root = Path(repo_root).resolve() if repo_root else find_repo_root()
+    cg = build_code_graph(root)
+    test_targets: set[str] = set()
+    impacted_dirs: set[Path] = set()
+
+    for cf in changed_files:
+        rel = cf.strip().lstrip("./")
+        if not rel:
+            continue
+        tr = transitive_blast_radius(rel, graph=cg, repo_root=root)
+        for t in tr.get("impacted_tests", []):
+            test_targets.add(t)
+            impacted_dirs.add((root / t).parent)
+        for f in tr.get("impacted_files", []):
+            impacted_dirs.add((root / f).parent)
+            tr2 = transitive_blast_radius(f, graph=cg, repo_root=root)
+            for t2 in tr2.get("impacted_tests", []):
+                test_targets.add(t2)
+                impacted_dirs.add((root / t2).parent)
+        impacted_dirs.add((root / rel).parent)
+
+    owners: set[str] = set()
+    for d in impacted_dirs:
+        cur = d
+        while cur != root.parent and str(cur).startswith(str(root)):
+            owners_file = cur / "OWNERS"
+            if owners_file.is_file():
+                for ln in owners_file.read_text(encoding="utf-8").splitlines():
+                    s = ln.strip()
+                    if s and not s.startswith("#") and s != "*":
+                        owners.add(s)
+                break
+            cur = cur.parent
+
+    return {
+        "exit_code": 0,
+        "test_targets": sorted(test_targets),
+        "owners": sorted(owners),
+    }
