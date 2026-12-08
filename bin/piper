@@ -1497,6 +1497,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
 def cmd_monarchy(args: argparse.Namespace) -> int:
     """Dispatches King/Scout/Surgeon/Guard Monarchy orchestration loop with auto-session-bind, ROI lease, and CitC worktree lock."""
+    if REPO_ROOT == Path(__file__).resolve().parent.parent:
+        gt_receipt = verify_ground_truth(args.intent, repo_root=REPO_ROOT)
+        if gt_receipt.exit_code != 0:
+            if getattr(args, "json", False):
+                print(json.dumps({"passed": False, "exit_code": 1, "error": gt_receipt.error_message}, indent=2))
+            else:
+                print(f"❌ [GROUND-TRUTH GATE FAILED] {gt_receipt.error_message}", file=sys.stderr)
+            return 1
     from base.locks import file_lock
     from tools.session_bind import bind_session, discover_cl_id
 

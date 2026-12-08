@@ -325,6 +325,7 @@ def verify_ground_truth(
         )
 
     receipt = sniper_lock(raw_intent, repo_root=root)
+    import sys
     is_interactive = sys.stdin.isatty() if interactive is None else interactive
     if receipt.exit_code != 0 and is_interactive:
         questions = (
