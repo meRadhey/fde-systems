@@ -1646,6 +1646,54 @@ def cmd_rosie(args: argparse.Namespace) -> int:
     return 0 if receipt.all_passed else 1
 
 
+def _emit_gate_watchdog_alert(
+    gate: str,
+    service: str,
+    root_cause: str,
+    heal_receipt: object | None = None,
+) -> bool:
+    """Safely emits a Slack watchdog alert on gate Exit 1 without breaking offline tests."""
+    heal_status = (
+        f"success={getattr(heal_receipt, 'success', False)} "
+        f"exit_code={getattr(heal_receipt, 'exit_code', 'unknown')}"
+        if heal_receipt is not None
+        else "not_run"
+    )
+    try:
+        return bool(
+            send_slack_alert(
+                title=f"🚨 {gate} Gate Failed (Exit 1) · services/{service}",
+                message=(
+                    f"*{gate} Failure Autopsy:*\n"
+                    f"• *Service:* `services/{service}`\n"
+                    f"• *Root Cause:* `{root_cause}`\n"
+                    f"• *Headless Healer:* `{heal_status}`\n"
+                    f"• *Action:* `[Re-Verify Ground Truth]` (`verify_alert_ground_truth`)"
+                ),
+                severity="CRITICAL",
+                broken_path=f"services/{service}",
+                canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
+                root_cause=root_cause,
+            )
+        )
+    except Exception as alert_err:
+        print(f"[{gate}] ⚠️ Slack watchdog alert skipped/failed: {alert_err}", file=sys.stderr)
+        return False
+
+
+def _handle_gate_failure(gate: str, service: str, root_cause: str) -> int:
+    """Runs headless healer and emits a fail-safe Slack watchdog alert on Exit 1."""
+    heal_receipt = heal_monorepo(repo_root=REPO_ROOT)
+    print(f"🩺 [Headless Healer] success={heal_receipt.success} exit_code={heal_receipt.exit_code} reason={heal_receipt.reason}")
+    _emit_gate_watchdog_alert(
+        gate=gate,
+        service=service,
+        root_cause=root_cause,
+        heal_receipt=heal_receipt,
+    )
+    return 1
+
+
 def cmd_prr(args: argparse.Namespace) -> int:
     """Executes Production Readiness Review (PRR) gate on a service."""
     service = getattr(args, "service", "botmart")
@@ -1664,7 +1712,11 @@ def cmd_prr(args: argparse.Namespace) -> int:
     print("=" * 80)
     if not svc_dir.is_dir():
         print(f"❌ Service directory missing: {svc_dir}")
-        return 1
+        return _handle_gate_failure(
+            gate="PRR",
+            service=service,
+            root_cause=f"Service directory missing: {svc_dir}",
+        )
     missing = [f for f in required_files if not (svc_dir / f).is_file()]
     for f in required_files:
         icon = "🟢" if f not in missing else "❌"
@@ -1672,9 +1724,11 @@ def cmd_prr(args: argparse.Namespace) -> int:
     print("-" * 80)
     if missing:
         print(f"Outcome: PRR FAILED ({len(missing)} missing artifacts)")
-        heal_receipt = heal_monorepo(repo_root=REPO_ROOT)
-        print(f"🩺 [Headless Healer] success={heal_receipt.success} exit_code={heal_receipt.exit_code} reason={heal_receipt.reason}")
-        return 1
+        return _handle_gate_failure(
+            gate="PRR",
+            service=service,
+            root_cause=f"PRR FAILED ({len(missing)} missing artifacts: {', '.join(missing)})",
+        )
     print("Outcome: PRR CERTIFIED GREEN (All 7 SRE artifacts verified)")
     return 0
 
@@ -1703,9 +1757,13 @@ def cmd_dirt(args: argparse.Namespace) -> int:
     print("-" * 80)
     print(f"Outcome: DiRT {'PASSED' if all_ok else 'FAILED'}")
     if not all_ok:
-        heal_receipt = heal_monorepo(repo_root=REPO_ROOT)
-        print(f"🩺 [Headless Healer] success={heal_receipt.success} exit_code={heal_receipt.exit_code} reason={heal_receipt.reason}")
-    return 0 if all_ok else 1
+        failed_checks = [f"{name}: {detail}" for name, ok, detail in checks if not ok]
+        return _handle_gate_failure(
+            gate="DiRT",
+            service=service,
+            root_cause=f"DiRT FAILED ({'; '.join(failed_checks)})",
+        )
+    return 0
 
 
 def _quota_zone(used: float) -> str:
