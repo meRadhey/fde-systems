@@ -78,6 +78,23 @@ def latest_session_cost_receipt(
     if not lines:
         return f"[COST_RECEIPT] tokens(in=0, cached=0, out=0) | $0.0000 USD (₹0.00 INR) | model=deterministic{latency_suffix}"
     entry: Dict[str, Any] = json.loads(lines[-1])
+    # Fallback to the latest non-zero token entry if the trailing entry is a 0-token deterministic ping
+    if (
+        int(entry.get("uncached_input_tokens", 0)) == 0
+        and int(entry.get("cached_input_tokens", 0)) == 0
+        and int(entry.get("output_tokens", 0)) == 0
+        and int(entry.get("thinking_tokens", 0)) == 0
+    ):
+        for raw_ln in reversed(lines[:-1]):
+            cand = json.loads(raw_ln)
+            if (
+                int(cand.get("uncached_input_tokens", 0)) > 0
+                or int(cand.get("cached_input_tokens", 0)) > 0
+                or int(cand.get("output_tokens", 0)) > 0
+                or int(cand.get("thinking_tokens", 0)) > 0
+            ):
+                entry = cand
+                break
     uncached = int(entry.get("uncached_input_tokens", 0))
     cached = int(entry.get("cached_input_tokens", 0))
     in_tok = uncached + cached

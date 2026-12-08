@@ -105,3 +105,27 @@ def test_daemons_wire_cost_receipt_with_latency_ms() -> None:
         src = (root / rel).read_text(encoding="utf-8")
         assert "latest_session_cost_receipt" in src, f"{rel} missing latest_session_cost_receipt"
         assert "latency_ms=" in src, f"{rel} missing latency_ms= wiring"
+
+
+def test_latest_session_cost_receipt_skips_trailing_zero_deterministic(tmp_path: Path) -> None:
+    usage = tmp_path / "session_usage.jsonl"
+    usage.write_text(
+        json.dumps({"uncached_input_tokens": 5000, "cached_input_tokens": 0, "output_tokens": 500, "model": "gemini-3.8-flash"})
+        + "\n"
+        + json.dumps({"uncached_input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0, "model": "deterministic"})
+        + "\n",
+        encoding="utf-8",
+    )
+    out = latest_session_cost_receipt(usage, latency_ms=12.5)
+    assert "model=gemini-3.8-flash" in out
+    assert "tokens(in=5000, cached=0, out=500)" in out
+    assert "latency=12.5ms" in out
+
+
+def test_piper_emit_post_submit_telemetry_wired() -> None:
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "bin" / "piper").read_text(encoding="utf-8")
+    assert "def _emit_post_submit_telemetry(" in src
+    assert "[COMPLETE_SLO]" in src
+    assert "[UNIT_ECONOMICS]" in src
+    assert "latest_session_cost_receipt" in src

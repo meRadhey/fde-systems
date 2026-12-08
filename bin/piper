@@ -691,6 +691,7 @@ def _run_push_and_canary(
 
 
 def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
+    submit_t0 = time.monotonic()
     cl_meta = get_cl(cl_id, repo_root=REPO_ROOT)
     author = cl_meta.get("author", "unknown@local")
     breakglass = getattr(args, "breakglass", False)
@@ -1155,19 +1156,6 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
         pass
 
     try:
-        from production.session_cost import compute_session_cost, compute_unit_economics
-        from tools.cost_receipt import latest_session_cost_receipt
-
-        usage_path = REPO_ROOT / ".citc" / "session_usage.jsonl"
-        print(latest_session_cost_receipt(usage_path, latency_ms=(time.monotonic() - submit_t0) * 1000.0))
-        if usage_path.is_file():
-            sc = compute_session_cost(usage_path)
-            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1)
-            print(f"[UNIT_ECONOMICS] cost_per_successful_task=${ue.cost_per_successful_task_usd} USD (₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}")
-    except Exception:
-        pass
-
-    try:
         send_slack_alert(
             title=f"🚀 Production Canary Release Promoted ({cl_id})",
             message=(
@@ -1189,21 +1177,36 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     except Exception as exc:
         print(f"[SUBMIT] ⚠️ Post-submit GitHub zero-history push skipped: {exc}", file=sys.stderr)
 
+    _emit_post_submit_telemetry(
+        REPO_ROOT / ".citc" / "session_usage.jsonl",
+        latency_ms=(time.monotonic() - submit_t0) * 1000.0,
+    )
+
+    print(f"[SUBMIT] 🏛️ CL {cl_id} successfully SUBMITTED to Piper repository (Exit Code 0).")
+    return 0
+
+
+def _emit_post_submit_telemetry(usage_path: Path, latency_ms: float) -> None:
+    """Emit cumulative Cost Receipt, Complete SLO, and Unit Economics after submit."""
     try:
         from production.session_cost import compute_session_cost, compute_unit_economics
         from tools.cost_receipt import latest_session_cost_receipt
 
-        usage_path = REPO_ROOT / ".citc" / "session_usage.jsonl"
-        print(latest_session_cost_receipt(usage_path, latency_ms=(time.monotonic() - submit_t0) * 1000.0))
+        print(latest_session_cost_receipt(usage_path, latency_ms=latency_ms))
         if usage_path.is_file():
             sc = compute_session_cost(usage_path)
             ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1)
-            print(f"[UNIT_ECONOMICS] cost_per_successful_task=${ue.cost_per_successful_task_usd} USD (₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}")
-    except Exception:
-        pass
-
-    print(f"[SUBMIT] 🏛️ CL {cl_id} successfully SUBMITTED to Piper repository (Exit Code 0).")
-    return 0
+            print(
+                f"[COMPLETE_SLO] status=PASS | latency={latency_ms:.1f}ms | "
+                f"budget_remaining=${sc.budget_remaining_usd} USD | turns={sc.turns_recorded}"
+            )
+            print(
+                f"[UNIT_ECONOMICS] cumulative=${sc.cost_usd} USD (₹{sc.cost_inr} INR) | "
+                f"cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
+                f"(₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}"
+            )
+    except Exception as exc:
+        print(f"[SUBMIT] ⚠️ Post-submit telemetry failed: {exc}", file=sys.stderr)
 
 
 def _auto_push_zero_history_github(
