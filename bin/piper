@@ -1213,21 +1213,46 @@ def _emit_post_submit_telemetry(usage_path: Path, latency_ms: float) -> None:
     """Emit cumulative Cost Receipt, Complete SLO, and Unit Economics after submit."""
     try:
         from production.session_cost import compute_session_cost, compute_unit_economics
-        from tools.cost_receipt import latest_session_cost_receipt
+        from tools.cost_receipt import _count_successful_tasks, latest_session_cost_receipt
 
         print(latest_session_cost_receipt(usage_path, latency_ms=latency_ms))
         if usage_path.is_file():
             sc = compute_session_cost(usage_path)
-            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1)
+            slo_breaches = 1 if getattr(sc, "budget_breached", False) else 0
+            tasks = _count_successful_tasks(usage_path.parent)
+            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=tasks, slo_breaches=slo_breaches)
             print(
-                f"[COMPLETE_SLO] status=PASS | latency={latency_ms:.1f}ms | "
+                f"[COMPLETE_SLO] status={'FAIL' if slo_breaches else 'PASS'} | latency={latency_ms:.1f}ms | "
                 f"budget_remaining=${sc.budget_remaining_usd} USD | turns={sc.turns_recorded}"
             )
             print(
                 f"[UNIT_ECONOMICS] cumulative=${sc.cost_usd} USD (₹{sc.cost_inr} INR) | "
-                f"cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
+                f"tasks={tasks} | cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
                 f"(₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}"
             )
+            if ue.efficiency_status != "HEALTHY":
+                try:
+                    from production.rollback_controller import evaluate_rollback_gate
+
+                    rb = evaluate_rollback_gate(
+                        service="control_plane",
+                        baseline_error_rate=0.0,
+                        canary_error_rate=1.0,
+                        baseline_p99_ms=100.0,
+                        canary_p99_ms=latency_ms,
+                    )
+                    print(f"[ROLLBACK_TRIGGERED] status={getattr(rb, 'decision', 'ROLLBACK')} | ue={ue.efficiency_status}", file=sys.stderr)
+                except Exception as rb_exc:
+                    print(f"[ROLLBACK_TRIGGERED] error={rb_exc}", file=sys.stderr)
+                try:
+                    send_slack_alert(
+                        title=f"🚨 Unit Economics Breach Auto-Rollback ({ue.efficiency_status})",
+                        message=f"cumulative=${sc.cost_usd} | budget_remaining=${sc.budget_remaining_usd}",
+                        severity="CRITICAL",
+                        canonical_pillar="Pillar 18 (Kayenta Canary & Rollback)",
+                    )
+                except Exception:
+                    pass
     except Exception as exc:
         print(f"[SUBMIT] ⚠️ Post-submit telemetry failed: {exc}", file=sys.stderr)
 

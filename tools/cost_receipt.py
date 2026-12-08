@@ -113,8 +113,26 @@ def latest_session_cost_receipt(
     )
 
 
+def _count_successful_tasks(citc_dir: Path) -> int:
+    """Counts SUBMITTED CLs in .citc/cl_*.json (minimum 1) as unit-economics denominator."""
+    if not citc_dir.is_dir():
+        return 1
+    count = 0
+    for p in citc_dir.glob("cl_*.json"):
+        try:
+            if json.loads(p.read_text(encoding="utf-8")).get("status") == "SUBMITTED":
+                count += 1
+        except Exception:
+            continue
+    return max(1, count)
+
+
 if __name__ == "__main__":
     import sys
+
+    _repo_root = str(Path(__file__).resolve().parents[1])
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
 
     path = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(".citc/session_usage.jsonl")
     print(latest_session_cost_receipt(path))
@@ -124,14 +142,15 @@ if __name__ == "__main__":
 
             sc = compute_session_cost(path)
             slo_breaches = 1 if getattr(sc, "budget_breached", False) else 0
-            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=1, slo_breaches=slo_breaches)
+            tasks = _count_successful_tasks(path.parent)
+            ue = compute_unit_economics(sc.cost_usd, sc.cost_inr, successful_tasks=tasks, slo_breaches=slo_breaches)
             print(
                 f"[COMPLETE_SLO] status={'FAIL' if slo_breaches else 'PASS'} | "
                 f"budget_remaining=${sc.budget_remaining_usd} USD | turns={sc.turns_recorded}"
             )
             print(
                 f"[UNIT_ECONOMICS] cumulative=${sc.cost_usd} USD (₹{sc.cost_inr} INR) | "
-                f"cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
+                f"tasks={tasks} | cost_per_successful_task=${ue.cost_per_successful_task_usd} USD "
                 f"(₹{ue.cost_per_successful_task_inr} INR) | status={ue.efficiency_status}"
             )
         except Exception as exc:
