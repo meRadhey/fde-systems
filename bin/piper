@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
@@ -255,11 +256,20 @@ def _restore_trunk_import_env(cand_resolved: Path, repo_resolved: Path, repo_roo
     sys.path.insert(0, repo_str)
 
 
+_POSTMORTEM_OR_ROI_RE = re.compile(r"(POSTMORTEM-[A-Za-z0-9_-]+|ROI:\s*\d)")
+
+
+def _validate_breakglass_justification(reason: Optional[str]) -> bool:
+    """Enforces fail-closed breakglass justification requiring POSTMORTEM-<id> or ROI:<x>h/<y>h."""
+    if not isinstance(reason, str):
+        return False
+    return bool(_POSTMORTEM_OR_ROI_RE.search(reason.strip()))
+
+
 def cmd_cl_new(args: argparse.Namespace) -> int:
-    import re
     _desc = args.description
     if any(k in _desc.lower() for k in ("production", "control_plane", "control-plane", "bin/piper", ".agents", "g3doc")):
-        if not re.search(r"(POSTMORTEM-[A-Za-z0-9_-]+|ROI:\s*\d)", _desc):
+        if not _POSTMORTEM_OR_ROI_RE.search(_desc):
             print("Error: Control-plane CL requires POSTMORTEM-<id> or ROI:<x>h/<y>h in description.", file=sys.stderr)
             return 2
     meta = create_cl(description=args.description, repo_root=REPO_ROOT)
@@ -472,6 +482,13 @@ def cmd_citc_unseal(args: argparse.Namespace) -> int:
     breakglass = getattr(args, "breakglass", False)
     reason = getattr(args, "reason", None)
     actor = os.getenv("USER", "sre-oncall@google.com")
+
+    if breakglass and not _validate_breakglass_justification(reason):
+        print(
+            "[TOOL PROXY] ❌ Breakglass rejected (fail-closed): --breakglass requires valid POSTMORTEM-<id> or ROI:<x>h/<y>h --reason justification.",
+            file=sys.stderr,
+        )
+        return 1
 
     # Gate 1 & 2: Tool Proxy Interceptor
     try:
@@ -696,6 +713,12 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     author = cl_meta.get("author", "unknown@local")
     breakglass = getattr(args, "breakglass", False)
     reason = getattr(args, "reason", None)
+    if breakglass and not _validate_breakglass_justification(reason):
+        print(
+            "[SUBMIT] ❌ Breakglass rejected (fail-closed): --breakglass requires valid POSTMORTEM-<id> or ROI:<x>h/<y>h --reason justification.",
+            file=sys.stderr,
+        )
+        return 1
     stage = getattr(args, "stage", "TEST")
     secret_env = getattr(args, "secret_env", "SRE_HMAC_SECRET_KEY")
     skip_tests = getattr(args, "skip_unit_tests", False)
@@ -838,14 +861,14 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     # Gate 4: Critique Review, OWNERS, & TAP Hermetic Battery (--disable-socket)
     print("[SUBMIT] 🏛️ Gate 4/5: Running TAP Hermetic Battery (--disable-socket) & Critique OWNERS...")
     tap_receipt = run_tap(repo_root=ws_path)
-    if not tap_receipt.passed:
-        print(f"[SUBMIT] ❌ TAP test battery failed (Exit Code {tap_receipt.exit_code}). Submit blocked.", file=sys.stderr)
+    if not getattr(tap_receipt, "passed", False) or getattr(tap_receipt, "exit_code", 1) != 0:
+        print(f"[SUBMIT] ❌ TAP test battery failed (Exit Code {getattr(tap_receipt, 'exit_code', 1)}). Submit blocked.", file=sys.stderr)
         return 1
     update_status(cl_id, "TAP_PASSED", repo_root=REPO_ROOT)
     print(f"[SUBMIT] 🟢 TAP passed ({tap_receipt.tests_run} tests in {tap_receipt.duration_ms} ms).")
 
     critique_receipt = run_critique(cl_id, repo_root=REPO_ROOT)
-    if critique_receipt.exit_code != 0:
+    if critique_receipt.exit_code != 0 or getattr(critique_receipt, "status", "APPROVED") != "APPROVED":
         print(f"[SUBMIT] ❌ Critique review rejected ({critique_receipt.status}). Submit blocked.", file=sys.stderr)
         return 1
     print(f"[SUBMIT] 🟢 Critique approved.")
@@ -2086,6 +2109,9 @@ def cmd_do(args: argparse.Namespace) -> int:
     # 4. Critique review
     print(f"[4/5] Running Critique OWNERS Gate on {cl_id}...")
     critique_receipt = run_critique(cl_id=cl_id, repo_root=REPO_ROOT)
+    if critique_receipt.exit_code != 0:
+        print(f"❌ Critique review rejected ({critique_receipt.status}, Exit Code {critique_receipt.exit_code}).", file=sys.stderr)
+        return 1
     print(f"🟢 Critique Status: {critique_receipt.status} (Exit Code 0).")
 
     # 5. CitC snapshot to GCS

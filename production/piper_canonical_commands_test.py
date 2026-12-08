@@ -277,3 +277,110 @@ def test_submit_session_expiry_is_fail_safe_on_error(monkeypatch, tmp_path: Path
                 sys.modules.pop(k, None)
         sys.modules.update(saved_tools)
         importlib.invalidate_caches()
+
+
+def test_breakglass_without_postmortem_or_roi_fails_closed(monkeypatch, tmp_path: Path, capsys):
+    """Negative TDD: --breakglass without POSTMORTEM-<id> or ROI:<x>h/<y>h must fail closed (Exit Code 1)."""
+    from types import SimpleNamespace
+
+    piper = _load_piper_module()
+    cl_id = "CL_20261208_abcdef03"
+    stream = f"stream_{cl_id.lower()}"
+    ws_path = tmp_path / ".citc" / stream
+    ws_path.mkdir(parents=True)
+
+    invalid_reasons = [
+        None,
+        "",
+        "   ",
+        "urgent bypass without ticket",
+        "b/123456789 - missing postmortem or roi",
+        "POSTMORTEM-",
+        "ROI:bad",
+    ]
+
+    for bad_reason in invalid_reasons:
+        args = _patch_submit_mocks(monkeypatch, piper, tmp_path, cl_id, stream, ws_path)
+        called = {"intercept": False, "presubmit": False}
+
+        def _deny_intercept(**_kw):
+            called["intercept"] = True
+            return {"gate": "GATE_2_BREAKGLASS", "event_id": "BG_TEST"}
+
+        def _deny_presubmit(**_kw):
+            called["presubmit"] = True
+            return SimpleNamespace(exit_code=0, results=[])
+
+        monkeypatch.setattr(piper, "intercept_privileged_action", _deny_intercept)
+        monkeypatch.setattr("production.gate_runner.run_presubmit_pipeline", _deny_presubmit)
+        args.breakglass = True
+        args.reason = bad_reason
+
+        rc = piper._cmd_submit_locked(args, cl_id)
+        assert rc == 1, f"Expected Exit Code 1 for invalid breakglass reason={bad_reason!r}, got {rc}"
+        assert called["intercept"] is False
+        assert called["presubmit"] is False
+        err = capsys.readouterr().err
+        assert "POSTMORTEM-" in err and "ROI:" in err
+
+        # Also enforce on cmd_citc_unseal
+        unseal_args = SimpleNamespace(breakglass=True, reason=bad_reason)
+        rc_unseal = piper.cmd_citc_unseal(unseal_args)
+        assert rc_unseal == 1, f"Expected Exit Code 1 on cmd_citc_unseal for reason={bad_reason!r}"
+        assert called["intercept"] is False
+        err_unseal = capsys.readouterr().err
+        assert "POSTMORTEM-" in err_unseal and "ROI:" in err_unseal
+
+
+def test_breakglass_valid_justification_enforces_tap_and_critique_zero_bypass(monkeypatch, tmp_path: Path):
+    """Valid POSTMORTEM- or ROI: breakglass still enforces strict TAP and Critique gates (zero-bypass)."""
+    from types import SimpleNamespace
+
+    piper = _load_piper_module()
+    cl_id = "CL_20261208_abcdef04"
+    stream = f"stream_{cl_id.lower()}"
+    ws_path = tmp_path / ".citc" / stream
+    ws_path.mkdir(parents=True)
+
+    # 1. Valid POSTMORTEM- justification + failing TAP -> must fail closed (Exit Code 1)
+    args = _patch_submit_mocks(monkeypatch, piper, tmp_path, cl_id, stream, ws_path)
+    args.breakglass = True
+    args.reason = "POSTMORTEM-001 emergency rollback"
+    monkeypatch.setattr(
+        piper,
+        "intercept_privileged_action",
+        lambda **_kw: {"gate": "GATE_2_BREAKGLASS", "event_id": "BG_001"},
+    )
+    monkeypatch.setattr(
+        piper,
+        "run_tap",
+        lambda **_kw: SimpleNamespace(passed=False, exit_code=1, tests_run=1, duration_ms=1),
+    )
+    assert piper._cmd_submit_locked(args, cl_id) == 1
+
+    # 2. Valid ROI: justification + failing Critique -> must fail closed (Exit Code 1)
+    args = _patch_submit_mocks(monkeypatch, piper, tmp_path, cl_id, stream, ws_path)
+    args.breakglass = True
+    args.reason = "ROI:2h/0.1h emergency hotfix"
+    monkeypatch.setattr(
+        piper,
+        "intercept_privileged_action",
+        lambda **_kw: {"gate": "GATE_2_BREAKGLASS", "event_id": "BG_002"},
+    )
+    monkeypatch.setattr(
+        piper,
+        "run_critique",
+        lambda *_a, **_kw: SimpleNamespace(exit_code=1, status="CHANGES_REQUESTED", blast_radius={}),
+    )
+    assert piper._cmd_submit_locked(args, cl_id) == 1
+
+    # 3. Valid ROI: justification + passing TAP and Critique -> Exit Code 0
+    args = _patch_submit_mocks(monkeypatch, piper, tmp_path, cl_id, stream, ws_path)
+    args.breakglass = True
+    args.reason = "ROI:2h/0.1h emergency hotfix"
+    monkeypatch.setattr(
+        piper,
+        "intercept_privileged_action",
+        lambda **_kw: {"gate": "GATE_2_BREAKGLASS", "event_id": "BG_003"},
+    )
+    assert piper._cmd_submit_locked(args, cl_id) == 0
