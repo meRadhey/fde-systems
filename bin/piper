@@ -1093,6 +1093,15 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
                         print(f"[SUBMIT] ⚠️ Runbook sync notice for {rec.target_name}: {rec.message}", file=sys.stderr)
                 except Exception as sync_err:
                     print(f"[SUBMIT] ⚠️ Runbook sync error for {target_svc}: {sync_err}", file=sys.stderr)
+            subprocess.run(["git", "add", "g3doc/"], cwd=str(REPO_ROOT), check=False, capture_output=True)
+            diff_g3 = subprocess.run(["git", "diff", "--cached", "--quiet", "--", "g3doc/"], cwd=str(REPO_ROOT), check=False)
+            if diff_g3.returncode != 0:
+                subprocess.run(
+                    ["git", "commit", "--no-verify", "-m", f"docs: auto-stamp g3doc runbook post-submit ({cl_id})"],
+                    cwd=str(REPO_ROOT),
+                    check=False,
+                    capture_output=True,
+                )
         except Exception as exc:
             print(f"[SUBMIT] ⚠️ Universal runbook post-submit hook failed: {exc}", file=sys.stderr)
 
