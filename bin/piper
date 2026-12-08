@@ -1660,6 +1660,27 @@ def cmd_dirt(args: argparse.Namespace) -> int:
     return 0 if all_ok else 1
 
 
+def _check_cloud_build_quota(repo_root: Path, add_minutes: float = 0.0, cap_minutes: float = 100.0) -> tuple[bool, float]:
+    """Enforces 100-min/day Cloud Build hard lock in .citc/cloud_build_quota.json."""
+    quota_file = repo_root / ".citc" / "cloud_build_quota.json"
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    used = 0.0
+    if quota_file.is_file():
+        try:
+            data = json.loads(quota_file.read_text(encoding="utf-8"))
+            if data.get("date") == today:
+                used = float(data.get("minutes_used", 0.0))
+        except Exception:
+            used = 0.0
+    if used >= cap_minutes:
+        return False, used
+    if add_minutes > 0.0:
+        used = round(used + add_minutes, 2)
+        quota_file.parent.mkdir(parents=True, exist_ok=True)
+        quota_file.write_text(json.dumps({"date": today, "minutes_used": used}, indent=2), encoding="utf-8")
+    return True, used
+
+
 def cmd_rapid(args: argparse.Namespace) -> int:
     """Executes Rapid Push-on-Green Canary Release Train."""
     action = getattr(args, "rapid_action", "canary")
@@ -1703,6 +1724,39 @@ def cmd_rapid(args: argparse.Namespace) -> int:
             cr_ok = cr_res.returncode == 0 and bool(cr_res.stdout.strip())
             print(f"{'🟢' if cr_ok else '⚠️'} [Cloud Run Probe] {cr_res.stdout.strip() or cr_res.stderr.strip()}")
             if not cr_ok:
+                return 1
+        if getattr(args, "deploy", False):
+            allowed, used_min = _check_cloud_build_quota(REPO_ROOT)
+            if not allowed:
+                print(f"❌ [100-Min Hard Lock] Daily Cloud Build quota reached ({used_min:.1f}/100.0 min). Blocked!")
+                return 1
+            if getattr(args, "dry_run", False):
+                print(f"🟢 [Cloud Run Deploy DRY-RUN] services/{args.service} -> asia-south1 (Quota: {used_min:.1f}/100.0 min)")
+                return 0 if receipt.passed else 1
+            t0 = time.monotonic()
+            dep_res = subprocess.run(
+                [
+                    "gcloud",
+                    "run",
+                    "deploy",
+                    args.service,
+                    "--source",
+                    str(REPO_ROOT / "services" / args.service),
+                    "--region=asia-south1",
+                    "--project=gen-lang-client-0538492463",
+                    "--min-instances=0",
+                    "--quiet",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            elapsed_min = max(0.1, (time.monotonic() - t0) / 60.0)
+            _, new_used = _check_cloud_build_quota(REPO_ROOT, add_minutes=elapsed_min)
+            dep_ok = dep_res.returncode == 0
+            print(f"{'🟢' if dep_ok else '❌'} [Cloud Run Deploy] exit={dep_res.returncode} quota={new_used:.1f}/100.0 min")
+            if not dep_ok:
                 return 1
         print("=" * 80)
         return 0 if receipt.passed else 1
@@ -2195,6 +2249,8 @@ def main() -> int:
     rapid_canary_p = rapid_sub.add_parser("canary", help="Run 4-valve canary deployment gate on a service")
     rapid_canary_p.add_argument("service", type=str, help="Service name (e.g. vqlake, botmart)")
     rapid_canary_p.add_argument("--cloud-run", action="store_true", help="Probe live Cloud Run URL in asia-south1")
+    rapid_canary_p.add_argument("--deploy", action="store_true", help="Deploy to Cloud Run (enforces 100-min/day hard lock)")
+    rapid_canary_p.add_argument("--dry-run", action="store_true", help="Dry-run Cloud Run deploy without mutating cloud")
 
     # PRR subcommand (Production Readiness Review)
     prr_p = subparsers.add_parser("prr", help="Run Production Readiness Review (PRR) gate on a service")
