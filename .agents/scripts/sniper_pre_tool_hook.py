@@ -137,7 +137,9 @@ def main() -> int:
 
     grounding_root = effective_root if effective_root.exists() else main_root
 
-    # Ensure util.sniper is importable using PYTHONPATH = grounding_root
+    # Ensure util.sniper is importable using PYTHONPATH = grounding_root (with main_root fallback)
+    if str(main_root) not in sys.path:
+        sys.path.insert(0, str(main_root))
     if str(grounding_root) not in sys.path:
         sys.path.insert(0, str(grounding_root))
 

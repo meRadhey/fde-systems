@@ -71,31 +71,27 @@ class TestMutantGroupAHooks:
         })
         assert res.returncode == 1
 
-    def test_sniper_hook_blocks_ungrounded_path_and_allows_grounded_service(self):
+    def test_sniper_hook_blocks_ungrounded_path_and_allows_grounded_service(self, tmp_path: Path):
+        wt = tmp_path / ".citc" / "stream_cl_test"
+        svc_dir = wt / "services" / "botmart"
+        svc_dir.mkdir(parents=True)
+        (svc_dir / "pipeline.py").write_text("# botmart pipeline\n", encoding="utf-8")
+        (wt / ".citc").mkdir(parents=True, exist_ok=True)
+
         res_bad = _run_hook("scripts/sniper_pre_tool_hook.py", {
-            "toolCall": {"name": "edit_file", "args": {"Path": "nonexistent_pkg/ghost_file_xyz.py"}}
+            "toolCall": {"name": "edit_file", "args": {"Path": str(wt / "nonexistent_pkg" / "ghost_file_xyz.py")}}
         })
         assert res_bad.returncode == 1
 
-        receipts_file = REPO_ROOT / ".citc" / "read_receipts.jsonl"
-        receipts_file.parent.mkdir(parents=True, exist_ok=True)
-        had_file = receipts_file.exists()
-        orig_text = receipts_file.read_text(encoding="utf-8") if had_file else ""
-        try:
-            receipts_file.write_text(
-                orig_text + ("" if not orig_text or orig_text.endswith("\n") else "\n")
-                + json.dumps({"target_file": "services/botmart/BUILD.bazel"}) + "\n",
-                encoding="utf-8",
-            )
-            res_good = _run_hook("scripts/sniper_pre_tool_hook.py", {
-                "toolCall": {"name": "edit_file", "args": {"Path": "services/botmart/main.py"}}
-            })
-            assert res_good.returncode == 0
-        finally:
-            if had_file:
-                receipts_file.write_text(orig_text, encoding="utf-8")
-            elif receipts_file.exists():
-                receipts_file.unlink()
+        receipts_file = wt / ".citc" / "read_receipts.jsonl"
+        receipts_file.write_text(
+            json.dumps({"target_file": "services/botmart/BUILD.bazel"}) + "\n",
+            encoding="utf-8",
+        )
+        res_good = _run_hook("scripts/sniper_pre_tool_hook.py", {
+            "toolCall": {"name": "edit_file", "args": {"Path": str(wt / "services" / "botmart" / "main.py")}}
+        })
+        assert res_good.returncode == 0
 
 
 # ==============================================================================
