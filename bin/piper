@@ -2223,7 +2223,7 @@ def cmd_agy_run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
         sys.argv.insert(1, "do")
 
     parser = argparse.ArgumentParser(
