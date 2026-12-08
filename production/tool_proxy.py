@@ -58,9 +58,18 @@ class BreakglassReceipt:
     allowed: bool = True
 
 
+def _resolve_repo_root(repo_root: Optional[str | Path] = None) -> Path:
+    if not repo_root:
+        return find_repo_root()
+    raw = os.path.expandvars(str(repo_root))
+    if raw.startswith("Users/"):
+        raw = "/" + raw
+    return Path(raw).expanduser().resolve()
+
+
 def get_mpa_ledger_path(repo_root: Optional[str | Path] = None) -> Path:
     """Returns path to persistent MPA ledger."""
-    root = Path(os.path.expandvars(str(repo_root))).expanduser().resolve() if repo_root else find_repo_root()
+    root = _resolve_repo_root(repo_root)
     ledger_dir = root / ".agents" / "telemetry"
     ledger_dir.mkdir(parents=True, exist_ok=True)
     return ledger_dir / "mpa_requests.jsonl"
@@ -68,7 +77,7 @@ def get_mpa_ledger_path(repo_root: Optional[str | Path] = None) -> Path:
 
 def get_breakglass_audit_path(repo_root: Optional[str | Path] = None) -> Path:
     """Returns path to immutable breakglass audit ledger."""
-    root = Path(os.path.expandvars(str(repo_root))).expanduser().resolve() if repo_root else find_repo_root()
+    root = _resolve_repo_root(repo_root)
     ledger_dir = root / ".agents" / "telemetry"
     ledger_dir.mkdir(parents=True, exist_ok=True)
     return ledger_dir / "breakglass_audit.jsonl"
