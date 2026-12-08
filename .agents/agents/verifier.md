@@ -3,10 +3,8 @@ name: verifier
 description: "Independent fresh-context verification subagent invoking verifier skill."
 model: flash_lite
 tools:
-  - VIEW_FILE
-  - SEARCH_DIR
-  - FIND_FILE
-  - RUN_COMMAND
+  - read_file
+  - run_command
 skills:
   - verifier
 ---

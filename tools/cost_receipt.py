@@ -26,9 +26,16 @@ def compute_cost_usd_inr(
     fx_rate: float = DEFAULT_FX_RATE,
 ) -> Tuple[float, float]:
     """Computes exact USD and INR cost; raises ValueError('COST_UNKNOWN: ...') on unmapped model."""
-    if model not in MODEL_PRICING:
-        raise ValueError(f"COST_UNKNOWN: unmapped model '{model}'")
-    r_in, r_cache, r_out = MODEL_PRICING[model]
+    if model in MODEL_PRICING:
+        r_in, r_cache, r_out = MODEL_PRICING[model]
+    else:
+        from production.session_cost import MODEL_PRICING_CATALOG, resolve_model_tier
+
+        tier = resolve_model_tier(model)
+        if tier is None or tier not in MODEL_PRICING_CATALOG:
+            raise ValueError(f"COST_UNKNOWN: unmapped model '{model}'")
+        d_in, d_cache, d_out, _, _, _ = MODEL_PRICING_CATALOG[tier]
+        r_in, r_cache, r_out = float(d_in), float(d_cache), float(d_out)
     uncached_in = max(0, in_tok - cached_tok)
     cost_usd = (uncached_in / 1e6 * r_in) + (cached_tok / 1e6 * r_cache) + (out_tok / 1e6 * r_out)
     cost_inr = cost_usd * fx_rate

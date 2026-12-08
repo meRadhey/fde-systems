@@ -762,5 +762,53 @@ def main() -> int:
     return report.exit_code
 
 
+@dataclass(frozen=True)
+class UnitEconomicsReport:
+    """Google SRE Unit Economics: Cost per SLI-compliant successful task."""
+
+    total_cost_usd: Decimal
+    total_cost_inr: Decimal
+    successful_tasks: int
+    failed_tasks: int
+    slo_breaches: int
+    cost_per_successful_task_usd: Decimal
+    cost_per_successful_task_inr: Decimal
+    efficiency_status: str
+
+
+def compute_unit_economics(
+    total_cost_usd: Decimal,
+    total_cost_inr: Decimal,
+    successful_tasks: int,
+    failed_tasks: int = 0,
+    slo_breaches: int = 0,
+) -> UnitEconomicsReport:
+    """Computes Cost Per Successful Task; penalizes zero-success or SLO-breaching runs."""
+    if successful_tasks <= 0:
+        return UnitEconomicsReport(
+            total_cost_usd=total_cost_usd,
+            total_cost_inr=total_cost_inr,
+            successful_tasks=0,
+            failed_tasks=failed_tasks,
+            slo_breaches=slo_breaches,
+            cost_per_successful_task_usd=total_cost_usd,
+            cost_per_successful_task_inr=total_cost_inr,
+            efficiency_status="NO_SUCCESSFUL_TASKS",
+        )
+    unit_usd = (total_cost_usd / Decimal(successful_tasks)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
+    unit_inr = (total_cost_inr / Decimal(successful_tasks)).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    status = "WASTEFUL" if (slo_breaches > 0 or failed_tasks > successful_tasks) else "HEALTHY"
+    return UnitEconomicsReport(
+        total_cost_usd=total_cost_usd,
+        total_cost_inr=total_cost_inr,
+        successful_tasks=successful_tasks,
+        failed_tasks=failed_tasks,
+        slo_breaches=slo_breaches,
+        cost_per_successful_task_usd=unit_usd,
+        cost_per_successful_task_inr=unit_inr,
+        efficiency_status=status,
+    )
+
+
 if __name__ == "__main__":
     sys.exit(main())
