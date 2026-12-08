@@ -1358,6 +1358,54 @@ def cmd_resume(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_preflight(args: argparse.Namespace) -> int:
+    """Root-safe, read-only diagnostic wrapper running 5 checks independently without short-circuit."""
+    piper_bin = str(REPO_ROOT / "bin" / "piper")
+    checks = [
+        ("citc_status", [sys.executable, piper_bin, "citc", "status"]),
+        ("git_rev_parse", ["git", "rev-parse", "--abbrev-ref", "HEAD"]),
+        ("git_status", ["git", "status", "-sb"]),
+        ("git_log", ["git", "log", "-n", "1", "--oneline"]),
+        ("session_status", [sys.executable, piper_bin, "session", "status"]),
+    ]
+    results = []
+    combined_exit = 0
+    for name, cmd in checks:
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(REPO_ROOT),
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+            rc = proc.returncode
+            out = (proc.stdout or "").strip()
+            err = (proc.stderr or "").strip()
+        except Exception as exc:
+            rc = 1
+            out = ""
+            err = str(exc)
+        if rc != 0:
+            combined_exit = 1
+        results.append({
+            "name": name,
+            "exit_code": rc,
+            "stdout": out,
+            "stderr": err,
+        })
+
+    if getattr(args, "json", False):
+        print(json.dumps({"exit_code": combined_exit, "checks": results}, indent=2))
+    else:
+        for r in results:
+            status = "PASS" if r["exit_code"] == 0 else f"FAIL({r['exit_code']})"
+            first_line = (r["stdout"] or r["stderr"]).splitlines()[0] if (r["stdout"] or r["stderr"]) else ""
+            print(f"[{status}] {r['name']}: {first_line}")
+    return combined_exit
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Executes autonomous Build Doctor / Tricorder self-healing passes."""
     print("=" * 80)
@@ -2291,6 +2339,10 @@ def main() -> int:
     subparsers.add_parser("doctor", help="Build Doctor / Tricorder autonomous self-healing")
     subparsers.add_parser("heal", help="Alias for doctor")
 
+    # Preflight subcommand (Root-safe read-only diagnostic wrapper)
+    preflight_p = subparsers.add_parser("preflight", help="Root-safe read-only diagnostic preflight")
+    preflight_p.add_argument("--json", action="store_true", help="Emit JSON output")
+
     # Sync subcommand (Client Workspace Drift Sync)
     subparsers.add_parser("sync", help="Synchronize client workspace to last known good green commit")
 
@@ -2520,6 +2572,8 @@ def main() -> int:
         return cmd_dirt(args)
     elif args.subcommand in {"doctor", "heal"}:
         return cmd_doctor(args)
+    elif args.subcommand == "preflight":
+        return cmd_preflight(args)
     elif args.subcommand == "sync":
         return cmd_sync(args)
     elif args.subcommand == "proxy":

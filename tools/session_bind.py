@@ -400,7 +400,16 @@ def bind_session(
             except Exception:
                 pass
 
-        payload = {
+        existing_data: Dict[str, Any] = {}
+        if active_json.is_file():
+            try:
+                loaded = json.loads(active_json.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    existing_data = loaded
+            except Exception:
+                pass
+
+        payload: Dict[str, Any] = {
             "session_title": session_title,
             "cl_id": active_cl,
             "service": pkg,
@@ -414,6 +423,10 @@ def bind_session(
             "git_sha": head_sha,
             "updated_at_utc": now_utc.isoformat(),
         }
+        if isinstance(existing_data.get("cl_unlock_leases"), dict):
+            payload["cl_unlock_leases"] = existing_data["cl_unlock_leases"]
+        if isinstance(existing_data.get("unlock_metadata"), str) and existing_data["unlock_metadata"]:
+            payload["unlock_metadata"] = existing_data["unlock_metadata"]
 
         with open(tmp_json, "w", encoding="utf-8") as f:
             json.dump(payload, f, indent=2)
