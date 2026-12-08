@@ -164,6 +164,97 @@ def register_citc_stream_session(
     return cl_session_file
 
 
+def _sync_worktree_read_receipts(repo_root: Path, wt_path: Path) -> None:
+    """Sync trunk .citc/read_receipts.jsonl entries into <wt_path>/.citc/read_receipts.jsonl."""
+    trunk_receipts = repo_root / ".citc" / "read_receipts.jsonl"
+    if not trunk_receipts.is_file():
+        return
+    try:
+        wt_receipts = wt_path / ".citc" / "read_receipts.jsonl"
+        wt_receipts.parent.mkdir(parents=True, exist_ok=True)
+        existing_keys: set[tuple[str, str]] = set()
+        if wt_receipts.is_file():
+            for ln in wt_receipts.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if not ln.strip():
+                    continue
+                try:
+                    rec = json.loads(ln)
+                    existing_keys.add((str(rec.get("target_file", "")), str(rec.get("file_sha256", ""))))
+                except Exception:
+                    continue
+
+        to_append: list[str] = []
+        for ln in trunk_receipts.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                rec = json.loads(ln)
+            except Exception:
+                continue
+            tf = str(rec.get("target_file", ""))
+            if not tf:
+                continue
+            tf_parts = Path(tf).parts
+            if len(tf_parts) >= 3 and tf_parts[0] == ".citc" and tf_parts[1].startswith("stream_"):
+                tf = Path(*tf_parts[2:]).as_posix()
+                rec = {**rec, "target_file": tf}
+            if tf.startswith(".citc/"):
+                continue
+            key = (tf, str(rec.get("file_sha256", "")))
+            if key in existing_keys:
+                continue
+            existing_keys.add(key)
+            to_append.append(json.dumps(rec))
+
+        if to_append:
+            with wt_receipts.open("a", encoding="utf-8") as wf:
+                wf.write("\n".join(to_append) + "\n")
+    except Exception as exc:
+        print(f"[PIPER] ⚠️ Failed to sync worktree read_receipts: {exc}", file=sys.stderr)
+
+
+def _restore_trunk_import_env(cand_resolved: Path, repo_resolved: Path, repo_root: Path) -> None:
+    """Restore trunk cwd, sys.path, and evict deleted worktree modules after prune."""
+    try:
+        cwd_resolved = Path.cwd().resolve()
+        in_deleted_wt = cwd_resolved == cand_resolved or cand_resolved in cwd_resolved.parents
+    except OSError:
+        in_deleted_wt = True
+    if in_deleted_wt and repo_root.exists():
+        os.chdir(repo_root)
+
+    cand_str = str(cand_resolved)
+    repo_str = str(repo_resolved)
+    if cand_resolved != repo_resolved:
+        sys.path[:] = [p for p in sys.path if p != cand_str]
+        for mod_name in list(sys.modules.keys()):
+            mod = sys.modules.get(mod_name)
+            if mod is None:
+                continue
+            mod_paths = []
+            mod_file = getattr(mod, "__file__", None)
+            if mod_file:
+                mod_paths.append(mod_file)
+            mod_path = getattr(mod, "__path__", None)
+            if mod_path:
+                mod_paths.extend(str(p) for p in mod_path)
+            for mp in mod_paths:
+                try:
+                    mp_res = Path(mp).resolve()
+                except Exception:
+                    continue
+                try:
+                    mp_res.relative_to(cand_resolved)
+                    sys.modules.pop(mod_name, None)
+                    break
+                except ValueError:
+                    continue
+
+    if repo_str in sys.path:
+        sys.path.remove(repo_str)
+    sys.path.insert(0, repo_str)
+
+
 def cmd_cl_new(args: argparse.Namespace) -> int:
     import re
     _desc = args.description
@@ -181,6 +272,7 @@ def cmd_cl_new(args: argparse.Namespace) -> int:
     if getattr(args, "worktree", False):
         stream_name = f"stream_{cl_id.lower()}"
         wt = create_workspace(stream_name, repo_root=REPO_ROOT)
+        _sync_worktree_read_receipts(REPO_ROOT, wt)
         cl_dir = REPO_ROOT / ".agents" / "cl" / cl_id
         meta_path = cl_dir / "metadata.json"
         if meta_path.exists():
@@ -473,6 +565,40 @@ def cmd_critique(args: argparse.Namespace) -> int:
     return receipt.exit_code
 
 
+def _acquire_submit_lock(submit_lock_path: str, timeout_sec: float = 30.0):
+    """Acquire .citc/submit.lock with bounded non-blocking retries to prevent silent deadlocks."""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _ctx():
+        os.makedirs(os.path.dirname(os.path.abspath(submit_lock_path)), exist_ok=True)
+        fh = open(submit_lock_path, "w")
+        deadline = time.monotonic() + timeout_sec
+        warned = False
+        try:
+            while True:
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if not warned:
+                        print(f"[SUBMIT] ⏳ Waiting for {submit_lock_path} (timeout={int(timeout_sec)}s)...", file=sys.stderr, flush=True)
+                        warned = True
+                    if time.monotonic() >= deadline:
+                        raise BlockingIOError(f"Timed out waiting for stale submit lock: {submit_lock_path}")
+                    time.sleep(0.25)
+            yield fh
+        finally:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            fh.close()
+
+    return _ctx()
+
+
 def cmd_submit(args: argparse.Namespace) -> int:
     submit_t0 = time.monotonic()
     cl_id = getattr(args, "cl_id", None) or getattr(args, "cl_id_opt", None)
@@ -493,10 +619,13 @@ def cmd_submit(args: argparse.Namespace) -> int:
     submit_lock_path = str(REPO_ROOT / ".citc" / "submit.lock")
     try:
         with file_lock(worktree_lock_path, blocking=False):
-            with file_lock(submit_lock_path, blocking=True):
+            with _acquire_submit_lock(submit_lock_path, timeout_sec=30.0):
                 return _cmd_submit_locked(args, cl_id)
-    except BlockingIOError:
-        print(f"Error: Worktree lock contention on {worktree_lock_path}", file=sys.stderr)
+    except BlockingIOError as exc:
+        print(f"Error: Lock contention for {cl_id}: {exc or worktree_lock_path}", file=sys.stderr)
+        return 1
+    except Exception as exc:
+        print(f"[SUBMIT] ❌ Unhandled submit error for {cl_id}: {exc}", file=sys.stderr)
         return 1
 
 
@@ -936,14 +1065,32 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
         except Exception:
             pass
 
+    _restore_trunk_import_env(cand_resolved, repo_resolved, REPO_ROOT)
+
     # Expire active session state in .citc/active_session.json to prevent stale CL bleed
     try:
         from tools.session_bind import expire_session
-        code, exp_res = expire_session(repo_root=REPO_ROOT, cl_id=cl_id)
+        code, exp_res = expire_session(repo_root=REPO_ROOT, cl_id=cl_id, stream=sys.stderr)
         if code == 0:
             print(f"[SUBMIT] 🏷️ Marked .citc/active_session.json status as SUBMITTED for {cl_id}.")
+        else:
+            print(f"[SUBMIT] ⚠️ Failed to expire active session state (code={code}): {exp_res}", file=sys.stderr)
     except Exception as exc:
         print(f"[SUBMIT] ⚠️ Failed to expire active session state: {exc}", file=sys.stderr)
+
+    # Fallback: ensure .citc/active_session.json is also marked SUBMITTED if AGY_CONVERSATION_ID pointed elsewhere
+    try:
+        active_sess_file = REPO_ROOT / ".citc" / "active_session.json"
+        if active_sess_file.is_file():
+            sess_data = json.loads(active_sess_file.read_text(encoding="utf-8"))
+            if isinstance(sess_data, dict) and sess_data.get("cl_id") == cl_id and sess_data.get("status") != "SUBMITTED":
+                sess_data["status"] = "SUBMITTED"
+                sess_data["updated_at_utc"] = datetime.now(timezone.utc).isoformat()
+                tmp_sess = active_sess_file.with_name(f"{active_sess_file.name}.tmp.{os.getpid()}")
+                tmp_sess.write_text(json.dumps(sess_data, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp_sess, active_sess_file)
+    except Exception as exc:
+        print(f"[SUBMIT] ⚠️ Failed fallback active_session.json expiry: {exc}", file=sys.stderr)
 
     # Kernel Read-Only Trunk Lock: chmod a-w on tracked trunk files so unhooked subshells hit EACCES
     try:
@@ -980,7 +1127,10 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     except Exception:
         pass
 
-    _auto_push_zero_history_github(repo_root=REPO_ROOT, cl_id=cl_id, thread_ts=cl_meta.get("thread_ts"))
+    try:
+        _auto_push_zero_history_github(repo_root=REPO_ROOT, cl_id=cl_id, thread_ts=cl_meta.get("thread_ts"))
+    except Exception as exc:
+        print(f"[SUBMIT] ⚠️ Post-submit GitHub zero-history push skipped: {exc}", file=sys.stderr)
 
     try:
         from tools.cost_receipt import latest_session_cost_receipt
@@ -1000,42 +1150,102 @@ def _auto_push_zero_history_github(
     remote_url: str = "https://github.com/meRadhey/fde-systems.git",
 ) -> bool:
     """Build single orphan zero-history commit from master^{tree} and force-push to GitHub."""
+    if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("CITC_OFFLINE_MODE") == "1":
+        return True
+
     MAX_RETRIES = 2
     trace_id = f"dapper-{cl_id}-{int(datetime.now(timezone.utc).timestamp())}"
-    rem_res = subprocess.run(["git", "remote", "-v"], cwd=repo_root, capture_output=True, text=True, check=False)
-    remotes = rem_res.stdout or ""
-    remote_name = "origin" if "origin" in remotes else ("github" if "github" in remotes else "origin")
-    if remote_name not in remotes:
-        subprocess.run(["git", "remote", "add", remote_name, remote_url], cwd=repo_root, check=False)
+    env = dict(os.environ)
+    for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        env.pop(var, None)
+    env["GIT_TERMINAL_PROMPT"] = "0"
 
-    short_sha = subprocess.check_output(["git", "rev-parse", "--short", "master"], cwd=repo_root, text=True).strip()
-    local_tree_sha = subprocess.check_output(["git", "rev-parse", "master^{tree}"], cwd=repo_root, text=True).strip()
-    orphan_commit = subprocess.check_output(
-        ["git", "commit-tree", "master^{tree}", "-m", f"sync: master @ {short_sha}"],
-        cwd=repo_root,
-        text=True,
-    ).strip()
-
-    for attempt in range(1, MAX_RETRIES + 1):
-        push_res = subprocess.run(
-            ["git", "push", "--force", remote_name, f"{orphan_commit}:refs/heads/main"],
+    try:
+        rem_res = subprocess.run(
+            ["git", "remote", "-v"],
             cwd=repo_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            timeout=10,
             check=False,
         )
-        if push_res.returncode == 0:
-            ls_res = subprocess.run(
-                ["git", "ls-remote", remote_name, "refs/heads/main"],
+        remotes = rem_res.stdout or ""
+        if "origin" in remotes:
+            remote_name = "origin"
+        elif "github" in remotes:
+            remote_name = "github"
+        elif "public" in remotes:
+            # Already synced via sync_public_github_snapshot in _cmd_submit_locked.
+            return True
+        else:
+            remote_name = "origin"
+            subprocess.run(
+                ["git", "remote", "add", remote_name, remote_url],
                 cwd=repo_root,
+                env=env,
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
-                text=True,
+                timeout=10,
                 check=False,
             )
-            remote_commit = (ls_res.stdout.strip().split()[0]) if ls_res.stdout.strip() else ""
-            if remote_commit == orphan_commit:
-                print(f"[GITHUB] 🟢 Dapper({trace_id}) Zero-history push verified: {remote_commit} (tree {local_tree_sha}).")
-                return True
+
+        short_sha = subprocess.check_output(
+            ["git", "rev-parse", "--short", "master"],
+            cwd=repo_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        local_tree_sha = subprocess.check_output(
+            ["git", "rev-parse", "master^{tree}"],
+            cwd=repo_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+        orphan_commit = subprocess.check_output(
+            ["git", "commit-tree", "master^{tree}", "-m", f"sync: master @ {short_sha}"],
+            cwd=repo_root,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            timeout=10,
+        ).strip()
+
+        for attempt in range(1, MAX_RETRIES + 1):
+            push_res = subprocess.run(
+                ["git", "push", "--force", remote_name, f"{orphan_commit}:refs/heads/main"],
+                cwd=repo_root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            if push_res.returncode == 0:
+                ls_res = subprocess.run(
+                    ["git", "ls-remote", remote_name, "refs/heads/main"],
+                    cwd=repo_root,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                    check=False,
+                )
+                remote_commit = (ls_res.stdout.strip().split()[0]) if ls_res.stdout.strip() else ""
+                if remote_commit == orphan_commit:
+                    print(f"[GITHUB] 🟢 Dapper({trace_id}) Zero-history push verified: {remote_commit} (tree {local_tree_sha}).")
+                    return True
+    except (subprocess.TimeoutExpired, subprocess.SubprocessError, OSError) as exc:
+        print(f"[GITHUB] ⚠️ Dapper({trace_id}) push error: {exc}", file=sys.stderr)
+        local_tree_sha = ""
+        orphan_commit = ""
 
     err_log = repo_root / ".citc" / f"github_push_failure_{cl_id}.json"
     try:
@@ -1053,10 +1263,6 @@ def _auto_push_zero_history_github(
                 indent=2,
             )
         )
-    except Exception:
-        pass
-    try:
-        heal_monorepo(repo_root=repo_root)
     except Exception:
         pass
     try:
@@ -1148,6 +1354,7 @@ def cmd_monarchy(args: argparse.Namespace) -> int:
                 session_title=session_title,
             )
             wt_path = create_workspace(stream_name, repo_root=REPO_ROOT)
+            _sync_worktree_read_receipts(REPO_ROOT, wt_path)
 
             trace_file = getattr(args, "trace_file", None)
             if trace_file == "__AUTO__":

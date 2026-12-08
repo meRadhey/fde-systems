@@ -189,11 +189,17 @@ def _emit_deny(
                     fh.write(json.dumps({"error": str(err)}) + "\n")
             except Exception:
                 pass
+    sys.stderr.write(f"[pre_tool_guard DENY] [{tool_name}] {target}: {deny_reason}\n")
+    sys.stderr.flush()
     print(json.dumps({"decision": "deny", "reason": deny_reason}))
     return 1
 
 
-def check_control_plane_and_read_receipts(rel_in_repo: Path, repo_root: Path) -> tuple[bool, str]:
+def check_control_plane_and_read_receipts(
+    rel_in_repo: Path,
+    repo_root: Path,
+    worktree_root: Path | None = None,
+) -> tuple[bool, str]:
     """Enforce CONTROL_PLANE_FREEZE outside services/ and .citc/ read receipts for tracked files."""
     import re
 
@@ -203,12 +209,23 @@ def check_control_plane_and_read_receipts(rel_in_repo: Path, repo_root: Path) ->
         return True, "Empty relative path"
 
     # 1. Read receipt check for existing tracked files when read_receipts.jsonl is active
-    receipts_file = repo_root / ".citc" / "read_receipts.jsonl"
-    if receipts_file.exists() and (repo_root / rel_in_repo).exists():
+    receipt_candidates = [repo_root / ".citc" / "read_receipts.jsonl"]
+    if worktree_root is not None:
+        receipt_candidates.append(worktree_root / ".citc" / "read_receipts.jsonl")
+    active_receipt_files = [p for p in receipt_candidates if p.exists()]
+    target_exists = (repo_root / rel_in_repo).exists() or (
+        worktree_root is not None and (worktree_root / rel_in_repo).exists()
+    )
+    if active_receipt_files and target_exists:
         try:
-            receipts_text = receipts_file.read_text(encoding="utf-8", errors="ignore")
-            if rel_str not in receipts_text:
-                return False, f"Missing .citc/ read receipt (rg or util/sniper.py) for {rel_str}"
+            combined_text = "\n".join(
+                p.read_text(encoding="utf-8", errors="ignore") for p in active_receipt_files
+            )
+            if rel_str not in combined_text:
+                return False, (
+                    f"Missing .citc/ read receipt for '{rel_str}': "
+                    f"call read_file (StartLine/EndLine <= 200) or rg/util/sniper.py on '{rel_str}' before editing."
+                )
         except Exception as err:
             try:
                 err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
@@ -247,7 +264,11 @@ def check_control_plane_and_read_receipts(rel_in_repo: Path, repo_root: Path) ->
     if re.match(r"^(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)$", unlock_token):
         return True, f"CONTROL_PLANE_FREEZE unlocked via {unlock_token}"
 
-    return False, f"CONTROL_PLANE_FREEZE: Mutation to '{rel_str}' blocked without Monarchy CL unlock metadata (POSTMORTEM-<id> or ROI:<x>h/<y>h)."
+    return False, (
+        f"CONTROL_PLANE_FREEZE: Mutation to '{rel_str}' blocked; "
+        f".citc/active_session.json is missing ROI:<x>h/<y>h or POSTMORTEM-<id> unlock metadata "
+        f"(run: bin/piper cl new 'ROI:4h/1h <desc>' --worktree)."
+    )
 
 
 
@@ -293,6 +314,8 @@ def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
         }
         with open(receipts, "a", encoding="utf-8") as f:
             f.write(json.dumps(entry) + "\n")
+            if wt_root is not None and wt_rel is not None and not wt_rel.startswith(".citc/") and wt_rel != rel_str:
+                f.write(json.dumps({**entry, "target_file": wt_rel}) + "\n")
 
         # Also record worktree-relative receipt inside <worktree_root>/.citc/read_receipts.jsonl
         if wt_root is not None and wt_rel is not None and not wt_rel.startswith(".citc/"):
@@ -301,6 +324,15 @@ def _record_read_receipt(repo_root: Path, target_path: Path) -> None:
             wt_entry = {**entry, "target_file": wt_rel}
             with open(wt_receipts, "a", encoding="utf-8") as wf:
                 wf.write(json.dumps(wt_entry) + "\n")
+        elif wt_root is None and not rel_str.startswith(".citc/"):
+            citc_dir = repo_root / ".citc"
+            if citc_dir.is_dir():
+                for child in citc_dir.iterdir():
+                    if child.is_dir() and child.name.startswith("stream_"):
+                        wt_receipts = child / ".citc" / "read_receipts.jsonl"
+                        wt_receipts.parent.mkdir(parents=True, exist_ok=True)
+                        with open(wt_receipts, "a", encoding="utf-8") as wf:
+                            wf.write(json.dumps(entry) + "\n")
     except Exception:
         pass
 
@@ -491,10 +523,10 @@ def main() -> int:
                     pass
             except BlockingIOError:
                 reason = f"WORKTREE_LOCK_CONTENTION: {stream_id} is locked by another active agent"
-                print(json.dumps({"decision": "deny", "reason": reason}))
-                return 1
+                return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
             inner_rel = Path(*parts[2:])
-            allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root)
+            wt_root = repo_root / ".citc" / stream_id
+            allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root, worktree_root=wt_root)
             if not allowed:
                 return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
         print(json.dumps({"decision": "allow", "reason": "CitC isolated workspace mutation allowed"}))
@@ -524,6 +556,8 @@ def main() -> int:
     deny_reason = (
         f"🚨 SRE INVARIANT BREACH (Valve 0: Monorepo Trunk Protection):\n"
         f"Direct mutation of '{rel_path.as_posix()}' on trunk is strictly prohibited.\n"
+        f"Trunk path '{target_path}' rejected; edit inside CitC worktree path "
+        f"'{repo_root / '.citc' / 'stream_<cl_id>' / rel_path}' instead.\n"
         f"Google Piper protocol mandates:\n"
         f"1. Create an isolated CitC workspace via: bin/piper cl new '<desc>' --worktree\n"
         f"2. Or dispatch the autonomous 1-line loop via: bin/piper do '<service>: <intent>'\n"

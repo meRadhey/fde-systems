@@ -646,6 +646,125 @@ class PreToolGuardTest(unittest.TestCase):
         mock_alert.assert_called_once()
         self.assertIn("tool-call", mock_alert.call_args.kwargs["message"])
 
+    def test_deny_emits_actionable_stderr_for_trunk_vs_worktree(self):
+        """Direct trunk edit DENY must emit actionable worktree vs trunk path on stderr."""
+        payload = {
+            "toolCall": {
+                "name": "edit_file",
+                "args": {"Path": str(REPO_ROOT / "services" / "vqlake" / "whatsapp_daemon.py")},
+            }
+        }
+        res = subprocess.run(
+            [sys.executable, str(GUARD_SCRIPT)],
+            input=json.dumps(payload),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("services/vqlake/whatsapp_daemon.py", res.stderr)
+        self.assertIn(".citc/stream_", res.stderr)
+
+    def test_deny_emits_actionable_stderr_for_missing_read_receipt(self):
+        """Missing read receipt DENY must emit actionable read_file guidance on stderr."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            target = tmp_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("print('trunk')\n", encoding="utf-8")
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text("", encoding="utf-8")
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"unlock_metadata": "ROI:4h/1h"}), encoding="utf-8"
+            )
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "whatsapp_daemon.py")},
+                }
+            }
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("read_file", res.stderr)
+            self.assertIn("services/vqlake/whatsapp_daemon.py", res.stderr)
+
+    def test_deny_emits_actionable_stderr_for_missing_roi_postmortem(self):
+        """Control-plane freeze DENY must emit ROI:/POSTMORTEM- guidance on stderr."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(tmp_root / ".citc" / "stream_cl_123" / "bin" / "piper")},
+                }
+            }
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("CONTROL_PLANE_FREEZE", res.stderr)
+            self.assertIn("ROI:", res.stderr)
+            self.assertIn("POSTMORTEM-", res.stderr)
+
+    def test_trunk_read_auto_syncs_worktree_read_receipts(self):
+        """read_file on trunk must auto-sync receipt into existing .citc/stream_* worktrees."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            wt_root = tmp_root / ".citc" / "stream_cl_123"
+            (wt_root / "services" / "vqlake").mkdir(parents=True)
+            target = tmp_root / "services" / "vqlake" / "whatsapp_daemon.py"
+            target.parent.mkdir(parents=True)
+            target.write_text("print('ok')\n", encoding="utf-8")
+            (wt_root / "services" / "vqlake" / "whatsapp_daemon.py").write_text("print('ok')\n", encoding="utf-8")
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            read_payload = {
+                "toolCall": {
+                    "name": "read_file",
+                    "args": {"Path": str(target), "StartLine": 1, "EndLine": 1},
+                }
+            }
+            res_read = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(read_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+            )
+            self.assertEqual(res_read.returncode, 0, res_read.stderr)
+            wt_receipts = wt_root / ".citc" / "read_receipts.jsonl"
+            self.assertTrue(wt_receipts.exists(), "Expected auto-synced worktree read_receipts.jsonl")
+            records = [json.loads(ln) for ln in wt_receipts.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertTrue(
+                any(r.get("target_file") == "services/vqlake/whatsapp_daemon.py" for r in records),
+                f"Expected synced receipt in {records}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
