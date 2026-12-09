@@ -1208,3 +1208,19 @@ class LifeOpsManifestAndBootstrapTest(unittest.TestCase):
                 self.assertEqual(code_lin, 2)
                 self.assertEqual(receipt_lin["status"], "LINEAGE_DEGRADED_FAIL_CLOSED")
 
+
+
+def test_life_ops_headless_cdp_bootstrap() -> None:
+    from services.life_ops.cdp_bootstrap import ensure_headless_cdp
+
+    captured = []
+    ensure_headless_cdp(port=9222, runner=lambda cmd: captured.append(cmd))
+    assert captured == [[
+        "open",
+        "-a",
+        "Google Chrome",
+        "--args",
+        "--headless",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=.citc/cdp_life_ops",
+    ]]

@@ -146,3 +146,19 @@ class TestVQLakeService(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
+
+
+def test_vqlake_headless_cdp_bootstrap() -> None:
+    from services.vqlake.cdp_bootstrap import ensure_headless_cdp
+
+    captured = []
+    ensure_headless_cdp(port=9222, runner=lambda cmd: captured.append(cmd))
+    assert captured == [[
+        "open",
+        "-a",
+        "Google Chrome",
+        "--args",
+        "--headless",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=.citc/cdp_vqlake",
+    ]]

@@ -16,6 +16,7 @@ py_library(
     name = "ledger_reconciliation",
     srcs = ["ledger_reconciliation.py"],
     deps = [
+        "//net",
         "//util:currency",
     ],
 )

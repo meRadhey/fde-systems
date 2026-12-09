@@ -13,6 +13,7 @@ py_library(
     deps = [
         ":models",
         "//base",
+        "//net",
     ],
 )
 

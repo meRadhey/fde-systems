@@ -5,6 +5,7 @@ py_library(
     srcs = [
         "__init__.py",
         "buylead_filter.py",
+        "cdp_bootstrap.py",
         "intent_scorer.py",
         "lead_sink.py",
         "models.py",
@@ -13,6 +14,7 @@ py_library(
     ],
     deps = [
         "//base",
+        "//net",
         "//util",
     ],
 )

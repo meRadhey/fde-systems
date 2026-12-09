@@ -1241,3 +1241,19 @@ def test_slack_watchdog_drift_alerting_against_golden_portfolio():
     assert "1,845,000.00" in rendered
     assert "Portfolio Drift & Guardrail Alerts" in rendered
     assert "ALLOCATION_DRIFT: SELL MUTUAL_FUND" in rendered
+
+
+def test_portfolio_headless_cdp_bootstrap() -> None:
+    from services.portfolio.cdp_bootstrap import ensure_headless_cdp
+
+    captured = []
+    ensure_headless_cdp(port=9222, runner=lambda cmd: captured.append(cmd))
+    assert captured == [[
+        "open",
+        "-a",
+        "Google Chrome",
+        "--args",
+        "--headless",
+        "--remote-debugging-port=9222",
+        "--user-data-dir=.citc/cdp_portfolio",
+    ]]
