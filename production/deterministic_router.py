@@ -1,11 +1,22 @@
-"""Single Orchestrator Pipeline: Deterministic Router & Zero-Skip Checkpoint Contract."""
+"""Single Orchestrator Pipeline: Deterministic 4-Bucket Router & Zero-Skip Checkpoint Contract."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import List, Literal
 
-TaskKind = Literal["research", "unknown", "code", "feature", "fix"]
+TaskKind = Literal[
+    "research",
+    "unknown",
+    "cdp_scrape",
+    "media_3d_build",
+    "code_build",
+    "code",
+    "feature",
+    "fix",
+    "submit_only",
+    "heal",
+]
 
 CODE_PIPELINE: tuple[str, ...] = (
     "intent_lock",
@@ -23,25 +34,69 @@ RESEARCH_PIPELINE: tuple[str, ...] = (
     "research_evidence_gate",
 )
 
+CDP_SCRAPE_PIPELINE: tuple[str, ...] = (
+    "intent_lock",
+    "ground_truth_rg",
+    "cdp_fetch_network_only",
+    "research_evidence_gate",
+)
+
+SUBMIT_ONLY_PIPELINE: tuple[str, ...] = (
+    "intent_lock",
+    "presubmit_exit_0",
+    "piper_submit",
+)
+
+HEAL_PIPELINE: tuple[str, ...] = (
+    "headless_healer_worktree",
+    "presubmit_exit_0",
+    "same_thread_ts_green",
+)
+
 
 @dataclass(frozen=True)
 class RouteDecision:
     """Deterministic routing output for a single task."""
 
-    lane: Literal["researcher", "builder"]
+    lane: Literal["researcher", "cdp_agent", "builder", "submitter", "healer"]
     model: Literal["flash_lite", "flash"]
     required_checkpoints: tuple[str, ...]
 
 
-def route_task(task_kind: TaskKind, intent_locked: bool, rg_verified: bool) -> tuple[int, RouteDecision | None]:
-    """Routes task deterministically; returns Exit 1 if intent or rg is unlocked."""
+def route_task(
+    task_kind: TaskKind,
+    intent_locked: bool,
+    rg_verified: bool,
+    dom_ui_used: bool = False,
+) -> tuple[int, RouteDecision | None]:
+    """Routes task deterministically; returns Exit 1 if intent/rg unlocked or DOM UI used."""
     if not intent_locked or not rg_verified:
         return 1, None
+    if task_kind == "cdp_scrape":
+        if dom_ui_used:
+            return 1, None
+        return 0, RouteDecision(
+            lane="cdp_agent",
+            model="flash",
+            required_checkpoints=CDP_SCRAPE_PIPELINE,
+        )
     if task_kind in ("research", "unknown"):
         return 0, RouteDecision(
             lane="researcher",
             model="flash_lite",
             required_checkpoints=RESEARCH_PIPELINE,
+        )
+    if task_kind == "submit_only":
+        return 0, RouteDecision(
+            lane="submitter",
+            model="flash_lite",
+            required_checkpoints=SUBMIT_ONLY_PIPELINE,
+        )
+    if task_kind == "heal":
+        return 0, RouteDecision(
+            lane="healer",
+            model="flash_lite",
+            required_checkpoints=HEAL_PIPELINE,
         )
     return 0, RouteDecision(
         lane="builder",
