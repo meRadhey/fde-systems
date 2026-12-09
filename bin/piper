@@ -966,6 +966,20 @@ def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
         for svc in impacted_services:
             print(f"[SUBMIT] 🚀 [RAPID CANARY GATE] Triggering autonomous Push-on-Green canary for services/{svc}...")
             rapid_receipt = run_canary_pipeline(svc, repo_root=REPO_ROOT)
+            if rapid_receipt.passed:
+                try:
+                    from production.cloud_run_deploy_gate import CloudRunFreeTierSpec, build_free_tier_deploy_cmd
+                    _spec = CloudRunFreeTierSpec(
+                        service=svc,
+                        project=os.environ.get("CLOUDSDK_CORE_PROJECT", "gen-lang-client-0538492463"),
+                    )
+                    _gcloud_cmd = build_free_tier_deploy_cmd(_spec, f"gcr.io/{_spec.project}/{svc}:latest")
+                    if os.environ.get("FDE_GCLOUD_AUTO_DEPLOY") == "1":
+                        subprocess.run(_gcloud_cmd, check=False)
+                    else:
+                        print(f"[GCLOUD-CANARY-SYNC] Ready (free-tier min=0,max=1): {' '.join(_gcloud_cmd)}")
+                except Exception as _exc:
+                    print(f"[GCLOUD-CANARY-SYNC] ⚠️ Skipped: {_exc}", file=sys.stderr)
             if not rapid_receipt.passed:
                 err_msg = rapid_receipt.error_message or f"Rapid canary health probe failed on services/{svc}"
                 print(f"[SUBMIT] ❌ Rapid canary probe failed on services/{svc}! Triggering Google SRE Automated Rollback Protocol.", file=sys.stderr)
