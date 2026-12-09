@@ -342,6 +342,7 @@ def _dispatch_healer_alert(
       with single-dedup @tuli U0AE2LJRVME failover DM).
     Non-life_ops services route to existing monorepo MetaScuba handler unchanged.
     """
+    EXIT_1_SHOUT_CHANNEL = "C0AK4JKSM6K"  # #fde-piper-exit-1-shout
     is_life_ops = (
         service_name in ("life_ops", "services/life_ops")
         or service_name.endswith("life_ops")
