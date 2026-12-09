@@ -153,3 +153,23 @@ def test_verify_ground_truth_interactive_resolves_ambiguity(tmp_path: Path) -> N
             "bhai please kardo na", repo_root=tmp_path, interactive=True
         )
     assert receipt.exit_code == 0
+
+
+def test_query_prebaked_index_deterministic() -> None:
+    from util.sniper import query_prebaked_index
+
+    vocab = {
+        "cdp": [10, 0, 0],
+        "chrome": [8, 2, 0],
+        "ledger": [0, 10, 0],
+        "tax": [0, 0, 10],
+    }
+    docs = {
+        "g3doc/cdp.md": [12, 1, 0],
+        "g3doc/ledger.md": [0, 11, 0],
+        "g3doc/tax.md": [0, 0, 12],
+    }
+    res = query_prebaked_index("cdp chrome", vocab=vocab, doc_vectors=docs, top_k=2)
+    assert res[0][0] == "g3doc/cdp.md"
+    assert res[0][1] > res[1][1]
+    assert query_prebaked_index("unknown_token", vocab=vocab, doc_vectors=docs) == []

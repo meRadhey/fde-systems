@@ -373,3 +373,22 @@ def verify_ground_truth(
             refined = f"{raw_intent} {' '.join(answers)}".strip()
             receipt = sniper_lock(refined, repo_root=root)
     return receipt
+
+
+def query_prebaked_index(
+    query: str,
+    vocab: Dict[str, List[int]],
+    doc_vectors: Dict[str, List[int]],
+    top_k: int = 3,
+) -> List[Tuple[str, int]]:
+    """Deterministic 7-line Int8 pre-baked embedding query loop (zero ML runtime)."""
+    tokens = [t for t in re.findall(r"[a-z0-9_]+", query.lower()) if t in vocab]
+    if not tokens or not doc_vectors:
+        return []
+    dim = len(next(iter(doc_vectors.values())))
+    q_vec = [0] * dim
+    for tok in tokens:
+        for i, val in enumerate(vocab[tok]):
+            q_vec[i] += val
+    scored = [(doc_id, sum(q * d for q, d in zip(q_vec, vec))) for doc_id, vec in doc_vectors.items()]
+    return sorted(scored, key=lambda x: (-x[1], x[0]))[:top_k]
