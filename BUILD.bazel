@@ -1,0 +1,14 @@
+load("@rules_oci//oci:defs.bzl", "oci_image")
+
+package(default_visibility = ["//visibility:private"])
+
+oci_image(
+    name = "fde_runtime_image",
+    architecture = "amd64",
+    entrypoint = [
+        "python3",
+        "-m",
+        "production.deterministic_router",
+    ],
+    os = "linux",
+)
