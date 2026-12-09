@@ -84,6 +84,26 @@ def CheckPortfolioCIOAndHooks(workspace_root):
             if not (root / rel_path).exists():
                 errors.append(f"HOOK_MISSING: Required hook missing on disk: {rel_path}")
 
+    guard_script = root / ".agents" / "scripts" / "pre_tool_guard.py"
+    if guard_script.is_file():
+        try:
+            probe_payload = json.dumps({
+                "toolCall": {"name": "read_file", "args": {"Path": "PRESUBMIT.py", "StartLine": 1, "EndLine": 10}}
+            })
+            res = subprocess.run(
+                [sys.executable, str(guard_script)],
+                input=probe_payload,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                cwd=workspace_root,
+            )
+            out_json = json.loads(res.stdout.strip().splitlines()[-1]) if res.stdout.strip() else {}
+            if out_json.get("decision") not in {"allow", "deny", "ask", "force_ask"}:
+                errors.append(f"HOOK_CONTRACT_FAIL: pre_tool_guard.py invalid decision JSON: {res.stdout!r}")
+        except Exception as exc:
+            errors.append(f"HOOK_CONTRACT_ERROR: pre_tool_guard.py probe failed: {exc}")
+
     for scan_dir_name in ("services", "production", "base", "net", "util"):
         scan_dir = root / scan_dir_name
         if not scan_dir.is_dir():
