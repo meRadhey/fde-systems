@@ -696,6 +696,52 @@ def _run_presubmit_gates(workspace_root):
     print("[PRESUBMIT] Running Deterministic Service Contract Gate...")
     errors.extend(CheckDeterministicServiceContract(workspace_root))
 
+    def CheckGoldenRouterAndG3docParity(workspace_root: str) -> List[str]:
+        """Runs golden 0/1 router evals on skill/router changes and warns on public service symbol drift."""
+        errors: List[str] = []
+        status_proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=workspace_root,
+            capture_output=True,
+            text=True,
+        )
+        if status_proc.returncode != 0:
+            return errors
+
+        changed = [line[3:].strip() for line in status_proc.stdout.splitlines() if len(line) > 3]
+        if any(p.startswith(".agents/skills/") or p == "production/deterministic_router.py" for p in changed):
+            eval_proc = subprocess.run(
+                [sys.executable, "-m", "pytest", "--disable-socket", "production/deterministic_router_test.py"],
+                cwd=workspace_root,
+                capture_output=True,
+                text=True,
+            )
+            if eval_proc.returncode != 0:
+                errors.append(f"GOLDEN_EVAL_FAIL: deterministic_router_test.py failed:\n{eval_proc.stdout}\n{eval_proc.stderr}")
+
+        g3doc_touched = any(p.startswith("g3doc/") for p in changed)
+        svc_py_changed = [
+            p for p in changed if p.startswith("services/") and p.endswith(".py") and not p.endswith("_test.py")
+        ]
+        if svc_py_changed and not g3doc_touched:
+            diff_proc = subprocess.run(
+                ["git", "diff", "-U0", "--", *svc_py_changed],
+                cwd=workspace_root,
+                capture_output=True,
+                text=True,
+            )
+            public_def = re.search(r"^\+(?:def|class)\s+[A-Za-z][A-Za-z0-9_]*", diff_proc.stdout, re.MULTILINE)
+            if public_def:
+                print(
+                    f"[PRESUBMIT] ⚠️ G3DOC_PARITY_WARN: Public symbol changed in {svc_py_changed[0]} without g3doc/ update.",
+                    file=sys.stderr,
+                )
+        return errors
+
+
+    print("[PRESUBMIT] Running Golden Router Eval & g3doc Parity Gate...")
+    errors.extend(CheckGoldenRouterAndG3docParity(workspace_root))
+
     print("[PRESUBMIT] 5/5 Running Hermetic Unit Test Battery...")
     errors.extend(CheckHermeticTests(workspace_root))
 
