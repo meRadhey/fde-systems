@@ -166,6 +166,34 @@ def locate_target_file(
             except Exception:
                 pass
 
+    if not candidate_scores and (repo_root / "bazel-bin").is_dir():
+        for kw in keywords[:3]:
+            try:
+                proc = subprocess.run(
+                    [rg_bin, "--no-ignore", "-n", "-i", "--max-count", "50", kw, str(repo_root / "bazel-bin"), "--glob", "*.py"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode == 0 and proc.stdout:
+                    for line in proc.stdout.splitlines()[:50]:
+                        parts = line.split(":", 2)
+                        if len(parts) >= 2 and parts[0].endswith(".py"):
+                            fpath = Path(parts[0])
+                            try:
+                                lineno = int(parts[1])
+                            except ValueError:
+                                lineno = 1
+                            candidate_scores[fpath] = candidate_scores.get(fpath, 0) + 1
+                            if fpath not in evidence_map:
+                                evidence_map[fpath] = []
+                            if len(evidence_map[fpath]) < 4:
+                                evidence_map[fpath].append(f"{fpath.name}:{lineno}: {parts[2].strip() if len(parts) > 2 else ''}")
+                            if fpath not in line_map:
+                                line_map[fpath] = (lineno, lineno + 10)
+            except Exception:
+                pass
+
     if not candidate_scores:
         return None, None, None, []
 
