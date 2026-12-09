@@ -8,12 +8,12 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `fd8b64f`  
-> **Synced At:** `2026-12-06 15:29:06 IST` (`2026-12-06T09:59:06Z`)  
+> **Live Master SHA:** `42815db`  
+> **Synced At:** `2026-12-10 02:04:49 IST` (`2026-12-09T20:34:49Z`)  
 > **Archetype:** `C: Transactional Core`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `d35804e782633fe401462d8aca9101fa00fff91cb23750d4b60ec27956874919`  
-> **Google Drive Mirror:** `<GOOGLE_DRIVE_MIRROR>/FDE-Systems/portfolio/portfolio_master_runbook_sre_architecture.md`
+> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/portfolio/portfolio_master_runbook_sre_architecture.md`
 <!-- NOTEBOOK_DRIVE_SYNC_END -->
 
 ## 1. Subsystem Overview & Core Mission

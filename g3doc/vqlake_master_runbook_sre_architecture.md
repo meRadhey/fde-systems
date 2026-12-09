@@ -8,12 +8,12 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `0c290c5`  
-> **Synced At:** `2026-12-06 15:48:35 IST` (`2026-12-06T10:18:35Z`)  
+> **Live Master SHA:** `42815db`  
+> **Synced At:** `2026-12-10 02:04:49 IST` (`2026-12-09T20:34:49Z`)  
 > **Archetype:** `B: Signal/Pattern Engine`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `98d0d37ff2d6f7c26ac549c147121f287c332df70741684b535d0321ab49e205`  
-> **Google Drive Mirror:** `<GOOGLE_DRIVE_MIRROR>/FDE-Systems/vqlake/vqlake_master_runbook_sre_architecture.md`
+> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/vqlake/vqlake_master_runbook_sre_architecture.md`
 <!-- NOTEBOOK_DRIVE_SYNC_END -->
 
 ## 1. Subsystem Overview & Core Mission
