@@ -1,5 +1,7 @@
 """Hermetic unit tests for net.slack_socket_listener."""
 
+from unittest.mock import MagicMock, patch
+
 from net.slack_socket_listener import (
     ALLOWED_USER_ID,
     EXIT_1_SHOUT_CHANNEL,
@@ -9,6 +11,7 @@ from net.slack_socket_listener import (
     handle_block_action,
     is_authorized_user,
     route_piper_command,
+    run_socket_mode,
 )
 
 
@@ -65,3 +68,36 @@ def test_handle_app_mention_strips_mention_and_blocks_stranger() -> None:
         dedup=cache,
     ) == 0
     assert called == [["bin/piper", "tap"]]
+
+
+def test_run_socket_mode_prefers_lifeops_and_master_secrets(monkeypatch) -> None:
+    monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
+    secrets = {
+        "LIFEOPS_SLACK_APP_TOKEN": "dummy-lifeops-app-token",
+        "SLACK_MASTER_BOT_TOKEN": "dummy-master-bot-token",
+    }
+    fake_sm_instance = MagicMock()
+    fake_sm_instance.socket_mode_request_listeners = []
+    fake_sm_cls = MagicMock(return_value=fake_sm_instance)
+    fake_web_cls = MagicMock(return_value="web-client")
+    fake_event_instance = MagicMock()
+    with (
+        patch("net.slack_socket_listener.get_secret", side_effect=lambda k: secrets.get(k)),
+        patch("slack_sdk.socket_mode.SocketModeClient", fake_sm_cls),
+        patch("slack_sdk.web.WebClient", fake_web_cls),
+        patch("threading.Event", return_value=fake_event_instance),
+    ):
+        rc = run_socket_mode()
+    assert rc == 0
+    fake_web_cls.assert_called_once_with(token="dummy-master-bot-token")
+    fake_sm_cls.assert_called_once_with(app_token="dummy-lifeops-app-token", web_client="web-client")
+    fake_sm_instance.connect.assert_called_once_with()
+    fake_event_instance.wait.assert_called_once_with()
+
+
+def test_run_socket_mode_returns_1_when_tokens_missing(monkeypatch) -> None:
+    monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    with patch("net.slack_socket_listener.get_secret", return_value=None):
+        assert run_socket_mode() == 1

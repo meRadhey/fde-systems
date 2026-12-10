@@ -110,8 +110,8 @@ def run_socket_mode() -> int:
     from slack_sdk.socket_mode.response import SocketModeResponse
     from slack_sdk.web import WebClient
 
-    app_token = os.environ.get("SLACK_APP_TOKEN") or get_secret("SLACK_APP_TOKEN")
-    bot_token = os.environ.get("SLACK_BOT_TOKEN") or get_secret("SLACK_BOT_TOKEN")
+    app_token = get_secret("LIFEOPS_SLACK_APP_TOKEN") or os.environ.get("SLACK_APP_TOKEN") or get_secret("SLACK_APP_TOKEN")
+    bot_token = get_secret("SLACK_MASTER_BOT_TOKEN") or os.environ.get("SLACK_BOT_TOKEN") or get_secret("SLACK_BOT_TOKEN")
     if not app_token or not bot_token:
         return 1
 
