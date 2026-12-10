@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
+import time
 from collections import OrderedDict
 from typing import Any, Callable, Optional
+from urllib.error import URLError
 
 from base.keychain_vault import get_secret
 from net.slack_master import get_master_tokens
@@ -50,6 +53,7 @@ def route_piper_command(
     command: str,
     user_id: str,
     runner: Optional[Callable[[list[str]], int]] = None,
+    reply_fn: Optional[Callable[[str], Any]] = None,
 ) -> int:
     """Routes authorized Slack commands to bin/piper; rejects unauthorized callers."""
     if not is_authorized_user(user_id):
@@ -59,8 +63,14 @@ def route_piper_command(
         return 1
     argv = ["bin/piper"] + cmd.split()
     if runner is not None:
-        return runner(argv)
-    proc = subprocess.run(argv, check=False)
+        rc = runner(argv)
+        if reply_fn is not None:
+            reply_fn(f"Exit {rc}:\n``````")
+        return rc
+    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if reply_fn is not None:
+        output = (proc.stdout or proc.stderr or "").strip()[:1500]
+        reply_fn(f"Exit {proc.returncode}:\n```{output}```")
     return proc.returncode
 
 
@@ -68,6 +78,7 @@ def handle_block_action(
     payload: dict[str, Any],
     runner: Optional[Callable[[list[str]], int]] = None,
     dedup: Optional[DedupCache] = None,
+    reply_fn: Optional[Callable[[str], Any]] = None,
 ) -> int:
     """Handles Slack interactive button clicks (block_actions) with auth + dedup."""
     user_id = str((payload.get("user") or {}).get("id", ""))
@@ -83,13 +94,14 @@ def handle_block_action(
     cache = dedup if dedup is not None else _DEFAULT_DEDUP
     if cache.seen_or_add(compute_dedup_key(event_id, user_id, cmd)):
         return 0
-    return route_piper_command(cmd, user_id, runner=runner)
+    return route_piper_command(cmd, user_id, runner=runner, reply_fn=reply_fn)
 
 
 def handle_app_mention(
     event: dict[str, Any],
     runner: Optional[Callable[[list[str]], int]] = None,
     dedup: Optional[DedupCache] = None,
+    reply_fn: Optional[Callable[[str], Any]] = None,
 ) -> int:
     """Handles @Piper mentions or DM commands with auth + dedup."""
     user_id = str(event.get("user", ""))
@@ -101,7 +113,7 @@ def handle_app_mention(
     cache = dedup if dedup is not None else _DEFAULT_DEDUP
     if cache.seen_or_add(compute_dedup_key(event_id, user_id, text)):
         return 0
-    return route_piper_command(text, user_id, runner=runner)
+    return route_piper_command(text, user_id, runner=runner, reply_fn=reply_fn)
 
 
 def run_socket_mode() -> int:
@@ -127,19 +139,47 @@ def run_socket_mode() -> int:
     if not app_token or not bot_token:
         return 1
 
-    client = SocketModeClient(app_token=app_token, web_client=WebClient(token=bot_token))
+    web_client = WebClient(token=bot_token)
+    client = SocketModeClient(app_token=app_token, web_client=web_client)
+
+    def _make_reply_fn(channel: Optional[str], thread_ts: Optional[str]) -> Optional[Callable[[str], Any]]:
+        if not channel:
+            return None
+
+        def _reply(text: str) -> Any:
+            return web_client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=text)
+
+        return _reply
 
     def _process(sm_client: SocketModeClient, req: SocketModeRequest) -> None:
         sm_client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
         if req.type == "interactive":
-            handle_block_action(req.payload)
+            payload = req.payload or {}
+            container = payload.get("container") or {}
+            message = payload.get("message") or {}
+            channel = (payload.get("channel") or {}).get("id") or container.get("channel_id")
+            thread_ts = (
+                message.get("thread_ts")
+                or message.get("ts")
+                or container.get("thread_ts")
+                or container.get("message_ts")
+            )
+            handle_block_action(payload, reply_fn=_make_reply_fn(channel, thread_ts))
         elif req.type == "events_api":
             ev = (req.payload or {}).get("event") or {}
             if ev.get("type") in ("app_mention", "message"):
-                handle_app_mention(ev)
+                channel = ev.get("channel")
+                thread_ts = ev.get("thread_ts") or ev.get("ts")
+                handle_app_mention(ev, reply_fn=_make_reply_fn(channel, thread_ts))
 
     client.socket_mode_request_listeners.append(_process)
-    client.connect()
+    while True:
+        try:
+            client.connect()
+            break
+        except (OSError, URLError) as exc:
+            print(f"[slack_socket_listener] connect failed ({exc}); retrying in 5s", file=sys.stderr)
+            time.sleep(5)
     from threading import Event
     Event().wait()
     return 0
