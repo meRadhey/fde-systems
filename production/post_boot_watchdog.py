@@ -5,7 +5,8 @@
 Checks after boot / LaunchAgent load:
 1. DisplayLinkUserAgent (`pgrep -x DisplayLinkUserAgent`); if down, attempts
    `open -a "DisplayLink Manager"` and re-checks (bounded by MAX_RETRIES=2).
-2. Tailscale daemon (`tailscale status --peers=false`, exit 0).
+2. Tailscale daemon (`tailscale status --peers=false`, exit 0); if down, attempts
+   `open -a Tailscale` and `tailscale up` and re-checks (bounded by MAX_RETRIES=2).
 3. Termius / SSH listener (`127.0.0.1:22` TCP reachability).
 
 If all pass -> Exit 0.
@@ -131,8 +132,9 @@ def check_displaylink(
 
 def check_tailscale(
     cmd_runner: Optional[Callable[..., Any]] = None,
+    revive_wait_seconds: float = DEFAULT_REVIVE_WAIT_SECONDS,
 ) -> CheckResult:
-    """Checks Tailscale daemon readiness via `tailscale status --peers=false`."""
+    """Checks Tailscale daemon readiness and attempts auto-revive if down."""
     runner = cmd_runner or _run_subprocess
     try:
         res = runner(["tailscale", "status", "--peers=false"])
@@ -140,10 +142,39 @@ def check_tailscale(
         return CheckResult(name="tailscale", ok=False, detail=f"tailscale invocation failed: {exc}")
 
     if res.returncode == 0:
-        return CheckResult(name="tailscale", ok=True, detail="tailscale status exit 0")
+        return CheckResult(name="tailscale", ok=True, revived=False, detail="tailscale status exit 0")
 
     err_msg = (res.stderr or res.stdout or f"exit {res.returncode}").strip()
-    return CheckResult(name="tailscale", ok=False, detail=f"tailscale status failed: {err_msg}")
+    for _ in range(MAX_RETRIES):
+        try:
+            runner(["open", "-a", "Tailscale"])
+            runner(["tailscale", "up"])
+        except OSError as exc:
+            return CheckResult(name="tailscale", ok=False, detail=f"tailscale revive failed: {exc}")
+
+        if revive_wait_seconds > 0:
+            time.sleep(revive_wait_seconds)
+
+        try:
+            recheck = runner(["tailscale", "status", "--peers=false"])
+        except OSError as exc:
+            return CheckResult(name="tailscale", ok=False, detail=f"tailscale recheck failed: {exc}")
+
+        if recheck.returncode == 0:
+            return CheckResult(
+                name="tailscale",
+                ok=True,
+                revived=True,
+                detail="Tailscale auto-revived via open -a Tailscale && tailscale up",
+            )
+        err_msg = (recheck.stderr or recheck.stdout or f"exit {recheck.returncode}").strip()
+
+    return CheckResult(
+        name="tailscale",
+        ok=False,
+        revived=False,
+        detail=f"tailscale status failed after revive attempt: {err_msg}",
+    )
 
 
 def check_termius_ssh(
@@ -257,7 +288,7 @@ def run_post_boot_watchdog(
 
     checks = [
         check_displaylink(cmd_runner=cmd_runner, revive_wait_seconds=revive_wait_seconds),
-        check_tailscale(cmd_runner=cmd_runner),
+        check_tailscale(cmd_runner=cmd_runner, revive_wait_seconds=revive_wait_seconds),
         check_termius_ssh(socket_factory=socket_factory),
     ]
     for chk in checks:
@@ -321,7 +352,7 @@ def main(
         "--revive-wait",
         type=float,
         default=DEFAULT_REVIVE_WAIT_SECONDS,
-        help="Seconds to wait after DisplayLink Manager open -a before re-checking",
+        help="Seconds to wait after revive command before re-checking",
     )
     parser.add_argument("--json", action="store_true", help="Emit JSON receipt to stdout")
     args = parser.parse_args(argv)

@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from production.post_boot_watchdog import (
+    MAX_RETRIES,
+    check_tailscale,
     main,
     run_post_boot_watchdog,
 )
@@ -111,6 +113,8 @@ def test_tailscale_and_ssh_down_shouts_slack_and_triggers_healer_returns_one(
             return _proc(0, stdout="1234\n")
         if cmd == ["tailscale", "status", "--peers=false"]:
             return _proc(1, stderr="Tailscale is stopped.")
+        if cmd in (["open", "-a", "Tailscale"], ["tailscale", "up"]):
+            return _proc(0)
         raise AssertionError(f"Unexpected command: {cmd}")
 
     def failing_socket(*_args: object, **_kwargs: object) -> None:
@@ -194,6 +198,104 @@ def test_launch_agent_plist_is_valid() -> None:
     assert data["Label"] == "com.fde.post.boot.watchdog"
     assert data["RunAtLoad"] is True
     prog_args = data["ProgramArguments"]
+    assert len(prog_args) > 0
     assert "-m" in prog_args
     assert "production.post_boot_watchdog" in prog_args
+
+
+def test_tailscale_down_auto_revived_passes_with_sleep_and_revived_true(tmp_path: Path) -> None:
+    """When tailscale status fails initially, check_tailscale revives via open+up, sleeps, rechecks, returns revived=True."""
+    commands: list[list[str]] = []
+    status_calls = 0
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        nonlocal status_calls
+        commands.append(cmd)
+        if cmd == ["pgrep", "-x", "DisplayLinkUserAgent"]:
+            return _proc(0, stdout="1234\n")
+        if cmd == ["tailscale", "status", "--peers=false"]:
+            status_calls += 1
+            return _proc(1, stderr="Tailscale is stopped.") if status_calls == 1 else _proc(0, stdout="100.64.0.1\n")
+        if cmd in (["open", "-a", "Tailscale"], ["tailscale", "up"]):
+            return _proc(0)
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    fake_conn = MagicMock()
+    fake_conn.__enter__.return_value = fake_conn
+    fake_conn.__exit__.return_value = False
+    sock_factory = MagicMock(return_value=fake_conn)
+    alert_mock = MagicMock()
+    healer_mock = MagicMock()
+
+    with patch("production.post_boot_watchdog.time.sleep") as mock_sleep:
+        exit_code, receipt = run_post_boot_watchdog(
+            repo_root=tmp_path,
+            cmd_runner=fake_run,
+            socket_factory=sock_factory,
+            alert_sender=alert_mock,
+            healer_runner=healer_mock,
+            revive_wait_seconds=1.5,
+        )
+
+    assert exit_code == 0
+    assert status_calls == 2
+    assert commands.count(["open", "-a", "Tailscale"]) == 1
+    assert commands.count(["tailscale", "up"]) == 1
+    mock_sleep.assert_called_once_with(1.5)
+    ts_check = next(c for c in receipt.checks if c.name == "tailscale")
+    assert ts_check.ok is True
+    assert ts_check.revived is True
+    assert alert_mock.call_count == 0
+    assert healer_mock.call_count == 0
+
+
+def test_tailscale_still_down_after_max_retries_returns_failed(tmp_path: Path) -> None:
+    """When tailscale status stays failing after MAX_RETRIES=2 revive attempts, returns ok=False and exits 1."""
+    commands: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: object) -> SimpleNamespace:
+        commands.append(cmd)
+        if cmd == ["pgrep", "-x", "DisplayLinkUserAgent"]:
+            return _proc(0, stdout="1234\n")
+        if cmd == ["tailscale", "status", "--peers=false"]:
+            return _proc(1, stderr="Tailscale is stopped.")
+        if cmd in (["open", "-a", "Tailscale"], ["tailscale", "up"]):
+            return _proc(0)
+        raise AssertionError(f"Unexpected command: {cmd}")
+
+    with patch("production.post_boot_watchdog.time.sleep") as mock_sleep:
+        ts_result = check_tailscale(cmd_runner=fake_run, revive_wait_seconds=2.5)
+
+    assert ts_result.name == "tailscale"
+    assert ts_result.ok is False
+    assert ts_result.revived is False
+    assert commands.count(["tailscale", "status", "--peers=false"]) == 1 + MAX_RETRIES
+    assert commands.count(["open", "-a", "Tailscale"]) == MAX_RETRIES
+    assert commands.count(["tailscale", "up"]) == MAX_RETRIES
+    assert mock_sleep.call_count == MAX_RETRIES
+    mock_sleep.assert_called_with(2.5)
+
+    commands.clear()
+    fake_conn = MagicMock()
+    fake_conn.__enter__.return_value = fake_conn
+    fake_conn.__exit__.return_value = False
+    sock_factory = MagicMock(return_value=fake_conn)
+    alert_mock = MagicMock(return_value=True)
+    healer_mock = MagicMock(return_value=True)
+
+    with patch("production.post_boot_watchdog.time.sleep"):
+        exit_code, receipt = run_post_boot_watchdog(
+            repo_root=tmp_path,
+            cmd_runner=fake_run,
+            socket_factory=sock_factory,
+            alert_sender=alert_mock,
+            healer_runner=healer_mock,
+            revive_wait_seconds=1.0,
+        )
+
+    assert exit_code == 1
+    ts_check = next(c for c in receipt.checks if c.name == "tailscale")
+    assert ts_check.ok is False
+    assert alert_mock.call_count == 1
+    assert healer_mock.call_count == 1
 
