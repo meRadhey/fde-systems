@@ -70,12 +70,13 @@ def test_handle_app_mention_strips_mention_and_blocks_stranger() -> None:
     assert called == [["bin/piper", "tap"]]
 
 
-def test_run_socket_mode_prefers_lifeops_and_master_secrets(monkeypatch) -> None:
+def test_run_socket_mode_prefers_master_tokens_ssot(monkeypatch) -> None:
     monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
-    secrets = {
-        "LIFEOPS_SLACK_APP_TOKEN": "dummy-lifeops-app-token",
-        "SLACK_MASTER_BOT_TOKEN": "dummy-master-bot-token",
+    master_tokens = {
+        "app_token": "dummy-lifeops-app-token",
+        "bot_token": "dummy-master-bot-token",
+        "user_token": "dummy-master-user-token",
     }
     fake_sm_instance = MagicMock()
     fake_sm_instance.socket_mode_request_listeners = []
@@ -83,7 +84,8 @@ def test_run_socket_mode_prefers_lifeops_and_master_secrets(monkeypatch) -> None
     fake_web_cls = MagicMock(return_value="web-client")
     fake_event_instance = MagicMock()
     with (
-        patch("net.slack_socket_listener.get_secret", side_effect=lambda k: secrets.get(k)),
+        patch("net.slack_socket_listener.get_master_tokens", return_value=master_tokens),
+        patch("net.slack_socket_listener.get_secret", return_value=""),
         patch("slack_sdk.socket_mode.SocketModeClient", fake_sm_cls),
         patch("slack_sdk.web.WebClient", fake_web_cls),
         patch("threading.Event", return_value=fake_event_instance),
@@ -96,8 +98,34 @@ def test_run_socket_mode_prefers_lifeops_and_master_secrets(monkeypatch) -> None
     fake_event_instance.wait.assert_called_once_with()
 
 
+def test_run_socket_mode_falls_back_to_environ(monkeypatch) -> None:
+    monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
+    fake_sm_instance = MagicMock()
+    fake_sm_instance.socket_mode_request_listeners = []
+    fake_sm_cls = MagicMock(return_value=fake_sm_instance)
+    fake_web_cls = MagicMock(return_value="web-client")
+    fake_event_instance = MagicMock()
+    with (
+        patch("net.slack_socket_listener.get_master_tokens", return_value={"bot_token": "", "user_token": "", "app_token": ""}),
+        patch("net.slack_socket_listener.get_secret", return_value=""),
+        patch("slack_sdk.socket_mode.SocketModeClient", fake_sm_cls),
+        patch("slack_sdk.web.WebClient", fake_web_cls),
+        patch("threading.Event", return_value=fake_event_instance),
+    ):
+        rc = run_socket_mode()
+    assert rc == 0
+    fake_web_cls.assert_called_once_with(token="env-bot")
+    fake_sm_cls.assert_called_once_with(app_token="env-app", web_client="web-client")
+
+
 def test_run_socket_mode_returns_1_when_tokens_missing(monkeypatch) -> None:
+    monkeypatch.delenv("LIFEOPS_SLACK_APP_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_MASTER_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
-    with patch("net.slack_socket_listener.get_secret", return_value=None):
+    with (
+        patch("net.slack_socket_listener.get_master_tokens", return_value={"bot_token": "", "user_token": "", "app_token": ""}),
+        patch("net.slack_socket_listener.get_secret", return_value=""),
+    ):
         assert run_socket_mode() == 1

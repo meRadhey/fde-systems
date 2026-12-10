@@ -9,6 +9,7 @@ from collections import OrderedDict
 from typing import Any, Callable, Optional
 
 from base.keychain_vault import get_secret
+from net.slack_master import get_master_tokens
 
 ALLOWED_USER_ID = "U0AE2LJRVME"
 EXIT_1_SHOUT_CHANNEL = "C0AK4JKSM6K"
@@ -110,8 +111,19 @@ def run_socket_mode() -> int:
     from slack_sdk.socket_mode.response import SocketModeResponse
     from slack_sdk.web import WebClient
 
-    app_token = get_secret("LIFEOPS_SLACK_APP_TOKEN") or os.environ.get("SLACK_APP_TOKEN") or get_secret("SLACK_APP_TOKEN")
-    bot_token = get_secret("SLACK_MASTER_BOT_TOKEN") or os.environ.get("SLACK_BOT_TOKEN") or get_secret("SLACK_BOT_TOKEN")
+    master_tokens = get_master_tokens()
+    app_token = (
+        master_tokens.get("app_token")
+        or os.environ.get("LIFEOPS_SLACK_APP_TOKEN")
+        or os.environ.get("SLACK_APP_TOKEN")
+        or get_secret("SLACK_APP_TOKEN")
+    )
+    bot_token = (
+        master_tokens.get("bot_token")
+        or os.environ.get("SLACK_MASTER_BOT_TOKEN")
+        or os.environ.get("SLACK_BOT_TOKEN")
+        or get_secret("SLACK_BOT_TOKEN")
+    )
     if not app_token or not bot_token:
         return 1
 

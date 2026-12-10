@@ -7,7 +7,22 @@ from typing import Any, Dict, List, Tuple
 import pytest
 
 from net import slack_master
-from net.slack_master import SlackMasterClient, SlackMasterError
+from net.slack_master import ORCHESTRATOR_NAME, SlackMasterClient, SlackMasterError, get_master_tokens
+
+
+def test_get_master_tokens_returns_centralized_ssot(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_secrets = {
+        "SLACK_MASTER_BOT_TOKEN": "bot-ssot-token",
+        "SLACK_MASTER_USER_TOKEN": "user-ssot-token",
+        "LIFEOPS_SLACK_APP_TOKEN": "app-ssot-token",
+    }
+    monkeypatch.setattr(slack_master, "get_secret", lambda k: fake_secrets.get(k, ""))
+    assert ORCHESTRATOR_NAME == "King 👑 PIPER Orchestrator"
+    assert get_master_tokens() == {
+        "bot_token": "bot-ssot-token",
+        "user_token": "user-ssot-token",
+        "app_token": "app-ssot-token",
+    }
 
 
 def test_provision_service_workspace_creates_channel_and_canvas() -> None:

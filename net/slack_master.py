@@ -14,11 +14,22 @@ from typing import Any, Callable, Dict, Optional
 
 from base.keychain_vault import get_secret, set_secret
 
+ORCHESTRATOR_NAME = "King 👑 PIPER Orchestrator"
 SLACK_API_BASE = "https://slack.com/api"
 KEY_BOT_TOKEN = "SLACK_MASTER_BOT_TOKEN"
 KEY_USER_TOKEN = "SLACK_MASTER_USER_TOKEN"
+KEY_APP_TOKEN = "LIFEOPS_SLACK_APP_TOKEN"
 KEY_CONFIG_TOKEN = "SLACK_CONFIG_TOKEN"
 KEY_CONFIG_REFRESH_TOKEN = "SLACK_CONFIG_REFRESH_TOKEN"
+
+
+def get_master_tokens() -> dict[str, str]:
+    """Returns centralized King 👑 PIPER Orchestrator Slack tokens from Keychain SSOT."""
+    return {
+        "bot_token": get_secret(KEY_BOT_TOKEN),
+        "user_token": get_secret(KEY_USER_TOKEN),
+        "app_token": get_secret(KEY_APP_TOKEN),
+    }
 
 
 class SlackMasterError(RuntimeError):
