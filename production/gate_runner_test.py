@@ -877,17 +877,22 @@ class TestFourWiredGatesAndAutoHeal(unittest.TestCase):
             self.assertEqual(by_name[gate_name].exit_code, 0)
 
     def test_gate_runner_exit_1_triggers_headless_healer_circuit_breaker_safe(self) -> None:
+        import tempfile
         from unittest.mock import patch
         from production.gate_runner import _trigger_exit_1_healer
 
-        with patch("production.gate_runner.subprocess.Popen") as mock_popen:
-            triggered = _trigger_exit_1_healer(
-                repo_root=self.repo_root,
-                cl_id="CL_TEST_HEAL",
-                reason="Gate failed",
-                force=True,
-            )
-            self.assertTrue(triggered)
-            mock_popen.assert_called_once()
-            cmd = mock_popen.call_args[0][0]
-            self.assertTrue(any("headless_healer" in str(p) for p in cmd))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "production").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "production" / "headless_healer.py").write_text("# stub\n", encoding="utf-8")
+            with patch("production.gate_runner.subprocess.Popen") as mock_popen:
+                triggered = _trigger_exit_1_healer(
+                    repo_root=tmp_root,
+                    cl_id="CL_TEST_HEAL",
+                    reason="Gate failed",
+                    force=True,
+                )
+                self.assertTrue(triggered)
+                mock_popen.assert_called_once()
+                cmd = mock_popen.call_args[0][0]
+                self.assertTrue(any("headless_healer" in str(p) for p in cmd))
