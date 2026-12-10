@@ -9,6 +9,7 @@ py_library(
         "agent_sandbox_gate.py",
         "canary_metrics.py",
         "circuit_breaker.py",
+        "culprit_finder.py",
         "error_budget.py",
         "eval_harness.py",
         "flake_quarantine.py",
@@ -458,5 +459,14 @@ py_test(
     deps = [
         ":production",
         "//util",
+    ],
+)
+
+py_test(
+    name = "culprit_finder_test",
+    srcs = ["culprit_finder_test.py"],
+    deps = [
+        ":production",
+        "//base",
     ],
 )

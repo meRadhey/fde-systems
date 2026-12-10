@@ -90,11 +90,15 @@ def run_watchdog_cycle(repo_root: Path = REPO_ROOT) -> int:
         return 1
 
     failures: List[str] = []
+    sub_env = os.environ.copy()
+    existing_pp = sub_env.get("PYTHONPATH", "")
+    sub_env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_pp}" if existing_pp else str(repo_root)
 
     # 1. PRESUBMIT.py
     presubmit = subprocess.run(
         [sys.executable, "PRESUBMIT.py"],
         cwd=repo_root,
+        env=sub_env,
         capture_output=True,
         text=True,
         check=False,
@@ -106,6 +110,7 @@ def run_watchdog_cycle(repo_root: Path = REPO_ROOT) -> int:
     fg = subprocess.run(
         [sys.executable, "services/idfc_dispute/forensic_gate.py"],
         cwd=repo_root,
+        env=sub_env,
         capture_output=True,
         text=True,
         check=False,

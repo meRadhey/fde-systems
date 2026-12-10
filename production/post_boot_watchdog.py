@@ -262,10 +262,20 @@ def trigger_isolated_headless_healer(
     try:
         heal_ws = _ensure_isolated_worktree(repo_root, runner)
         healer_script = repo_root / "production" / "headless_healer.py"
-        res = runner(
-            [sys.executable, str(healer_script), "--repo-root", str(heal_ws)],
-            cwd=heal_ws if heal_ws.is_dir() else repo_root,
-        )
+        if cmd_runner is None:
+            res = subprocess.run(
+                [sys.executable, str(healer_script), "--repo-root", str(heal_ws)],
+                cwd=heal_ws if heal_ws.is_dir() else repo_root,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=120.0,
+            )
+        else:
+            res = runner(
+                [sys.executable, str(healer_script), "--repo-root", str(heal_ws)],
+                cwd=heal_ws if heal_ws.is_dir() else repo_root,
+            )
         return getattr(res, "returncode", 1) == 0
     except Exception as exc:
         sys.stderr.write(f"[POST_BOOT_WATCHDOG_HEALER_ERROR] {exc}\n")

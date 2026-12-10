@@ -1,0 +1,1 @@
+../.agents/scripts/pre_invocation_guard.py

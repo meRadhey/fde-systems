@@ -823,6 +823,98 @@ class PreToolGuardTest(unittest.TestCase):
             shouts = repo / ".citc" / "unacked_shouts.jsonl"
             self.assertTrue(shouts.is_file(), "Expected .citc/unacked_shouts.jsonl to be recorded on DENY")
 
+    def test_break_glass_env_allows_trunk_and_zero_budget(self) -> None:
+        """FDE_BREAK_GLASS=1 must escape hatch with Exit 0 and allow."""
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            guard_copy = repo / ".agents" / "scripts" / "pre_tool_guard.py"
+            guard_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (repo / ".citc").mkdir(parents=True, exist_ok=True)
+            (repo / ".citc" / "active_session.json").write_text(
+                json.dumps({"budget_remaining_usd": 0.0}),
+                encoding="utf-8",
+            )
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(repo / "PRESUBMIT.py")},
+                }
+            }
+            import os
+            env = {**os.environ, "FDE_BREAK_GLASS": "1"}
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            out = json.loads(res.stdout.strip())
+            self.assertEqual(out.get("decision"), "allow")
+
+    def test_budget_exhausted_denies_write_and_run_command(self) -> None:
+        """budget_remaining_usd <= 0 in .citc/active_session.json must deny with Exit 1."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            guard_copy = repo / ".agents" / "scripts" / "pre_tool_guard.py"
+            guard_copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (repo / ".citc").mkdir(parents=True, exist_ok=True)
+            (repo / ".citc" / "active_session.json").write_text(
+                json.dumps({"budget_remaining_usd": 0.0, "unlock_metadata": "ROI:4h/1h"}),
+                encoding="utf-8",
+            )
+            wt_target = repo / ".citc" / "stream_cl_123" / "services" / "vqlake" / "ledger.py"
+            wt_target.parent.mkdir(parents=True, exist_ok=True)
+            wt_target.write_text("x = 1\n", encoding="utf-8")
+            payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(wt_target)},
+                }
+            }
+            env = os.environ.copy()
+            env.pop("FDE_BREAK_GLASS", None)
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(res.returncode, 1)
+            out = json.loads(res.stdout.strip())
+            self.assertEqual(out.get("decision"), "deny")
+            self.assertIn("budget_remaining_usd", out.get("reason", ""))
+
+    def test_cdp_only_guard_blocks_raw_curl_and_allows_localhost_9222(self) -> None:
+        """Raw external curl/requests must be blocked; CDP port 9222 localhost allowed."""
+        blocked_payload = {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "curl -s https://example.com/api"},
+            }
+        }
+        rc_block, out_block = self._run_guard(blocked_payload)
+        self.assertEqual(rc_block, 1)
+        self.assertEqual(out_block.get("decision"), "deny")
+        self.assertIn("CDP", out_block.get("reason", ""))
+
+        allowed_payload = {
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "curl -s http://127.0.0.1:9222/json/list"},
+            }
+        }
+        rc_ok, out_ok = self._run_guard(allowed_payload)
+        self.assertEqual(rc_ok, 0)
+        self.assertEqual(out_ok.get("decision"), "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

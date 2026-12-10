@@ -1614,8 +1614,139 @@ def _probe_fde_gateway(mcp_config_path: Optional[Path] = None) -> int:
     return 0
 
 
+def _get_changed_files(repo_root: Path) -> list[str]:
+    """Returns unique changed/untracked repo-relative file paths."""
+    changed: list[str] = []
+    seen: set[str] = set()
+    for cmd in (
+        ["git", "diff", "--name-only", "HEAD"],
+        ["git", "status", "--porcelain"],
+    ):
+        res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+        if res.returncode != 0:
+            continue
+        for line in res.stdout.splitlines():
+            item = line[3:].strip() if cmd[1] == "status" and len(line) > 3 else line.strip()
+            if " -> " in item:
+                item = item.split(" -> ", 1)[1].strip()
+            if item and item not in seen:
+                seen.add(item)
+                changed.append(item)
+    return changed
+
+
+def _trigger_auto_heal_on_exit_1(repo_root: Path, subcommand: str, force: bool = False) -> bool:
+    """Non-blocking Exit-1 auto-heal trigger with circuit-breaker + recursion guard."""
+    if os.environ.get("_HEADLESS_HEAL_ACTIVE") == "1" or os.environ.get("FDE_DISABLE_AUTO_HEAL") == "1":
+        return False
+    if not force and os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    cb_path = repo_root / ".citc" / "healer_circuit_breaker.json"
+    if cb_path.is_file():
+        try:
+            if json.loads(cb_path.read_text(encoding="utf-8")).get("state") == "QUARANTINED":
+                return False
+        except Exception:
+            pass
+    env = os.environ.copy()
+    env["_HEADLESS_HEAL_ACTIVE"] = "1"
+    env["PYTHONPATH"] = f"{_raw_root}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+    try:
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "production.headless_healer",
+                "--auto-worktree",
+                "--repo-root",
+                str(_raw_root),
+                "--json",
+            ],
+            cwd=str(_raw_root),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except Exception as exc:
+        print(f"[PIPER] Auto-heal trigger failed after {subcommand} Exit 1: {exc}", file=sys.stderr)
+        return False
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Executes autonomous Build Doctor / Tricorder self-healing passes."""
+    if getattr(args, "changed_only", False):
+        t0 = time.monotonic()
+        changed = _get_changed_files(_raw_root)
+        py_changed = [f for f in changed if f.endswith(".py")]
+        direct_tests: set[str] = {f for f in py_changed if f.endswith("_test.py") or f.startswith("tests/")}
+        for f in py_changed:
+            if not f.endswith("_test.py"):
+                sib = Path(f).with_name(f"{Path(f).stem}_test.py")
+                if (_raw_root / sib).is_file():
+                    direct_tests.add(sib.as_posix())
+
+        impacted_tests: set[str] = set()
+        impacted_services: set[str] = set()
+        graph = build_code_graph(_raw_root) if py_changed else None
+        for rel in py_changed:
+            br = blast_radius(rel, graph=graph, repo_root=_raw_root)
+            impacted_tests.update(br.get("impacted_tests", []))
+            impacted_services.update(br.get("impacted_services", []))
+
+        # Keep --changed-only under <3s target by preferring direct sibling/changed tests
+        # and including Kythe blast-radius tests when blast-radius is narrow (<= 4 files).
+        if len(impacted_tests) <= 4:
+            selected_tests = direct_tests | impacted_tests
+        else:
+            selected_tests = direct_tests or set(sorted(impacted_tests)[:4])
+
+        test_rc = 0
+        test_list = sorted(t for t in selected_tests if (_raw_root / t).is_file())
+        if test_list:
+            env = os.environ.copy()
+            env["PYTHONPATH"] = str(_raw_root)
+            pytest_cmd = [sys.executable, "-m", "pytest", *test_list, "--disable-socket", "-q"]
+            if len(test_list) > 2:
+                pytest_cmd.extend(["-n", "auto", "--dist=loadfile"])
+            res = subprocess.run(
+                pytest_cmd,
+                cwd=str(_raw_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            test_rc = res.returncode
+            if not getattr(args, "json", False) and res.stdout:
+                print(res.stdout.strip())
+            if test_rc != 0 and res.stderr:
+                print(res.stderr.strip(), file=sys.stderr)
+
+        gateway_rc = _probe_fde_gateway()
+        final_rc = test_rc if test_rc != 0 else gateway_rc
+        dur_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        if getattr(args, "json", False):
+            print(
+                json.dumps(
+                    {
+                        "mode": "changed-only",
+                        "exit_code": final_rc,
+                        "duration_ms": dur_ms,
+                        "changed_files": changed,
+                        "impacted_services": sorted(impacted_services),
+                        "kythe_impacted_tests_count": len(impacted_tests),
+                        "impacted_tests": test_list,
+                        "gateway_exit_code": gateway_rc,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            badge = "🟢 PASSED" if final_rc == 0 else "❌ FAILED"
+            print(f"[DOCTOR --changed-only] {badge} · {len(test_list)} tests ({len(impacted_tests)} kythe) · {dur_ms}ms · Exit {final_rc}")
+        return final_rc
+
     print("=" * 80)
     print("        🏛️  BUILD DOCTOR / TRICORDER AUTONOMOUS HEALER          ")
     print("=" * 80)
@@ -2556,8 +2687,12 @@ def main() -> int:
     resume_p.add_argument("cl_id", type=str, help="CL ID to resume")
 
     # Doctor subcommand (Build Doctor / Tricorder)
-    subparsers.add_parser("doctor", help="Build Doctor / Tricorder autonomous self-healing")
-    subparsers.add_parser("heal", help="Alias for doctor")
+    doctor_p = subparsers.add_parser("doctor", help="Build Doctor / Tricorder autonomous self-healing")
+    doctor_p.add_argument("--changed-only", action="store_true", help="Fast Kythe blast-radius check on changed files (<3s)")
+    doctor_p.add_argument("--json", action="store_true", help="Emit JSON summary")
+    heal_p = subparsers.add_parser("heal", help="Alias for doctor")
+    heal_p.add_argument("--changed-only", action="store_true", help="Fast Kythe blast-radius check on changed files (<3s)")
+    heal_p.add_argument("--json", action="store_true", help="Emit JSON summary")
 
     # Preflight subcommand (Root-safe read-only diagnostic wrapper)
     preflight_p = subparsers.add_parser("preflight", help="Root-safe read-only diagnostic preflight")
@@ -2714,26 +2849,27 @@ def main() -> int:
 
     args = parser.parse_args()
 
+    rc = 0
     if args.subcommand == "do":
-        return cmd_do(args)
+        rc = cmd_do(args)
     elif args.subcommand == "agy-run":
-        return cmd_agy_run(args)
+        rc = cmd_agy_run(args)
     elif args.subcommand == "pytest-verify":
-        return cmd_pytest_verify(args)
+        rc = cmd_pytest_verify(args)
     elif args.subcommand == "cold-verify":
-        return cmd_cold_verify(args)
+        rc = cmd_cold_verify(args)
     elif args.subcommand == "autopsy":
-        return cmd_autopsy(args)
+        rc = cmd_autopsy(args)
     elif args.subcommand == "session":
         if args.session_action == "bind":
-            return cmd_session_bind(args)
+            rc = cmd_session_bind(args)
         elif args.session_action == "status":
-            return cmd_session_status(args)
+            rc = cmd_session_status(args)
     elif args.subcommand == "account":
-        return cmd_account(args)
+        rc = cmd_account(args)
     elif args.subcommand == "service":
         if args.service_action == "init":
-            return cmd_service_init(args)
+            rc = cmd_service_init(args)
     elif args.subcommand == "lineage":
         from util.lineage_compiler import compile_lineage_html
         out_path = Path(os.path.expandvars(os.path.expanduser(args.output))).resolve()
@@ -2743,70 +2879,72 @@ def main() -> int:
         if getattr(args, "open", False):
             import subprocess
             subprocess.run(["open", str(compiled)])
-        return 0
+        rc = 0
     elif args.subcommand == "monarchy":
-        return cmd_monarchy(args)
+        rc = cmd_monarchy(args)
     elif args.subcommand == "dapper":
-        return cmd_dapper(args)
+        rc = cmd_dapper(args)
     elif args.subcommand == "rollout":
-        return cmd_rollout(args)
+        rc = cmd_rollout(args)
     elif args.subcommand == "cl":
         if args.cl_action == "new":
-            return cmd_cl_new(args)
+            rc = cmd_cl_new(args)
         elif args.cl_action == "patch":
-            return cmd_cl_patch(args)
+            rc = cmd_cl_patch(args)
         elif args.cl_action == "list":
-            return cmd_cl_list(args)
+            rc = cmd_cl_list(args)
         elif args.cl_action == "submit":
-            return cmd_submit(args)
+            rc = cmd_submit(args)
     elif args.subcommand == "citc":
         if args.citc_action == "sync":
-            return cmd_citc_sync(args)
+            rc = cmd_citc_sync(args)
         elif args.citc_action == "seal":
-            return cmd_citc_seal(args)
+            rc = cmd_citc_seal(args)
         elif args.citc_action == "unseal":
-            return cmd_citc_unseal(args)
+            rc = cmd_citc_unseal(args)
         elif args.citc_action == "status":
-            return cmd_citc_status(args)
+            rc = cmd_citc_status(args)
     elif args.subcommand == "tap":
-        return cmd_tap(args)
+        rc = cmd_tap(args)
     elif args.subcommand == "critique":
-        return cmd_critique(args)
+        rc = cmd_critique(args)
     elif args.subcommand == "submit":
-        return cmd_submit(args)
+        rc = cmd_submit(args)
     elif args.subcommand == "resume":
-        return cmd_resume(args)
+        rc = cmd_resume(args)
     elif args.subcommand == "lock":
-        return cmd_lock(args)
+        rc = cmd_lock(args)
     elif args.subcommand == "sponge":
-        return cmd_sponge(args)
+        rc = cmd_sponge(args)
     elif args.subcommand == "kythe":
-        return cmd_kythe(args)
+        rc = cmd_kythe(args)
     elif args.subcommand in {"rosie", "lsc"}:
-        return cmd_rosie(args)
+        rc = cmd_rosie(args)
     elif args.subcommand == "rapid":
-        return cmd_rapid(args)
+        rc = cmd_rapid(args)
     elif args.subcommand == "prr":
-        return cmd_prr(args)
+        rc = cmd_prr(args)
     elif args.subcommand == "dirt":
-        return cmd_dirt(args)
+        rc = cmd_dirt(args)
     elif args.subcommand in {"doctor", "heal"}:
-        return cmd_doctor(args)
+        rc = cmd_doctor(args)
     elif args.subcommand == "preflight":
-        return cmd_preflight(args)
+        rc = cmd_preflight(args)
     elif args.subcommand == "sync":
-        return cmd_sync(args)
+        rc = cmd_sync(args)
     elif args.subcommand == "proxy":
-        return cmd_proxy(args)
+        rc = cmd_proxy(args)
     elif args.subcommand == "agent":
         if args.agent_action == "list":
-            return cmd_agent_list(args)
+            rc = cmd_agent_list(args)
         elif args.agent_action == "info":
-            return cmd_agent_info(args)
+            rc = cmd_agent_info(args)
         elif args.agent_action == "verify":
-            return cmd_agent_verify(args)
+            rc = cmd_agent_verify(args)
 
-    return 0
+    if rc == 1 and args.subcommand not in {"doctor", "heal"}:
+        _trigger_auto_heal_on_exit_1(_raw_root, subcommand=args.subcommand)
+    return rc
 
 
 if __name__ == "__main__":

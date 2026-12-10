@@ -367,11 +367,61 @@ def _has_valid_mpa_lease(repo_root: Path) -> bool:
         return False
 
 
+def _has_budget_exhausted(repo_root: Path) -> tuple[bool, float | None]:
+    """Return (True, remaining_usd) if .citc/active_session.json has budget_remaining_usd <= 0."""
+    candidates = [repo_root / ".citc" / "active_session.json"]
+    if repo_root.parent.name == ".citc":
+        candidates.append(repo_root.parent.parent / ".citc" / "active_session.json")
+    for sess_path in candidates:
+        if not sess_path.is_file():
+            continue
+        try:
+            sess = json.loads(sess_path.read_text(encoding="utf-8"))
+            if "budget_remaining_usd" in sess and sess["budget_remaining_usd"] is not None:
+                val = float(sess["budget_remaining_usd"])
+                if val <= 0.0:
+                    return True, val
+                return False, val
+        except Exception:
+            continue
+    return False, None
+
+
+def _violates_cdp_only_guard(cmd_str: str) -> tuple[bool, str]:
+    """Enforce CDP-only network/browser policy: block raw external curl/wget/requests outside CDP 9222."""
+    tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+    for statement in _split_tokens(tokens, {";", "&&", "||", "&"}):
+        for stage in _split_tokens(statement, {"|"}):
+            cmd_name, cmd_args = _extract_cmd_and_args(stage)
+            if cmd_name in {"curl", "wget"}:
+                joined = " ".join(cmd_args)
+                if "127.0.0.1:9222" in joined or "localhost:9222" in joined:
+                    continue
+                return True, (
+                    "CDP-only guard: raw external curl/wget blocked; "
+                    "route browser/network probes through Chrome CDP Port 9222 (127.0.0.1:9222)."
+                )
+    lowered = cmd_str.lower()
+    if ("python" in lowered and "-c" in lowered) and (
+        "import requests" in lowered or "from requests " in lowered or "playwright" in lowered or "selenium" in lowered
+    ):
+        if "9222" not in lowered and "cdp" not in lowered:
+            return True, (
+                "CDP-only guard: non-CDP requests/playwright/selenium inline call blocked; use CDP Port 9222."
+            )
+    return False, ""
+
+
 def main() -> int:
     _p = Path(__file__).resolve()
     repo_root = _p.parents[4] if _p.parents[2].parent.name == ".citc" else _p.parents[2]
 
-    # 0. Emergency bypass check ONLY via valid, unexpired .citc/mpa_lease.json
+    # 0a. Break-glass escape hatch
+    if os.environ.get("FDE_BREAK_GLASS") == "1":
+        print(json.dumps({"decision": "allow", "reason": "FDE_BREAK_GLASS=1 escape hatch active"}))
+        return 0
+
+    # 0b. Emergency bypass check ONLY via valid, unexpired .citc/mpa_lease.json
     if _has_valid_mpa_lease(repo_root):
         print(json.dumps({"decision": "allow", "reason": "Bypass granted via valid .citc/mpa_lease.json"}))
         return 0
@@ -389,6 +439,16 @@ def main() -> int:
     tc = data.get("toolCall", {})
     tool_name = tc.get("name") or data.get("tool_name", "")
     args = tc.get("args") or data.get("args", {})
+
+    # 0c. Session budget guard (0-token ADK gate)
+    if tool_name in {"write_file", "edit_file", "write_to_file", "replace_file_content", "run_command", "invoke_subagent"}:
+        exhausted, rem = _has_budget_exhausted(repo_root)
+        if exhausted:
+            return _emit_deny(
+                tool_name,
+                f"SESSION_BUDGET_EXHAUSTED: budget_remaining_usd={rem} <= 0 in .citc/active_session.json",
+                repo_root=repo_root,
+            )
 
     # Guard run_command against destructive commands, AI self-submit, & large file dumps
     if tool_name == "run_command":
@@ -436,6 +496,9 @@ def main() -> int:
                 "Token-bleed guard: use /opt/homebrew/bin/rg -n or bounded sed/head instead of cat on large files.",
                 repo_root=repo_root,
             )
+        cdp_blocked, cdp_reason = _violates_cdp_only_guard(cmd_str)
+        if cdp_blocked:
+            return _emit_deny(tool_name, cdp_reason, repo_root=repo_root)
         print(json.dumps({"decision": "allow"}))
         return 0
 
@@ -511,7 +574,7 @@ def main() -> int:
         return 0
 
     # We only guard mutating tools: write_file and edit_file
-    if tool_name not in {"write_file", "edit_file"}:
+    if tool_name not in {"write_file", "edit_file", "write_to_file", "replace_file_content"}:
         print(json.dumps({"decision": "allow"}))
         return 0
 

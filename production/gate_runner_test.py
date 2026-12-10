@@ -799,3 +799,95 @@ class TestModelRouterGateIntegration(unittest.TestCase):
             finally:
                 sys.modules.pop("tools.dummy_mod", None)
                 sys.path[:] = orig_sys_path
+
+
+class TestFourWiredGatesAndAutoHeal(unittest.TestCase):
+    """Verifies autopsy_schema_gate, gcp_billing_watchdog, monorepo_4gate_enforcer, subagent_schema_gate & Exit-1 heal."""
+
+    def setUp(self) -> None:
+        self.repo_root = Path(__file__).resolve().parent.parent
+        self.now_utc = datetime(2026, 12, 10, 12, 0, 0, tzinfo=timezone.utc)
+
+    def test_four_newly_wired_gates_block_on_violations(self) -> None:
+        from production.gate_runner import execute_step_2_policy_chain
+
+        bundle = {
+            "cl_id": "CL_TEST_WIRED_4",
+            "autopsy_receipt": {"agent_name": "", "cl_id": "CL_TEST_WIRED_4", "gates": []},
+            "gcp_billing": {"project_id": "test-proj", "spend_inr": "2000", "vm_count": 1},
+            "four_gate_status": {
+                "citc_isolated": False,
+                "bazel_visibility_ok": True,
+                "tap_exit_code": 0,
+                "critique_approved": True,
+            },
+            "subagent_step": {"lane": "unknown_lane", "status": "OK", "exit_code": 0},
+        }
+        results = execute_step_2_policy_chain(
+            bundle=bundle,
+            secret_key=None,
+            now_utc=self.now_utc,
+            stage="TEST",
+            repo_root=self.repo_root,
+        )
+        by_name = {r.gate_name: r for r in results}
+        for gate_name in (
+            "autopsy_schema_gate",
+            "gcp_billing_watchdog_gate",
+            "monorepo_4gate_enforcer_gate",
+            "subagent_schema_gate",
+        ):
+            self.assertIn(gate_name, by_name, f"Missing wired gate {gate_name}")
+            self.assertEqual(by_name[gate_name].exit_code, 1, f"Expected Exit 1 for {gate_name}")
+
+    def test_four_newly_wired_gates_pass_when_valid(self) -> None:
+        from production.gate_runner import execute_step_2_policy_chain
+
+        bundle = {
+            "cl_id": "CL_TEST_WIRED_PASS",
+            "autopsy_receipt": {
+                "agent_name": "builder",
+                "cl_id": "CL_TEST_WIRED_PASS",
+                "gates": [{"gate": "Gate 3", "exit_code": 0, "result": "PASSED"}],
+            },
+            "gcp_billing": {"project_id": "test-proj", "spend_inr": "0"},
+            "four_gate_status": {
+                "citc_isolated": True,
+                "bazel_visibility_ok": True,
+                "tap_exit_code": 0,
+                "critique_approved": True,
+            },
+            "subagent_step": {"lane": "builder", "status": "OK", "exit_code": 0, "artifacts": ["a.py"]},
+        }
+        results = execute_step_2_policy_chain(
+            bundle=bundle,
+            secret_key=None,
+            now_utc=self.now_utc,
+            stage="TEST",
+            repo_root=self.repo_root,
+        )
+        by_name = {r.gate_name: r for r in results}
+        for gate_name in (
+            "autopsy_schema_gate",
+            "gcp_billing_watchdog_gate",
+            "monorepo_4gate_enforcer_gate",
+            "subagent_schema_gate",
+        ):
+            self.assertIn(gate_name, by_name)
+            self.assertEqual(by_name[gate_name].exit_code, 0)
+
+    def test_gate_runner_exit_1_triggers_headless_healer_circuit_breaker_safe(self) -> None:
+        from unittest.mock import patch
+        from production.gate_runner import _trigger_exit_1_healer
+
+        with patch("production.gate_runner.subprocess.Popen") as mock_popen:
+            triggered = _trigger_exit_1_healer(
+                repo_root=self.repo_root,
+                cl_id="CL_TEST_HEAL",
+                reason="Gate failed",
+                force=True,
+            )
+            self.assertTrue(triggered)
+            mock_popen.assert_called_once()
+            cmd = mock_popen.call_args[0][0]
+            self.assertTrue(any("headless_healer" in str(p) for p in cmd))

@@ -46,6 +46,13 @@
         "timeout": 10
       }
     ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "/usr/bin/env python3 scripts/pre_invocation_guard.py",
+        "timeout": 10
+      }
+    ],
     "Stop": [
       {
         "type": "command",

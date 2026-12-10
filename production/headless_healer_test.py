@@ -230,6 +230,22 @@ class TestHeadlessHealerInvariants(unittest.TestCase):
             code = main(["--repo-root", str(self.root), "--max-steps", "5", "--json"])
             self.assertEqual(code, 0)
 
+    def test_daemon_mode_single_cycle_and_plist_valid(self) -> None:
+        """Daemon mode runs bounded cycle without mutating trunk and plist is valid XML."""
+        import plistlib
+
+        plist_path = REPO_ROOT / "production" / "com.fde.headless.healer.plist"
+        self.assertTrue(plist_path.is_file(), f"Missing {plist_path}")
+        plist_data = plistlib.loads(plist_path.read_bytes())
+        self.assertEqual(plist_data["Label"], "com.fde.headless.healer")
+        self.assertTrue(plist_data["RunAtLoad"])
+        self.assertTrue(plist_data["KeepAlive"])
+        self.assertIn("production.headless_healer", plist_data["ProgramArguments"])
+
+        with patch("production.headless_healer.run_live_probes", return_value={"exit_code": 0, "ok": True}):
+            rc = main(["--daemon", "--max-cycles", "1", "--interval", "0"])
+            self.assertEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

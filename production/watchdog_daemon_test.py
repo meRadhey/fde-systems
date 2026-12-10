@@ -24,9 +24,13 @@ class WatchdogDaemonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             ok_proc = mock.Mock(returncode=0, stdout="abc123\trefs/heads/main\n", stderr="")
-            with mock.patch("subprocess.run", return_value=ok_proc):
+            with mock.patch("subprocess.run", return_value=ok_proc) as sub_run:
                 rc = watchdog_daemon.run_watchdog_cycle(root)
                 self.assertEqual(rc, 0)
+                # Ensure PYTHONPATH includes repo root for forensic_gate.py & PRESUBMIT.py
+                py_calls = [c for c in sub_run.call_args_list if "forensic_gate.py" in str(c.args[0])]
+                self.assertEqual(len(py_calls), 1)
+                self.assertIn(str(root), py_calls[0].kwargs.get("env", {}).get("PYTHONPATH", ""))
 
     def test_autonomous_pipeline_wires_error_budget_kythe_canary_rollout(self):
         with tempfile.TemporaryDirectory() as tmp:

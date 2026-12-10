@@ -18,6 +18,13 @@
     <true/>
     <key>ThrottleInterval</key>
     <integer>30</integer>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>PYTHONPATH</key>
+        <string>__REPO_ROOT__</string>
+    </dict>
     <key>StandardOutPath</key>
     <string>__REPO_ROOT__/.citc/watchdog.stdout.log</string>
     <key>StandardErrorPath</key>

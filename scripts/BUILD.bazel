@@ -4,6 +4,7 @@ exports_files([
     "post_invocation_guard.py",
     "post_tool_format.py",
     "post_tool_lineage_sync.py",
+    "pre_invocation_guard.py",
     "pre_tool_guard.py",
     "sniper_pre_tool_hook.py",
 ])

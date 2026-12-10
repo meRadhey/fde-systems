@@ -354,6 +354,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--repo-root", type=str, default=None, help="Repository root path")
     parser.add_argument("--json", action="store_true", help="Emit JSON report to stdout")
     parser.add_argument("--reconcile", action="store_true", help="Run autonomous iMessage/email reconciliation")
+    parser.add_argument("--pulse", action="store_true", help="LaunchAgent pulse mode: return Exit 0 after clean sweep even if items are overdue")
     parser.add_argument("--verify-lineage", action="store_true", help="Verify 8-edge data lineage matrix (Exit 0 or 2)")
     parser.add_argument("--standby-check", action="store_true", help="Run active-passive Home MacBook standby takeover probe")
     parser.add_argument("--verify-dm", action="store_true", help="Test 1-shot self-DM ping directly to @tuli")
@@ -564,6 +565,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  • Items: {len(items)} | Reminder Events Emitted: {len(events)}")
         print(f"  • Habit Streak: {stats.clean_streak_days}d | Level {stats.level} ({stats.total_xp} XP)")
 
+    if getattr(args, "pulse", False) and exit_code in (0, 1):
+        return 0
     return exit_code
 
 

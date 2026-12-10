@@ -1253,6 +1253,137 @@ def execute_step_2_policy_chain(
             )
         )
 
+    # -------------------------------------------------------------------------
+    # 2.14 Autopsy Schema Gate (Pydantic V2 Stop Receipt)
+    # -------------------------------------------------------------------------
+    t0 = time.perf_counter()
+    autopsy_payload = bundle.get("autopsy_receipt")
+    if autopsy_payload is not None:
+        from production.autopsy_schema_gate import validate_stop_receipt
+
+        a_rc = validate_stop_receipt(autopsy_payload)
+        dur = (time.perf_counter() - t0) * 1000.0
+        results.append(
+            GateResult(
+                gate_name="autopsy_schema_gate",
+                sre_stage="Gate 2.14: Autopsy Schema Gate (Pydantic V2 Stop Receipt)",
+                exit_code=a_rc,
+                status="PASSED" if a_rc == 0 else "BLOCKED",
+                duration_ms=round(dur, 2),
+                details="Stop autopsy receipt valid." if a_rc == 0 else "Invalid Stop autopsy receipt schema.",
+            )
+        )
+    else:
+        results.append(
+            GateResult(
+                gate_name="autopsy_schema_gate",
+                sre_stage="Gate 2.14: Autopsy Schema Gate (Pydantic V2 Stop Receipt)",
+                exit_code=0,
+                status="SKIPPED",
+                duration_ms=0.0,
+                details="No autopsy_receipt in bundle; autopsy schema gate skipped.",
+            )
+        )
+
+    # -------------------------------------------------------------------------
+    # 2.15 GCP Billing & Quota Watchdog Gate
+    # -------------------------------------------------------------------------
+    t0 = time.perf_counter()
+    from decimal import Decimal
+    from production.gcp_billing_watchdog import evaluate_billing
+
+    billing_spec = bundle.get("gcp_billing") or {}
+    b_report = evaluate_billing(
+        project_id=str(billing_spec.get("project_id", "gen-lang-client-0538492463")),
+        spend_inr=Decimal(str(billing_spec.get("spend_inr", "0"))),
+        vm_count=int(billing_spec.get("vm_count", 0)),
+        sql_count=int(billing_spec.get("sql_count", 0)),
+        cloud_run_count=int(billing_spec.get("cloud_run_count", 6)),
+        min_scale_leaks=list(billing_spec.get("min_scale_leaks") or []),
+    )
+    dur = (time.perf_counter() - t0) * 1000.0
+    results.append(
+        GateResult(
+            gate_name="gcp_billing_watchdog_gate",
+            sre_stage="Gate 2.15: GCP Billing & Quota Watchdog Gate",
+            exit_code=b_report.exit_code,
+            status="PASSED" if b_report.exit_code == 0 else "BLOCKED",
+            duration_ms=round(dur, 2),
+            details=f"{b_report.status}: ₹{b_report.spend_inr} ({b_report.reason})",
+        )
+    )
+
+    # -------------------------------------------------------------------------
+    # 2.16 Monorepo 4-Gate Enforcer (CitC -> Bazel -> TAP -> Critique)
+    # -------------------------------------------------------------------------
+    t0 = time.perf_counter()
+    four_spec = bundle.get("four_gate_status")
+    if four_spec is not None:
+        from production.monorepo_4gate_enforcer import FourGateStatus, enforce_four_gates
+
+        fg_rc, fg_reasons = enforce_four_gates(
+            FourGateStatus(
+                citc_isolated=bool(four_spec.get("citc_isolated", True)),
+                bazel_visibility_ok=bool(four_spec.get("bazel_visibility_ok", True)),
+                tap_exit_code=int(four_spec.get("tap_exit_code", 0)),
+                critique_approved=bool(four_spec.get("critique_approved", True)),
+            )
+        )
+        dur = (time.perf_counter() - t0) * 1000.0
+        results.append(
+            GateResult(
+                gate_name="monorepo_4gate_enforcer_gate",
+                sre_stage="Gate 2.16: Monorepo 4-Gate Enforcer (CitC->Bazel->TAP->Critique)",
+                exit_code=fg_rc,
+                status="PASSED" if fg_rc == 0 else "BLOCKED",
+                duration_ms=round(dur, 2),
+                details="All 4 monorepo gates green." if fg_rc == 0 else "; ".join(fg_reasons),
+            )
+        )
+    else:
+        results.append(
+            GateResult(
+                gate_name="monorepo_4gate_enforcer_gate",
+                sre_stage="Gate 2.16: Monorepo 4-Gate Enforcer (CitC->Bazel->TAP->Critique)",
+                exit_code=0,
+                status="SKIPPED",
+                duration_ms=0.0,
+                details="No four_gate_status in bundle; 4-gate enforcer skipped.",
+            )
+        )
+
+    # -------------------------------------------------------------------------
+    # 2.17 Subagent Schema Gate (Pydantic V2 SubagentStepOutput)
+    # -------------------------------------------------------------------------
+    t0 = time.perf_counter()
+    sub_step = bundle.get("subagent_step")
+    if sub_step is not None:
+        from production.subagent_schema_gate import validate_and_heal_step
+
+        s_rc, _parsed, s_err = validate_and_heal_step(sub_step)
+        dur = (time.perf_counter() - t0) * 1000.0
+        results.append(
+            GateResult(
+                gate_name="subagent_schema_gate",
+                sre_stage="Gate 2.17: Subagent Schema Gate (Pydantic V2)",
+                exit_code=s_rc,
+                status="PASSED" if s_rc == 0 else "BLOCKED",
+                duration_ms=round(dur, 2),
+                details="Subagent step schema valid." if s_rc == 0 else f"Subagent schema error: {s_err}",
+            )
+        )
+    else:
+        results.append(
+            GateResult(
+                gate_name="subagent_schema_gate",
+                sre_stage="Gate 2.17: Subagent Schema Gate (Pydantic V2)",
+                exit_code=0,
+                status="SKIPPED",
+                duration_ms=0.0,
+                details="No subagent_step in bundle; subagent schema gate skipped.",
+            )
+        )
+
     return results
 
 
@@ -2017,6 +2148,51 @@ def evaluate_gate_pipeline(
     return verdict
 
 
+def _trigger_exit_1_healer(
+    repo_root: Path,
+    cl_id: str,
+    reason: str,
+    force: bool = False,
+) -> bool:
+    """Spawns non-blocking headless_healer subprocess on Exit 1 with recursion + circuit breaker guard."""
+    if os.environ.get("_HEADLESS_HEAL_ACTIVE") == "1" or os.environ.get("FDE_DISABLE_AUTO_HEAL") == "1":
+        return False
+    if not force and os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    cb_path = repo_root / ".citc" / "healer_circuit_breaker.json"
+    if cb_path.is_file():
+        try:
+            cb_data = json.loads(cb_path.read_text(encoding="utf-8"))
+            if cb_data.get("state") == "QUARANTINED":
+                sys.stderr.write(f"[GATE-RUNNER] Healer circuit breaker QUARANTINED; skipping auto-heal ({cl_id}).\n")
+                return False
+        except Exception:
+            pass
+    env = os.environ.copy()
+    env["_HEADLESS_HEAL_ACTIVE"] = "1"
+    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{env.get('PYTHONPATH', '')}".rstrip(os.pathsep)
+    try:
+        subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "production.headless_healer",
+                "--auto-worktree",
+                "--repo-root",
+                str(repo_root),
+                "--json",
+            ],
+            cwd=str(repo_root),
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+    except Exception as exc:
+        sys.stderr.write(f"[GATE-RUNNER] Auto-heal spawn error ({reason}): {exc}\n")
+        return False
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Unified Piper Presubmit Orchestrator & Google SRE Gate Battery"
@@ -2117,6 +2293,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 sys.stderr.write(f"[GATE-RUNNER] 💥 Fail-Closed: MetaScuba alert exception: {alert_exc}\n")
                 return 2
 
+        if report.exit_code == 1:
+            _trigger_exit_1_healer(root, cl_id=report.cl_id, reason=f"Presubmit Exit 1 ({report.stage})")
         return report.exit_code
 
     # Mode 2: Direct gate evaluation mode
@@ -2227,6 +2405,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             sys.stderr.write(f"[GATE-RUNNER] 💥 Fail-Closed: MetaScuba alert exception: {alert_exc}\n")
             return 2
 
+    if verdict.exit_code == 1:
+        _trigger_exit_1_healer(
+            Path(args.repo_root).resolve() if args.repo_root else find_repo_root(),
+            cl_id=verdict.cl_id,
+            reason=f"Gate verdict Exit 1 ({verdict.decision})",
+        )
     return verdict.exit_code
 
 

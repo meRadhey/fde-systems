@@ -71,8 +71,7 @@
 
 ---
 
-## 8. Canonical Model-Routed Execution Pipeline
+## 8. Google-First Lookup Priority & Multi-Agent Orchestration
 
-- **Pipeline:** `1-Liner -> Researcher (flash_lite) -> Builder (flash) -> Verifier (flash_lite)`
-- **Definitions:** `.agents/agents/{researcher,builder,verifier}.md` paired with `.agents/skills/{ground-truth,builder,verifier}/SKILL.md`.
-- **Multi-Agent Boss Default:** Default to Multi-Agent Boss orchestration (`Boss` stays lean — zero direct code writes; dispatches `researcher (flash_lite) -> builder (flash) -> verifier (flash_lite)` in parallel). Use single-track only for trivial 1-2 line lookups.
+- **Google-First Lookup Priority:** Local Google/AGY Skills & MCPs (`~/.gemini/config/`, `.agents/skills/`, `fde-gateway`) -> Official Google/AGY/Cloud/Vertex Docs (`gemini-api-docs`, `developer-knowledge`) -> Web.
+- **Multi-Agent Orchestration:** Boss stays lean (zero direct code writes) and dispatches `researcher` (`flash_lite`) -> `builder` (`flash`) -> `verifier` (`flash_lite`) in parallel (definitions in `.agents/agents/` & `.agents/skills/`). Use single-track only for trivial 1-2 line lookups.

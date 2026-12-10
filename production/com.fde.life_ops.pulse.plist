@@ -15,6 +15,7 @@
         <string>-m</string>
         <string>services.life_ops.life_ops_engine</string>
         <string>--reconcile</string>
+        <string>--pulse</string>
     </array>
 
     <key>WorkingDirectory</key>
@@ -22,6 +23,9 @@
 
     <key>RunAtLoad</key>
     <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>300</integer>
 
     <key>StartCalendarInterval</key>
     <dict>

@@ -1279,6 +1279,71 @@ def _record_circuit_breaker_failure(
     return updated
 
 
+def _ensure_isolated_heal_worktree(repo_root: Path) -> Path:
+    """Returns an isolated CitC/git worktree path if repo_root is trunk, never mutating master."""
+    git_entry = repo_root / ".git"
+    branch_res = subprocess.run(
+        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    branch = branch_res.stdout.strip() if branch_res.returncode == 0 else ""
+    if git_entry.is_file() and branch not in ("", "master", "main"):
+        return repo_root
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    heal_ws = repo_root / ".citc" / f"stream_heal_{ts}"
+    heal_branch = f"heal_{ts}"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", heal_branch, str(heal_ws), "master"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return heal_ws if heal_ws.is_dir() else repo_root
+
+
+def run_daemon_loop(
+    repo_root: Path = REPO_ROOT,
+    interval_sec: int = 300,
+    max_cycles: int = 0,
+) -> int:
+    """24x7 bounded LaunchAgent supervisor loop for headless_healer."""
+    import signal
+
+    running = True
+
+    def _stop(_signum: int, _frame: Any) -> None:
+        nonlocal running
+        running = False
+
+    try:
+        signal.signal(signal.SIGTERM, _stop)
+        signal.signal(signal.SIGINT, _stop)
+    except ValueError:
+        pass
+
+    cycles = 0
+    while running:
+        cycles += 1
+        cb = _load_circuit_breaker(repo_root)
+        if cb.get("state") == "QUARANTINED":
+            sys.stderr.write("[HEADLESS-HEALER-DAEMON] QUARANTINED; sleeping until reset.\n")
+        else:
+            probe_res = run_live_probes(repo_root, max_retries=MAX_RETRIES)
+            if not probe_res.get("ok"):
+                heal_ws = _ensure_isolated_heal_worktree(repo_root)
+                if (heal_ws / ".git").is_file():
+                    heal_monorepo(repo_root=heal_ws, max_steps=DEFAULT_MAX_STEPS)
+        if max_cycles > 0 and cycles >= max_cycles:
+            break
+        if interval_sec > 0 and running:
+            time.sleep(interval_sec)
+    return 0
+
+
 def _main_inner(
     argv: Optional[List[str]] = None,
     alert_transport: Optional[Callable[[Any, float], Tuple[int, str]]] = None,
@@ -1291,6 +1356,10 @@ def _main_inner(
     parser.add_argument("--target", action="append", dest="targets", help="Target path to check against protected list")
     parser.add_argument("--thread-ts", type=str, default=None, help="Optional Slack thread_ts for watchdog alerts")
     parser.add_argument("--json", action="store_true", help="Emit JSON receipt to stdout")
+    parser.add_argument("--daemon", action="store_true", help="Run 24x7 bounded headless healer supervisor loop")
+    parser.add_argument("--interval", type=int, default=300, help="Seconds between daemon cycles (default: 300)")
+    parser.add_argument("--max-cycles", type=int, default=0, help="Max daemon cycles (0 = unlimited 24x7)")
+    parser.add_argument("--auto-worktree", action="store_true", help="Create isolated heal worktree if invoked on trunk")
 
     if argv is None:
         argv = sys.argv[1:]
@@ -1301,6 +1370,14 @@ def _main_inner(
         return 2
 
     root = Path(args.repo_root).resolve() if args.repo_root else REPO_ROOT
+    if args.daemon:
+        return run_daemon_loop(
+            repo_root=root,
+            interval_sec=max(0, args.interval),
+            max_cycles=max(0, args.max_cycles),
+        )
+    if args.auto_worktree:
+        root = _ensure_isolated_heal_worktree(root)
     state_f = Path(args.state_file).resolve() if args.state_file else None
     thread_ts = args.thread_ts or os.getenv("HEALER_THREAD_TS")
 

@@ -1224,3 +1224,37 @@ def test_life_ops_headless_cdp_bootstrap() -> None:
         "--remote-debugging-port=9222",
         "--user-data-dir=.citc/cdp_life_ops",
     ]]
+
+
+def test_life_ops_pulse_flag_exits_zero_on_overdue_item(tmp_path: Path) -> None:
+    """In --pulse daemon mode, overdue items log POLICY_BREACH but exit 0 for launchd."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from services.life_ops.life_ops_engine import main as life_ops_main
+    from services.life_ops.models import EscalationStatus, LifeOpsCategory, LifeOpsItem
+
+    items_file = tmp_path / "items.json"
+    overdue_item = LifeOpsItem(
+        item_id="test_overdue_01",
+        title="Overdue Utility",
+        category=LifeOpsCategory.HOME_UTILITY,
+        due_date=datetime.now(timezone.utc) - timedelta(days=2),
+        amount=Decimal("100.00"),
+        late_fee=Decimal("0.00"),
+        total_payable=Decimal("100.00"),
+        status=EscalationStatus.PENDING,
+    )
+    items_file.write_text(json.dumps([overdue_item.model_dump(mode="json")]), encoding="utf-8")
+
+    ledger_path = tmp_path / "ledger.json"
+    with (
+        patch("services.life_ops.life_ops_engine.PersistentLedger") as mock_ledger_cls,
+        patch("services.life_ops.life_ops_engine.LifeOpsNotifier") as mock_notifier_cls,
+    ):
+        from services.life_ops.life_ops_valves import PersistentLedger
+        mock_ledger_cls.return_value = PersistentLedger(ledger_path=ledger_path)
+        mock_notifier_cls.return_value.dispatch_blocks.return_value = True
+        rc_cli = life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path)])
+        assert rc_cli == 1
+        rc_pulse = life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path), "--pulse"])
+        assert rc_pulse == 0
