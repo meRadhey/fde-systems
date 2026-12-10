@@ -14,7 +14,7 @@ def test_get_master_tokens_returns_centralized_ssot(monkeypatch: pytest.MonkeyPa
     fake_secrets = {
         "SLACK_MASTER_BOT_TOKEN": "bot-ssot-token",
         "SLACK_MASTER_USER_TOKEN": "user-ssot-token",
-        "LIFEOPS_SLACK_APP_TOKEN": "app-ssot-token",
+        "SLACK_MASTER_APP_TOKEN": "app-ssot-token",
     }
     monkeypatch.setattr(slack_master, "get_secret", lambda k: fake_secrets.get(k, ""))
     assert ORCHESTRATOR_NAME == "King 👑 PIPER Orchestrator"
