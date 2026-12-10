@@ -6,6 +6,7 @@ py_library(
         "__init__.py",
         "cdp_client.py",
         "http_fetch.py",
+        "mcp_gateway.py",
         "slack_master.py",
     ],
     visibility = ["//visibility:public"],
@@ -15,6 +16,12 @@ py_library(
 py_test(
     name = "net_test",
     srcs = ["net_test.py"],
+    deps = [":net"],
+)
+
+py_test(
+    name = "mcp_gateway_test",
+    srcs = ["mcp_gateway_test.py"],
     deps = [":net"],
 )
 
