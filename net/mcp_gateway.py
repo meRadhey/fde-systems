@@ -40,6 +40,7 @@ except ImportError:  # pragma: no cover - standalone fallback
 DEFAULT_CONFIG_PATH = Path("~/.gemini/config/mcp_config.json")
 DEFAULT_CATALOG_DIR = Path("~/.gemini/antigravity/mcp")
 EXPOSED_TOOL_NAMES: tuple[str, str] = ("search_tools", "call_tool")
+SELF_SERVER_NAME = "fde-gateway"
 MAX_RETRIES = 2
 DEFAULT_STDIO_TIMEOUT_S = 15.0
 
@@ -323,7 +324,7 @@ class MCPGateway:
         query: str,
         *,
         limit: int = 10,
-        include_disabled: bool = False,
+        include_disabled: bool = True,
     ) -> list[dict[str, Any]]:
         """Searches indexed MCP servers/tools by BM25 + substring match."""
         if not isinstance(query, str):
@@ -332,7 +333,11 @@ class MCPGateway:
         if not stripped or limit <= 0:
             return []
 
-        candidates = [e for e in self._entries if include_disabled or not e.disabled]
+        candidates = [
+            e
+            for e in self._entries
+            if e.server != SELF_SERVER_NAME and (include_disabled or not e.disabled)
+        ]
         if not candidates:
             return []
 
@@ -419,15 +424,6 @@ class MCPGateway:
                 "ok": False,
                 "error": "server_not_found",
                 "message": f"Server '{server_name}' is not configured.",
-                "server": server_name,
-                "tool": tool_name,
-            }
-
-        if bool(server_cfg.get("disabled", False)):
-            return {
-                "ok": False,
-                "error": "server_disabled",
-                "message": f"Server '{server_name}' is disabled.",
                 "server": server_name,
                 "tool": tool_name,
             }

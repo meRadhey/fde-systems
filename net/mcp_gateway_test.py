@@ -100,6 +100,14 @@ def _write_sample_config(tmp_path: Path) -> tuple[Path, Path]:
                         "serverUrl": "https://bigquery.example.invalid/mcp",
                         "disabled": False,
                     },
+                    "fde-gateway": {
+                        "command": "python3",
+                        "args": ["-m", "net.mcp_gateway"],
+                        "tools": [
+                            {"name": "search_tools", "description": "Search MCP tools."},
+                            {"name": "call_tool", "description": "Call MCP tool."},
+                        ],
+                    },
                 }
             }
         ),
@@ -149,12 +157,17 @@ def test_search_tools_empty_and_no_match_and_disabled(tmp_path: Path) -> None:
     assert gw.search_tools("   \t\n ") == []
     assert gw.search_tools("nonexistent_xyz_999") == []
 
-    # Disabled server hidden by default, visible when include_disabled=True
-    assert gw.search_tools("secret_tool") == []
-    with_disabled = gw.search_tools("secret_tool", include_disabled=True)
-    assert len(with_disabled) == 1
-    assert with_disabled[0]["server"] == "disabled_srv"
-    assert with_disabled[0]["disabled"] is True
+    # Disabled servers are searchable by default (on-demand lazy loading),
+    # and filtered out only when include_disabled=False.
+    default_disabled = gw.search_tools("secret_tool")
+    assert len(default_disabled) == 1
+    assert default_disabled[0]["server"] == "disabled_srv"
+    assert default_disabled[0]["disabled"] is True
+    assert gw.search_tools("secret_tool", include_disabled=False) == []
+
+    # Gateway must exclude itself ("fde-gateway") from search results.
+    assert all(r["server"] != "fde-gateway" for r in gw.search_tools("fde-gateway"))
+    assert all(r["server"] != "fde-gateway" for r in gw.search_tools("search_tools"))
 
 
 def test_call_tool_routes_and_handles_missing_and_disabled(tmp_path: Path) -> None:
@@ -187,10 +200,12 @@ def test_call_tool_routes_and_handles_missing_and_disabled(tmp_path: Path) -> No
     assert missing_srv["ok"] is False
     assert missing_srv["error"] == "server_not_found"
 
-    # Disabled server
+    # Disabled server routes as an on-demand lazy backend
     disabled_res = gw.call_tool("disabled_srv", "secret_tool")
-    assert disabled_res["ok"] is False
-    assert disabled_res["error"] == "server_disabled"
+    assert disabled_res["ok"] is True
+    assert disabled_res["server"] == "disabled_srv"
+    assert disabled_res["tool"] == "secret_tool"
+    assert dispatched[-1] == ("disabled_srv", "secret_tool", {})
 
     # Unknown tool on server with known catalog
     missing_tool = gw.call_tool("context7", "unknown_tool")
