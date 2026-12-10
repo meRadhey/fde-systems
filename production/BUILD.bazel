@@ -17,6 +17,7 @@ py_library(
         "launchd_manager.py",
         "load_shedder.py",
         "metascuba_alert.py",
+        "mini_me_nudge.py",
         "postmortem_gate.py",
         "progressive_rollout.py",
         "rapid.py",
@@ -438,5 +439,13 @@ py_test(
         ":production",
         "//base",
         "//util",
+    ],
+)
+
+py_test(
+    name = "mini_me_nudge_test",
+    srcs = ["mini_me_nudge_test.py"],
+    deps = [
+        ":production",
     ],
 )
