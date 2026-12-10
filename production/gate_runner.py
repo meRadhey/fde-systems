@@ -1669,6 +1669,9 @@ def format_text_report(report: PresubmitReport) -> str:
         r_icon = "🟢" if r.exit_code == 0 else "❌" if r.exit_code == 1 else "⚠️"
         lines.append(f"    {r_icon} [{r.status:<7}] {r.sre_stage} ({r.duration_ms:.1f}ms)")
         lines.append(f"             • {r.details}")
+        if r.exit_code != 0 and isinstance(r.metadata, dict):
+            for v in (r.metadata.get("violations") or [])[:5]:
+                lines.append(f"               - {v}")
 
     lines.append("================================================================================")
     return "\n".join(lines)
