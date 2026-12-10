@@ -16,10 +16,12 @@ from unittest.mock import patch
 from production.headless_healer import (
     DEFAULT_MAX_STEPS,
     PERMITTED_ACTIONS,
+    REPO_ROOT,
     atomic_write_json,
     heal_monorepo,
     is_protected_file,
     main,
+    run_live_probes,
     HealReceipt,
 )
 
@@ -122,7 +124,13 @@ class TestHeadlessHealerInvariants(unittest.TestCase):
 
     def test_bounded_pass_exit_0(self) -> None:
         """All allowed steps passing hermetically within step cap returns Exit 0."""
-        with patch("production.headless_healer.run_cmd") as mock_run:
+        with (
+            patch("production.headless_healer.run_cmd") as mock_run,
+            patch(
+                "production.headless_healer.run_live_probes",
+                return_value={"exit_code": 0, "ok": True, "attempts": 1, "probes": {}},
+            ) as mock_probes,
+        ):
             mock_run.side_effect = [
                 (0, "buildifier passed", ""),
                 (0, "presubmit passed", ""),
@@ -133,6 +141,7 @@ class TestHeadlessHealerInvariants(unittest.TestCase):
                 now_utc=self.now_utc,
                 state_file=self.state_file,
             )
+            mock_probes.assert_called_once()
             self.assertTrue(receipt.success)
             self.assertEqual(receipt.exit_code, 0)
             self.assertEqual(receipt.steps_executed, 2)
@@ -140,6 +149,58 @@ class TestHeadlessHealerInvariants(unittest.TestCase):
             self.assertTrue(self.state_file.exists())
             saved = json.loads(self.state_file.read_text(encoding="utf-8"))
             self.assertEqual(saved["exit_code"], 0)
+
+    def test_heal_monorepo_live_probes_failure_returns_exit_1(self) -> None:
+        """If live probes fail inside heal_monorepo, fail with Exit 1."""
+        with (
+            patch("production.headless_healer.run_cmd") as mock_run,
+            patch(
+                "production.headless_healer.run_live_probes",
+                return_value={"exit_code": 1, "ok": False, "attempts": 2, "reason": "probe failure"},
+            ),
+        ):
+            mock_run.side_effect = [
+                (0, "buildifier passed", ""),
+                (0, "presubmit passed", ""),
+            ]
+            receipt = heal_monorepo(
+                repo_root=self.root,
+                max_steps=5,
+                now_utc=self.now_utc,
+                state_file=self.state_file,
+            )
+            self.assertFalse(receipt.success)
+            self.assertEqual(receipt.exit_code, 1)
+            self.assertIn("Live probes failed", receipt.reason)
+
+    def test_run_live_probes_exit_0_pass(self) -> None:
+        """run_live_probes verifies fde-gateway, all 5 services, and net wiring offline."""
+        cb_file = self.root / ".citc" / "healer_circuit_breaker.json"
+        with patch("production.headless_healer._circuit_breaker_path", return_value=cb_file):
+            result = run_live_probes(REPO_ROOT, max_retries=2)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["attempts"], 1)
+        self.assertTrue(result["probes"]["fde_gateway"]["ok"])
+        self.assertTrue(result["probes"]["services"]["ok"])
+        self.assertTrue(result["probes"]["net_wiring"]["ok"])
+
+    def test_run_live_probes_exit_1_after_max_retries_2(self) -> None:
+        """run_live_probes fails with Exit 1 after max_retries=2, quarantines CB, and triggers alert."""
+        with (
+            patch("production.headless_healer._probe_services", return_value=(False, "missing slo.json")) as mock_svc,
+            patch("production.metascuba_alert.dispatch_metascuba_alert", return_value=(0, "ok")) as mock_alert,
+        ):
+            result = run_live_probes(self.root, max_retries=2)
+        self.assertEqual(result["exit_code"], 1)
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["attempts"], 2)
+        self.assertEqual(mock_svc.call_count, 2)
+        self.assertTrue(result["alert_triggered"])
+        mock_alert.assert_called_once()
+        cb_data = json.loads((self.root / ".citc" / "healer_circuit_breaker.json").read_text(encoding="utf-8"))
+        self.assertEqual(cb_data["state"], "QUARANTINED")
+        self.assertEqual(cb_data["consecutive_failures"], 2)
 
     def test_atomic_write_json(self) -> None:
         """atomic_write_json performs durable write."""
@@ -155,7 +216,13 @@ class TestHeadlessHealerInvariants(unittest.TestCase):
         self.assertEqual(main(["--max-steps", "invalid"]), 2)
 
         # CLI exit 0 on mock success
-        with patch("production.headless_healer.run_cmd") as mock_run:
+        with (
+            patch("production.headless_healer.run_cmd") as mock_run,
+            patch(
+                "production.headless_healer.run_live_probes",
+                return_value={"exit_code": 0, "ok": True, "attempts": 1, "probes": {}},
+            ),
+        ):
             mock_run.side_effect = [
                 (0, "buildifier ok", ""),
                 (0, "presubmit ok", ""),

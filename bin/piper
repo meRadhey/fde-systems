@@ -1500,13 +1500,128 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     return combined_exit
 
 
+def _probe_fde_gateway(mcp_config_path: Optional[Path] = None) -> int:
+    """Runs an autonomous live non-mocked stdio + BM25 search probe on net.mcp_gateway."""
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_raw_root)
+    rpc_payload = "\n".join(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "piper-doctor", "version": "1.0.0"},
+                    },
+                }
+            ),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ]
+    ) + "\n"
+
+    try:
+        stdio_res = subprocess.run(
+            [sys.executable, "-m", "net.mcp_gateway"],
+            input=rpc_payload,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            cwd=str(_raw_root),
+            env=env,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: stdio error: {exc}")
+        return 1
+
+    if stdio_res.returncode != 0:
+        detail = (stdio_res.stderr or stdio_res.stdout or "").strip()
+        print(
+            f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: "
+            f"stdio exit {stdio_res.returncode}: {detail}"
+        )
+        return 1
+
+    responses: dict[int, dict[str, object]] = {}
+    for line in stdio_res.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        try:
+            msg = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            print(f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: invalid JSON line: {exc}")
+            return 1
+        if isinstance(msg, dict) and isinstance(msg.get("id"), int):
+            responses[msg["id"]] = msg
+
+    init_resp = responses.get(1)
+    if not init_resp or "result" not in init_resp or "error" in init_resp:
+        print("❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: initialize handshake failed")
+        return 1
+
+    list_resp = responses.get(2)
+    tools = (
+        list_resp.get("result", {}).get("tools", [])
+        if isinstance(list_resp, dict) and isinstance(list_resp.get("result"), dict)
+        else []
+    )
+    tool_names = {t.get("name") for t in tools if isinstance(t, dict)}
+    if not {"search_tools", "call_tool"}.issubset(tool_names):
+        print(
+            f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: "
+            f"expected search_tools & call_tool, got {sorted(n for n in tool_names if n)}"
+        )
+        return 1
+
+    cfg_path = (mcp_config_path or Path("~/.gemini/config/mcp_config.json")).expanduser()
+    if cfg_path.is_file():
+        try:
+            search_res = subprocess.run(
+                [sys.executable, "-m", "net.mcp_gateway", "--search", "slack"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                cwd=str(_raw_root),
+                env=env,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            print(f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: search error: {exc}")
+            return 1
+
+        if search_res.returncode != 0:
+            detail = (search_res.stderr or search_res.stdout or "").strip()
+            print(
+                f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: "
+                f"--search exit {search_res.returncode}: {detail}"
+            )
+            return 1
+
+        try:
+            results = json.loads(search_res.stdout)
+        except json.JSONDecodeError as exc:
+            print(f"❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: invalid search JSON: {exc}")
+            return 1
+
+        if not isinstance(results, list) or len(results) == 0:
+            print("❌ [DOCTOR] fde-gateway live stdio + search probe FAILED: --search 'slack' returned empty results")
+            return 1
+
+    print("🟢 [DOCTOR] fde-gateway live stdio + search probe PASSED")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Executes autonomous Build Doctor / Tricorder self-healing passes."""
     print("=" * 80)
     print("        🏛️  BUILD DOCTOR / TRICORDER AUTONOMOUS HEALER          ")
     print("=" * 80)
     receipt = heal_monorepo()
-    return receipt.exit_code
+    gateway_rc = _probe_fde_gateway()
+    return receipt.exit_code if receipt.exit_code != 0 else gateway_rc
 
 
 def cmd_monarchy(args: argparse.Namespace) -> int:

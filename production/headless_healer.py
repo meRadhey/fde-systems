@@ -22,6 +22,7 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -106,6 +107,274 @@ def run_cmd(cmd: list[str], cwd: Path, env: Optional[dict[str, str]] = None) -> 
     sub_env = env if env is not None else os.environ.copy()
     res = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, env=sub_env)
     return res.returncode, res.stdout.strip(), res.stderr.strip()
+
+
+REQUIRED_SERVICES: Tuple[str, ...] = (
+    "botmart",
+    "vqlake",
+    "idfc_dispute",
+    "portfolio",
+    "life_ops",
+)
+
+
+def _probe_fde_gateway(repo_root: Path) -> Tuple[bool, str]:
+    """Probe 1: Verify net.mcp_gateway stdio initialize + tools/list and server indexing."""
+    try:
+        from net.mcp_gateway import DEFAULT_CONFIG_PATH, EXPOSED_TOOL_NAMES, MCPGateway
+    except Exception as exc:
+        return False, f"Failed importing net.mcp_gateway: {exc}"
+
+    rpc_input = "\n".join(
+        [
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "clientInfo": {"name": "headless-healer-probe", "version": "1.0.0"},
+                    },
+                }
+            ),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+        ]
+    ) + "\n"
+
+    probe_env = os.environ.copy()
+    existing_pp = probe_env.get("PYTHONPATH", "")
+    pp_entries = [str(repo_root), str(REPO_ROOT)]
+    if existing_pp:
+        pp_entries.append(existing_pp)
+    probe_env["PYTHONPATH"] = os.pathsep.join(pp_entries)
+
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-m", "net.mcp_gateway"],
+            cwd=repo_root,
+            input=rpc_input,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            env=probe_env,
+        )
+    except Exception as exc:
+        return False, f"net.mcp_gateway stdio execution failed: {exc}"
+
+    if proc.returncode != 0:
+        return False, f"net.mcp_gateway exited {proc.returncode}: {proc.stderr.strip() or proc.stdout.strip()}"
+
+    responses: Dict[int, Dict[str, Any]] = {}
+    for line in proc.stdout.splitlines():
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            msg = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(msg, dict) and isinstance(msg.get("id"), int):
+            responses[msg["id"]] = msg
+
+    init_res = (responses.get(1) or {}).get("result")
+    tools_res = (responses.get(2) or {}).get("result")
+    if not isinstance(init_res, dict) or "serverInfo" not in init_res:
+        return False, "net.mcp_gateway stdio initialize response missing serverInfo"
+    tools_list = tools_res.get("tools") if isinstance(tools_res, dict) else None
+    if not isinstance(tools_list, list):
+        return False, "net.mcp_gateway stdio tools/list response missing tools"
+    tool_names = {t.get("name") for t in tools_list if isinstance(t, dict)}
+    if not set(EXPOSED_TOOL_NAMES).issubset(tool_names):
+        return False, f"net.mcp_gateway missing expected tools {EXPOSED_TOOL_NAMES}, got {sorted(tool_names)}"
+
+    try:
+        gateway = MCPGateway()
+        cfg_path = DEFAULT_CONFIG_PATH.expanduser()
+        if cfg_path.is_file():
+            raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            mcp_servers = raw_cfg.get("mcpServers") or {}
+            if isinstance(mcp_servers, dict):
+                configured = set(mcp_servers.keys())
+                indexed = set(gateway._servers.keys())
+                missing = sorted(configured - indexed)
+                if missing:
+                    return False, f"MCPGateway missing configured servers: {missing}"
+    except Exception as exc:
+        return False, f"MCPGateway indexing check failed: {exc}"
+
+    return True, f"stdio ok; indexed {len(gateway._servers)} servers"
+
+
+def _probe_services(repo_root: Path) -> Tuple[bool, str]:
+    """Probe 2: Verify all 5 canonical services have valid slo.json and importable package."""
+    failures: List[str] = []
+    root_str = str(repo_root)
+    added_sys_path = False
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+        added_sys_path = True
+
+    try:
+        for svc in REQUIRED_SERVICES:
+            svc_dir = repo_root / "services" / svc
+            if not svc_dir.is_dir():
+                failures.append(f"services/{svc}: directory missing")
+                continue
+
+            slo_path = svc_dir / "slo.json"
+            if not slo_path.is_file():
+                failures.append(f"services/{svc}: missing slo.json")
+                continue
+            try:
+                slo_data = json.loads(slo_path.read_text(encoding="utf-8"))
+            except Exception as exc:
+                failures.append(f"services/{svc}: invalid slo.json ({exc})")
+                continue
+            if (
+                not isinstance(slo_data, dict)
+                or not slo_data.get("service")
+                or not isinstance(slo_data.get("slo_targets"), list)
+                or len(slo_data["slo_targets"]) == 0
+            ):
+                failures.append(f"services/{svc}: slo.json missing service/slo_targets")
+                continue
+
+            has_pkg_marker = (svc_dir / "__init__.py").is_file() or (svc_dir / "BUILD.bazel").is_file()
+            if not has_pkg_marker:
+                failures.append(f"services/{svc}: missing __init__.py and BUILD.bazel")
+                continue
+
+            try:
+                importlib.import_module(f"services.{svc}")
+            except Exception as exc:
+                failures.append(f"services/{svc}: import failed ({exc})")
+    finally:
+        if added_sys_path and root_str in sys.path:
+            sys.path.remove(root_str)
+
+    if failures:
+        return False, "; ".join(failures)
+    return True, f"verified {len(REQUIRED_SERVICES)} services"
+
+
+def _probe_net_wiring(repo_root: Path) -> Tuple[bool, str]:
+    """Probe 3: Verify net/slack_socket_listener.py & net/cdp_client.py import and config/port wiring offline."""
+    root_str = str(repo_root)
+    added_sys_path = False
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+        added_sys_path = True
+
+    try:
+        slack_mod = importlib.import_module("net.slack_socket_listener")
+        cdp_mod = importlib.import_module("net.cdp_client")
+
+        if not getattr(slack_mod, "ALLOWED_USER_ID", None) or not getattr(slack_mod, "EXIT_1_SHOUT_CHANNEL", None):
+            return False, "net.slack_socket_listener missing ALLOWED_USER_ID or EXIT_1_SHOUT_CHANNEL"
+        if not callable(getattr(slack_mod, "run_socket_mode", None)):
+            return False, "net.slack_socket_listener.run_socket_mode is not callable"
+        if not slack_mod.is_authorized_user(slack_mod.ALLOWED_USER_ID) or slack_mod.is_authorized_user("U_INVALID"):
+            return False, "net.slack_socket_listener.is_authorized_user check failed"
+
+        cdp_cfg = cdp_mod.CdpGatewayConfig()
+        if cdp_cfg.port != 9222 or str(cdp_cfg.port) not in cdp_cfg.http_version_url:
+            return False, f"net.cdp_client invalid config/port wiring: {cdp_cfg.http_version_url}"
+        if f"--remote-debugging-port={cdp_cfg.port}" not in cdp_cfg.headless_chrome_command():
+            return False, "net.cdp_client headless_chrome_command missing remote-debugging-port"
+
+        port_reg = repo_root / "production" / "port_registry.json"
+        if port_reg.is_file():
+            reg_data = json.loads(port_reg.read_text(encoding="utf-8"))
+            ports = reg_data.get("ports") or {}
+            if str(cdp_cfg.port) not in ports:
+                return False, f"production/port_registry.json missing CDP port {cdp_cfg.port}"
+    except Exception as exc:
+        return False, f"net wiring probe failed: {exc}"
+    finally:
+        if added_sys_path and root_str in sys.path:
+            sys.path.remove(root_str)
+
+    return True, "slack_socket_listener + cdp_client wiring ok"
+
+
+def run_live_probes(repo_root: Path, max_retries: int = 2) -> dict:
+    """Runs bounded live probes (MAX_RETRIES=2 circuit breaker) with MetaScuba/Slack alert on Exit 1."""
+    root = Path(repo_root).resolve()
+    bounded_retries = max(1, min(int(max_retries), MAX_RETRIES))
+
+    cb = _load_circuit_breaker(root)
+    if cb.get("state") == "QUARANTINED":
+        return {
+            "ok": False,
+            "success": False,
+            "exit_code": 1,
+            "attempts": 0,
+            "max_retries": bounded_retries,
+            "probes": {},
+            "circuit_breaker": cb,
+            "alert_triggered": False,
+            "reason": "Circuit breaker QUARANTINED; reset .citc/healer_circuit_breaker.json to resume.",
+        }
+
+    probes_result: Dict[str, Dict[str, Any]] = {}
+    fail_summary = ""
+    manual_cmd = f"cd {root} && python3 -m production.headless_healer --repo-root {root}"
+
+    for attempt in range(1, bounded_retries + 1):
+        gw_ok, gw_detail = _probe_fde_gateway(root)
+        svc_ok, svc_detail = _probe_services(root)
+        net_ok, net_detail = _probe_net_wiring(root)
+
+        probes_result = {
+            "fde_gateway": {"ok": gw_ok, "detail": gw_detail},
+            "services": {"ok": svc_ok, "detail": svc_detail},
+            "net_wiring": {"ok": net_ok, "detail": net_detail},
+        }
+
+        if gw_ok and svc_ok and net_ok:
+            _reset_circuit_breaker(root)
+            return {
+                "ok": True,
+                "success": True,
+                "exit_code": 0,
+                "attempts": attempt,
+                "max_retries": bounded_retries,
+                "probes": probes_result,
+                "circuit_breaker": _load_circuit_breaker(root),
+                "alert_triggered": False,
+                "reason": "All live probes passed (Exit 0).",
+            }
+
+        fail_summary = "; ".join(
+            f"{name}: {info['detail']}" for name, info in probes_result.items() if not info["ok"]
+        )
+        cb = _record_circuit_breaker_failure(
+            root,
+            tb_str=fail_summary,
+            manual_cmd=manual_cmd,
+        )
+
+    if cb.get("state") != "QUARANTINED":
+        _shout_watchdog_critical(
+            title=f"CRITICAL: LIVE_PROBES_FAILED (MAX_RETRIES={bounded_retries})",
+            reason=f"Live probes failed after {bounded_retries} attempts.\nManual recovery: `{manual_cmd}`\n```{fail_summary}```",
+            repo_root=root,
+        )
+
+    return {
+        "ok": False,
+        "success": False,
+        "exit_code": 1,
+        "attempts": bounded_retries,
+        "max_retries": bounded_retries,
+        "probes": probes_result,
+        "circuit_breaker": cb,
+        "alert_triggered": True,
+        "reason": fail_summary,
+    }
 
 
 def heal_monorepo(
@@ -300,6 +569,31 @@ def heal_monorepo(
                     })
                 return receipt
 
+    probe_result = run_live_probes(root, max_retries=MAX_RETRIES)
+    if probe_result.get("exit_code", 1) != 0:
+        receipt = HealReceipt(
+            success=False,
+            exit_code=1,
+            steps_executed=len(step_results),
+            max_steps=max_steps,
+            actions=actions_taken,
+            step_results=step_results,
+            timestamp_utc=now_iso,
+            reason=f"Live probes failed after MAX_RETRIES={MAX_RETRIES}: {probe_result.get('reason', 'unknown failure')}",
+        )
+        if state_file:
+            atomic_write_json(state_file, {
+                "success": receipt.success,
+                "exit_code": receipt.exit_code,
+                "steps_executed": receipt.steps_executed,
+                "max_steps": receipt.max_steps,
+                "actions": receipt.actions,
+                "timestamp_utc": receipt.timestamp_utc,
+                "reason": receipt.reason,
+                "live_probes": probe_result,
+            })
+        return receipt
+
     final_receipt = HealReceipt(
         success=True,
         exit_code=0,
@@ -319,6 +613,7 @@ def heal_monorepo(
             "actions": final_receipt.actions,
             "timestamp_utc": final_receipt.timestamp_utc,
             "reason": final_receipt.reason,
+            "live_probes": probe_result,
         })
     return final_receipt
 

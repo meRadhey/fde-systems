@@ -384,3 +384,59 @@ def test_breakglass_valid_justification_enforces_tap_and_critique_zero_bypass(mo
         lambda **_kw: {"gate": "GATE_2_BREAKGLASS", "event_id": "BG_003"},
     )
     assert piper._cmd_submit_locked(args, cl_id) == 0
+
+
+def test_doctor_runs_live_fde_gateway_probe(monkeypatch, capsys):
+    """cmd_doctor executes live non-mocked stdio + search probe for net.mcp_gateway."""
+    from types import SimpleNamespace
+
+    piper = _load_piper_module()
+    monkeypatch.setattr(piper, "heal_monorepo", lambda: SimpleNamespace(exit_code=0))
+
+    rc = piper.cmd_doctor(SimpleNamespace())
+    captured = capsys.readouterr()
+    assert rc == 0, captured.out + captured.err
+    assert "🟢 [DOCTOR] fde-gateway live stdio + search probe PASSED" in captured.out
+
+
+def test_doctor_fails_closed_when_fde_gateway_probe_fails(monkeypatch, tmp_path: Path, capsys):
+    """Negative TDD: cmd_doctor returns non-zero and prints ❌ when fde-gateway probe fails."""
+    from types import SimpleNamespace
+
+    piper = _load_piper_module()
+    monkeypatch.setattr(piper, "heal_monorepo", lambda: SimpleNamespace(exit_code=0))
+
+    # Case 1: tools/list omits call_tool
+    bad_stdio = "\n".join([
+        '{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}}',
+        '{"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search_tools"}]}}',
+    ])
+    monkeypatch.setattr(
+        piper.subprocess,
+        "run",
+        lambda *_a, **_kw: SimpleNamespace(returncode=0, stdout=bad_stdio, stderr=""),
+    )
+    rc = piper.cmd_doctor(SimpleNamespace())
+    captured = capsys.readouterr()
+    assert rc != 0
+    assert "❌" in captured.out
+
+    # Case 2: search returns empty JSON list when mcp_config.json exists
+    fake_cfg = tmp_path / "mcp_config.json"
+    fake_cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+    good_stdio = "\n".join([
+        '{"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05"}}',
+        '{"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "search_tools"}, {"name": "call_tool"}]}}',
+    ])
+
+    def _mock_run(cmd, **_kw):
+        if "--search" in cmd:
+            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+        return SimpleNamespace(returncode=0, stdout=good_stdio, stderr="")
+
+    monkeypatch.setattr(piper.subprocess, "run", _mock_run)
+    rc_empty_search = piper._probe_fde_gateway(mcp_config_path=fake_cfg)
+    captured_empty = capsys.readouterr()
+    assert rc_empty_search != 0
+    assert "❌" in captured_empty.out
+

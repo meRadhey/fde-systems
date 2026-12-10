@@ -99,6 +99,8 @@ def test_run_socket_mode_prefers_master_tokens_ssot(monkeypatch) -> None:
 
 
 def test_run_socket_mode_falls_back_to_environ(monkeypatch) -> None:
+    monkeypatch.delenv("LIFEOPS_SLACK_APP_TOKEN", raising=False)
+    monkeypatch.delenv("SLACK_MASTER_BOT_TOKEN", raising=False)
     monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
     fake_sm_instance = MagicMock()
@@ -107,8 +109,9 @@ def test_run_socket_mode_falls_back_to_environ(monkeypatch) -> None:
     fake_web_cls = MagicMock(return_value="web-client")
     fake_event_instance = MagicMock()
     with (
-        patch("net.slack_socket_listener.get_master_tokens", return_value={"bot_token": "", "user_token": "", "app_token": ""}),
-        patch("net.slack_socket_listener.get_secret", return_value=""),
+        patch("base.keychain_vault.get_secret", return_value=None),
+        patch("net.slack_master.get_secret", return_value=None),
+        patch("net.slack_socket_listener.get_secret", return_value=None),
         patch("slack_sdk.socket_mode.SocketModeClient", fake_sm_cls),
         patch("slack_sdk.web.WebClient", fake_web_cls),
         patch("threading.Event", return_value=fake_event_instance),
