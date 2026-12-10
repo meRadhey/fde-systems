@@ -59,35 +59,46 @@ def main() -> int:
     status = "ok"
     exit_code = 0
 
-    try:
-        from production.runtime_guards import (
-            DriftGuardSpec,
-            evaluate_anti_drift_guard,
-            evaluate_runbook_code_drift,
-        )
+    has_coverage_pair = (
+        data.get("pre_coverage_pct") is not None
+        and data.get("post_coverage_pct") is not None
+    )
+    # Skip full-monorepo AST/runbook scan when no files were edited and no explicit
+    # repo_root/audit_drift target was supplied (keeps telemetry-only PostInvocation <100ms).
+    should_audit = bool(
+        edited_files or data.get("repo_root") or data.get("audit_drift") or has_coverage_pair
+    )
 
-        drift_receipt = evaluate_anti_drift_guard(
-            DriftGuardSpec(
-                repo_root=str(target_root),
-                edited_files=edited_files,
-                require_test_coverage=True,
-                pre_coverage_pct=data.get("pre_coverage_pct"),
-                post_coverage_pct=data.get("post_coverage_pct"),
+    if should_audit:
+        try:
+            from production.runtime_guards import (
+                DriftGuardSpec,
+                evaluate_anti_drift_guard,
+                evaluate_runbook_code_drift,
             )
-        )
-        runbook_receipt = evaluate_runbook_code_drift(target_root)
-        if not drift_receipt.passed:
-            status = "drift_blocked"
-            exit_code = drift_receipt.exit_code or 1
-            violations.extend(drift_receipt.violations)
-        if not runbook_receipt.passed:
-            status = "drift_blocked"
-            exit_code = max(exit_code, runbook_receipt.exit_code or 1)
-            violations.extend(runbook_receipt.violations)
-    except Exception as exc:
-        status = "error"
-        exit_code = 1
-        violations = [f"ANTI_DRIFT_GUARD_ERROR: {exc}"]
+
+            drift_receipt = evaluate_anti_drift_guard(
+                DriftGuardSpec(
+                    repo_root=str(target_root),
+                    edited_files=edited_files,
+                    require_test_coverage=True,
+                    pre_coverage_pct=data.get("pre_coverage_pct"),
+                    post_coverage_pct=data.get("post_coverage_pct"),
+                )
+            )
+            runbook_receipt = evaluate_runbook_code_drift(target_root)
+            if not drift_receipt.passed:
+                status = "drift_blocked"
+                exit_code = drift_receipt.exit_code or 1
+                violations.extend(drift_receipt.violations)
+            if not runbook_receipt.passed:
+                status = "drift_blocked"
+                exit_code = max(exit_code, runbook_receipt.exit_code or 1)
+                violations.extend(runbook_receipt.violations)
+        except Exception as exc:
+            status = "error"
+            exit_code = 1
+            violations = [f"ANTI_DRIFT_GUARD_ERROR: {exc}"]
 
     record = {
         "ts": datetime.now(timezone.utc).isoformat(),
