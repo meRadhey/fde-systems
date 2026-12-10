@@ -75,4 +75,4 @@
 
 - **Pipeline:** `1-Liner -> Researcher (flash_lite) -> Builder (flash) -> Verifier (flash_lite)`
 - **Definitions:** `.agents/agents/{researcher,builder,verifier}.md` paired with `.agents/skills/{ground-truth,builder,verifier}/SKILL.md`.
-- **Strict Single-Track Default:** Execute single-track on `Gemini 4 Hydrogen Low` by default; spawn subagents ONLY when explicitly instructed for multi-track work.
+- **Multi-Agent Boss Default:** Default to Multi-Agent Boss orchestration (`Boss` stays lean — zero direct code writes; dispatches `researcher (flash_lite) -> builder (flash) -> verifier (flash_lite)` in parallel). Use single-track only for trivial 1-2 line lookups.

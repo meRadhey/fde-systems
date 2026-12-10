@@ -12,10 +12,10 @@
 
 ---
 
-## 2. Single-Track Cost & Latency Discipline
+## 2. Multi-Agent Boss & Cost/Latency Discipline
 
-- Default to `Gemini 4 Hydrogen Low` single-track execution.
-- Spawn subagents ONLY when explicitly instructed for multi-track work.
+- Default to Multi-Agent Boss orchestration: Boss stays lean (zero direct code writes) and dispatches `researcher` (`flash_lite`), `builder` (`flash`), and `verifier` (`flash_lite`) in parallel.
+- Use single-track only for trivial 1-2 line lookups.
 - Use bounded reads (`<= 200` lines) and single-pass `python3 PRESUBMIT.py`.
 
 ---
