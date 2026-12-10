@@ -18,6 +18,7 @@ py_library(
         "load_shedder.py",
         "metascuba_alert.py",
         "mini_me_nudge.py",
+        "post_boot_watchdog.py",
         "postmortem_gate.py",
         "progressive_rollout.py",
         "rapid.py",
@@ -447,5 +448,15 @@ py_test(
     srcs = ["mini_me_nudge_test.py"],
     deps = [
         ":production",
+    ],
+)
+
+py_test(
+    name = "post_boot_watchdog_test",
+    srcs = ["post_boot_watchdog_test.py"],
+    data = ["com.fde.post.boot.watchdog.plist"],
+    deps = [
+        ":production",
+        "//util",
     ],
 )
