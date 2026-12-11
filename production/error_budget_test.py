@@ -20,7 +20,9 @@ from production.error_budget import (
     main,
     parse_utc_timestamp,
     parse_windows_dict,
+    within_budget,
 )
+from production.headless_healer import execute_closed_loop_heal
 
 
 class TestErrorBudgetMathAndParsing(unittest.TestCase):
@@ -262,6 +264,56 @@ class TestCLIContract(unittest.TestCase):
     def test_cli_missing_args_exit_2(self) -> None:
         code = main([])
         self.assertEqual(code, 2)
+
+
+class TestWithinBudgetAndHealerFreeze(unittest.TestCase):
+    def test_within_budget_valid_and_boundary(self) -> None:
+        self.assertTrue(within_budget(0.0, 0.0))
+        self.assertTrue(within_budget(0.0, 10.0))
+        self.assertTrue(within_budget(2.5, 10.0))
+        self.assertTrue(within_budget(10.0, 10.0))
+
+    def test_within_budget_over_budget_and_negative_cases(self) -> None:
+        self.assertFalse(within_budget(10.01, 10.0))
+        self.assertFalse(within_budget(-0.01, 10.0))
+        self.assertFalse(within_budget(0.0, -1.0))
+        self.assertFalse(within_budget(float("nan"), 10.0))
+        self.assertFalse(within_budget(1.0, float("nan")))
+
+    def test_execute_closed_loop_heal_freeze_over_budget(self) -> None:
+        called = []
+
+        def fail_if_called(*args, **kwargs):
+            called.append(True)
+            raise AssertionError("Should not run when FREEZE_OVER_BUDGET")
+
+        receipt = execute_closed_loop_heal(
+            intent="fix botmart sniper",
+            root_cause="Costly repair exceeds fix value",
+            service="botmart",
+            estimated_cost_usd=15.0,
+            fix_value_usd=5.0,
+            monarchy_runner=fail_if_called,
+            slack_transport=fail_if_called,
+        )
+        self.assertFalse(receipt.success)
+        self.assertEqual(receipt.exit_code, 1)
+        self.assertEqual(receipt.status, "FREEZE_OVER_BUDGET")
+        self.assertIn("FREEZE_OVER_BUDGET", receipt.error or "")
+        self.assertFalse(receipt.reply_posted)
+        self.assertEqual(called, [])
+
+    def test_execute_closed_loop_heal_negative_cost_freezes(self) -> None:
+        receipt = execute_closed_loop_heal(
+            intent="fix botmart sniper",
+            root_cause="Invalid negative cost estimate",
+            service="botmart",
+            estimated_cost_usd=-1.0,
+            fix_value_usd=5.0,
+        )
+        self.assertFalse(receipt.success)
+        self.assertEqual(receipt.exit_code, 1)
+        self.assertEqual(receipt.status, "FREEZE_OVER_BUDGET")
 
 
 if __name__ == "__main__":

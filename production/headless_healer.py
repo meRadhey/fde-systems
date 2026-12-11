@@ -893,7 +893,7 @@ class ClosedLoopHealReceipt:
     git_diff_stat: str
     reply_text: str
     reply_posted: bool
-    status: str  # "FIXED_AND_VERIFIED" or "ESCALATED_HUMAN_REQUIRED"
+    status: str  # "FIXED_AND_VERIFIED", "ESCALATED_HUMAN_REQUIRED", or "FREEZE_OVER_BUDGET"
     monarchy_stdout: str = ""
     monarchy_stderr: str = ""
     error: Optional[str] = None
@@ -917,8 +917,11 @@ def execute_closed_loop_heal(
     monarchy_runner: Optional[Callable[[List[str], Path], Tuple[int, str, str]]] = None,
     git_diff_runner: Optional[Callable[[Path], Tuple[int, str, str]]] = None,
     slack_transport: Optional[Callable[[Any, float], Tuple[int, str]]] = None,
+    estimated_cost_usd: float = 0.0,
+    fix_value_usd: float = 1.0,
 ) -> ClosedLoopHealReceipt:
     """Executes closed-loop Slack alert -> Dapper trace -> bin/piper monarchy heal -> thread reply."""
+    from production.error_budget import within_budget
     from production.slack_notifier import (
         post_thread_reply,
         resolve_slack_channel,
@@ -935,6 +938,26 @@ def execute_closed_loop_heal(
     )
     active_trace_id = root_ctx.trace_id
     target_channel = resolve_slack_channel(layer=layer, service=service, channel=channel)
+
+    if not within_budget(estimated_cost_usd, fix_value_usd):
+        reason = (
+            f"FREEZE_OVER_BUDGET: estimated_cost_usd={estimated_cost_usd} "
+            f"exceeds fix_value_usd={fix_value_usd}"
+        )
+        return ClosedLoopHealReceipt(
+            success=False,
+            exit_code=1,
+            trace_id=active_trace_id,
+            channel=target_channel,
+            thread_ts=thread_ts,
+            root_cause=root_cause,
+            git_diff_stat="0 files changed",
+            reply_text=f"[FREEZE_OVER_BUDGET] {active_trace_id} | {reason}",
+            reply_posted=False,
+            status="FREEZE_OVER_BUDGET",
+            error=reason,
+        )
+
     errors: List[str] = []
 
     captured_thread_ts = thread_ts

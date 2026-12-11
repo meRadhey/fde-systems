@@ -87,6 +87,11 @@ def calculate_burn_rate(bad_ratio: float, error_budget: float) -> float:
     return bad_ratio / error_budget
 
 
+def within_budget(estimated_cost_usd: float, fix_value_usd: float) -> bool:
+    """Returns True iff 0 <= estimated_cost_usd <= fix_value_usd."""
+    return 0 <= estimated_cost_usd <= fix_value_usd
+
+
 def evaluate_error_budget(
     service: str,
     slo_target: float,
