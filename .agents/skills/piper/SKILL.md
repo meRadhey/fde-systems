@@ -32,6 +32,7 @@ piper "<intent or task>"
 | `piper "<intent>"` | Autonomous 1-line SRE intent execution | Phase 0 Sniper Lock -> CitC Worktree -> TAP -> Snapshot |
 | `piper lock "<intent>"` | Dry-run Phase 0 Sniper Radar Target Lock | Emits 4-Pillar contract without creating worktrees |
 | `piper cl new "<desc>" --worktree` | Allocate new Changelist | Allocates CL and binds dedicated CitC worktree |
+| `piper service new <name>` | Scaffold new canonical service | Creates `services/<name>/` with 6/6 parity files + CDP-only rule |
 | `piper resume <CL_ID>` | Inspect and resume existing CL | Displays worktree path and 1-click resume command |
 | `piper submit <CL_ID>` | TAP + Critique + Submission | Merges to trunk and auto-prunes CitC worktree |
 | `piper tap` | Run TAP parallel presubmit | Executes all hermetic tests offline (201+ targets) |
