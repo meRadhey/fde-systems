@@ -1,4 +1,4 @@
-load("@rules_python//python:defs.bzl", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
 
 package(default_visibility = ["//visibility:private"])
 
@@ -121,6 +121,42 @@ py_library(
         ":lineage_graph",
         ":slack_alerter",
         "//base:trace",
+    ],
+)
+
+py_library(
+    name = "status_cli_lib",
+    srcs = ["status_cli.py"],
+    data = [
+        "lineage_graph.json",
+    ],
+    deps = [
+        ":dispute_fsm",
+        ":dossier_schema",
+        ":sla_watchdog",
+        "//base:trace",
+    ],
+)
+
+py_binary(
+    name = "status_cli",
+    srcs = ["status_cli.py"],
+    main = "status_cli.py",
+    deps = [
+        ":status_cli_lib",
+    ],
+)
+
+py_test(
+    name = "status_cli_test",
+    srcs = ["status_cli_test.py"],
+    data = [
+        "dispute_fsm_state.json",
+        "lineage_graph.json",
+    ],
+    deps = [
+        ":dossier_schema",
+        ":status_cli_lib",
     ],
 )
 
