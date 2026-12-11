@@ -560,6 +560,15 @@ def main() -> int:
                 repo_root=repo_root,
             )
         subagent_type = str(args.get("TypeName") or "").strip().lower()
+        if subagent_type == "browser":
+            return _emit_deny(
+                tool_name,
+                (
+                    "🚨 DOM UI BAN: 'browser' subagent / DOM UI is strictly banned. "
+                    "Route all browser/credential operations through Chrome CDP Port 9222 (127.0.0.1:9222)."
+                ),
+                repo_root=repo_root,
+            )
         if subagent_type in {"builder", "monarchy"}:
             from util.sniper import REQUIRED_GROUND_TRUTH_FILES
 

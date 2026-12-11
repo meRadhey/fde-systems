@@ -2867,7 +2867,7 @@ def main() -> int:
     # Service subcommand
     service_p = subparsers.add_parser("service", help="Canonical service governance and scaffolding")
     service_sub = service_p.add_subparsers(dest="service_action", required=True)
-    service_init_p = service_sub.add_parser("init", help="Atomically onboard and scaffold a new canonical service")
+    service_init_p = service_sub.add_parser("init", aliases=["new"], help="Atomically onboard and scaffold a new canonical service")
     service_init_p.add_argument("name", type=str, help="Canonical service name (e.g. inventory_ledger)")
     service_init_p.add_argument("--archetype", type=str, default="ARCHETYPE_A_DATA_FUNNEL", help="Target canonical archetype (ARCHETYPE_A..E)")
     service_init_p.add_argument("--author", type=str, default="sre@google.com", help="Service author email for OWNERS")
