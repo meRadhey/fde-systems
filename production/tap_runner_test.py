@@ -300,6 +300,174 @@ class TapRunnerTest(unittest.TestCase):
                 self.assertIn("production/beta_test.py", cmd)
                 self.assertNotIn("production/alpha_test.py", cmd)
 
+    def test_run_tap_invokes_culprit_finder_on_sponge_regression_and_emits_culprit_sha(self) -> None:
+        from base.sponge import get_test_history, record_test_result
+        from production.culprit_finder import CulpritResult
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / ".git").mkdir()
+            (root / "production").mkdir()
+            (root / "production" / "broken_test.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+
+            record_test_result(
+                test_name="TAP_PARALLEL_HERMETIC_BATTERY (1 tests)",
+                status="PASSED",
+                duration_ms=10.0,
+                exit_code=0,
+                git_commit_sha="1111111abcdef",
+                repo_root=root,
+            )
+
+            def fake_sub(cmd, **_kwargs):
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return SimpleNamespace(returncode=0, stdout="2222222fedcba\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="1 failed", stderr="")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run", side_effect=fake_sub), \
+                 patch(
+                     "production.culprit_finder.find_culprit",
+                     return_value=CulpritResult(
+                         exit_code=0,
+                         culprit_sha="deadbeef1234567",
+                         summary="deadbeef1234567 is the first bad commit",
+                     ),
+                 ) as mock_culprit:
+                res = run_tap(repo_root=root, fast=False)
+
+            self.assertFalse(res.passed)
+            self.assertEqual(res.exit_code, 1)
+            self.assertEqual(res.culprit_sha, "deadbeef1234567")
+            self.assertIn("CULPRIT_SHA=deadbeef1234567", res.details)
+            mock_culprit.assert_called_once()
+            self.assertEqual(mock_culprit.call_args.kwargs["good_ref"], "1111111abcdef")
+            self.assertEqual(mock_culprit.call_args.kwargs["bad_ref"], "2222222fedcba")
+            self.assertEqual(mock_culprit.call_args.kwargs["repo_root"], root)
+
+            # Verify Sponge persisted error_message containing CULPRIT_SHA
+            import duckdb
+            con = duckdb.connect(str(root / ".agents" / "telemetry" / "sponge.duckdb"))
+            try:
+                rows = con.execute(
+                    "SELECT status, exit_code, git_commit_sha, error_message FROM test_runs ORDER BY timestamp_iso DESC LIMIT 1"
+                ).fetchall()
+            finally:
+                con.close()
+            self.assertEqual(rows[0][0], "FAILED")
+            self.assertEqual(rows[0][1], 1)
+            self.assertEqual(rows[0][2], "2222222fedcba")
+            self.assertIn("CULPRIT_SHA=deadbeef1234567", rows[0][3])
+            self.assertTrue(get_test_history(limit=5, repo_root=root))
+
+    def test_run_tap_fast_invokes_culprit_finder_from_cache_last_green_sha(self) -> None:
+        import json
+        from production.culprit_finder import CulpritResult
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / ".git").mkdir()
+            (root / ".citc").mkdir()
+            (root / ".citc" / "tap_cache.json").write_text(
+                json.dumps({"version": 1, "targets": {}, "last_green_sha": "aaaaaaa1111111"}),
+                encoding="utf-8",
+            )
+            (root / "production").mkdir()
+            (root / "production" / "foo_test.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+
+            def fake_sub(cmd, **_kwargs):
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return SimpleNamespace(returncode=0, stdout="bbbbbbb2222222\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="1 failed", stderr="")
+
+            with patch("production.tap_runner.discover_affected_tests", return_value=["production/foo_test.py"]), \
+                 patch("production.tap_runner.subprocess.run", side_effect=fake_sub), \
+                 patch(
+                     "production.culprit_finder.find_culprit",
+                     return_value=CulpritResult(
+                         exit_code=0,
+                         culprit_sha="cafebabe9999",
+                         summary="cafebabe9999 is the first bad commit",
+                     ),
+                 ) as mock_culprit:
+                res = run_tap(repo_root=root, fast=True)
+
+            self.assertFalse(res.passed)
+            self.assertEqual(res.exit_code, 1)
+            self.assertEqual(res.culprit_sha, "cafebabe9999")
+            self.assertIn("CULPRIT_SHA=cafebabe9999", res.details)
+            mock_culprit.assert_called_once()
+            self.assertEqual(mock_culprit.call_args.kwargs["good_ref"], "aaaaaaa1111111")
+            self.assertEqual(mock_culprit.call_args.kwargs["bad_ref"], "bbbbbbb2222222")
+
+    def test_run_tap_skips_culprit_finder_when_head_equals_last_green_or_bisecting(self) -> None:
+        from base.sponge import record_test_result
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / ".git").mkdir()
+            (root / "production").mkdir()
+            (root / "production" / "broken_test.py").write_text("def test_fail():\n    assert False\n", encoding="utf-8")
+
+            record_test_result(
+                test_name="TAP_PARALLEL_HERMETIC_BATTERY (1 tests)",
+                status="PASSED",
+                duration_ms=10.0,
+                exit_code=0,
+                git_commit_sha="1111111abcdef",
+                repo_root=root,
+            )
+
+            def fake_sub_same(cmd, **_kwargs):
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return SimpleNamespace(returncode=0, stdout="1111111abcdef\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="1 failed", stderr="")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run", side_effect=fake_sub_same), \
+                 patch("production.culprit_finder.find_culprit") as mock_culprit:
+                res_same = run_tap(repo_root=root, fast=False)
+                self.assertEqual(res_same.exit_code, 1)
+                self.assertIsNone(res_same.culprit_sha)
+                self.assertNotIn("CULPRIT_SHA=", res_same.details)
+                mock_culprit.assert_not_called()
+
+            def fake_sub_diff(cmd, **_kwargs):
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return SimpleNamespace(returncode=0, stdout="2222222fedcba\n", stderr="")
+                return SimpleNamespace(returncode=1, stdout="1 failed", stderr="")
+
+            with patch.dict("os.environ", {"TAP_CULPRIT_BISECT": "1"}), \
+                 patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run", side_effect=fake_sub_diff), \
+                 patch("production.culprit_finder.find_culprit") as mock_culprit:
+                res_bisect = run_tap(repo_root=root, fast=False)
+                self.assertEqual(res_bisect.exit_code, 1)
+                self.assertIsNone(res_bisect.culprit_sha)
+                mock_culprit.assert_not_called()
+
+    def test_run_tap_green_persists_last_green_sha_for_subsequent_regression(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / ".git").mkdir()
+            (root / "production").mkdir()
+            (root / "production" / "ok_test.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+            def fake_sub(cmd, **_kwargs):
+                if cmd[:3] == ["git", "rev-parse", "HEAD"]:
+                    return SimpleNamespace(returncode=0, stdout="9999999abcdef\n", stderr="")
+                return SimpleNamespace(returncode=0, stdout="1 passed", stderr="")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run", side_effect=fake_sub):
+                res = run_tap(repo_root=root, fast=False)
+
+            self.assertTrue(res.passed)
+            cache_data = json.loads((root / ".citc" / "tap_cache.json").read_text(encoding="utf-8"))
+            self.assertEqual(cache_data.get("last_green_sha"), "9999999abcdef")
+
 
 if __name__ == "__main__":
     unittest.main()

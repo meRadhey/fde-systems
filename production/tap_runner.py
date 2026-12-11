@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,12 +30,14 @@ class TapReceipt(BaseModel):
     buildifier_passed: bool
     pytest_passed: bool
     cache_hits: int = 0
+    culprit_sha: Optional[str] = None
     details: str = ""
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 _TAP_CACHE_REL = Path(".citc") / "tap_cache.json"
 _EXCLUDED_WALK_DIRS = {".git", ".citc", ".venv", "__pycache__", "node_modules"}
+_GIT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 
 def find_buildifier() -> Optional[str]:
@@ -277,7 +280,13 @@ def _load_tap_cache(root: Path) -> dict[str, Any]:
         return {"version": 1, "targets": {}}
     if not isinstance(payload, dict) or not isinstance(payload.get("targets"), dict):
         return {"version": 1, "targets": {}}
-    return {"version": int(payload.get("version", 1)), "targets": dict(payload["targets"])}
+    loaded: dict[str, Any] = {
+        "version": int(payload.get("version", 1)),
+        "targets": dict(payload["targets"]),
+    }
+    if isinstance(payload.get("last_green_sha"), str):
+        loaded["last_green_sha"] = payload["last_green_sha"]
+    return loaded
 
 
 def _save_tap_cache(root: Path, cache: dict[str, Any]) -> None:
@@ -381,6 +390,7 @@ def _record_sponge_safe(
     exit_code: int,
     details: str,
     root: Path,
+    git_commit_sha: Optional[str] = None,
 ) -> None:
     """Best-effort Sponge test recording without failing the TAP runner."""
     try:
@@ -390,12 +400,116 @@ def _record_sponge_safe(
             status="PASSED" if passed else "FAILED",
             duration_ms=round(duration_ms, 2),
             exit_code=exit_code,
+            git_commit_sha=git_commit_sha,
             cl_id=os.environ.get("PIPER_CL_ID", "TRUNK"),
             error_message="" if passed else details,
             repo_root=root,
         )
     except Exception as exc:
         print(f"[tap_runner] Sponge recording skipped: {exc}", file=sys.stderr)
+
+
+def _get_head_sha(root: Path) -> Optional[str]:
+    """Returns current git HEAD commit SHA when root is a git repository."""
+    if not (root / ".git").exists():
+        return None
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"[tap_runner] Failed resolving git HEAD SHA: {exc}", file=sys.stderr)
+        return None
+    if res.returncode != 0:
+        return None
+    sha = res.stdout.strip()
+    return sha if _GIT_SHA_RE.match(sha) else None
+
+
+def _get_last_green_sha(root: Path, cache: dict[str, Any]) -> Optional[str]:
+    """Returns the most recent passing git commit SHA from Sponge or tap_cache."""
+    try:
+        from base.sponge import get_test_history
+
+        for row in get_test_history(limit=50, repo_root=root):
+            if str(row.get("status", "")).upper() != "PASSED":
+                continue
+            sha = str(row.get("git_commit_sha", "")).strip()
+            if _GIT_SHA_RE.match(sha):
+                return sha
+    except Exception as exc:
+        print(f"[tap_runner] Sponge last-green lookup skipped: {exc}", file=sys.stderr)
+
+    cached_sha = str(cache.get("last_green_sha", "") or "").strip()
+    if _GIT_SHA_RE.match(cached_sha):
+        return cached_sha
+    return None
+
+
+def _record_last_green_sha(
+    root: Path,
+    cache: dict[str, Any],
+    head_sha: Optional[str],
+    use_cache: bool,
+) -> None:
+    """Persists last_green_sha in .citc/tap_cache.json when a TAP run passes."""
+    if not use_cache or not head_sha:
+        return
+    if cache.get("last_green_sha") == head_sha:
+        return
+    cache["last_green_sha"] = head_sha
+    _save_tap_cache(root, cache)
+
+
+def _maybe_find_culprit_on_failure(
+    root: Path,
+    cache: dict[str, Any],
+    failed_targets: list[str],
+    head_sha: Optional[str],
+) -> tuple[Optional[str], Optional[str]]:
+    """Runs git-bisect culprit finder on Exit-1 regression from last green SHA."""
+    if os.environ.get("TAP_CULPRIT_BISECT") == "1" or (root / ".git" / "BISECT_LOG").exists():
+        return None, None
+    if not head_sha:
+        return None, None
+    last_green_sha = _get_last_green_sha(root, cache)
+    if not last_green_sha or last_green_sha == head_sha:
+        return None, None
+
+    try:
+        from production.culprit_finder import find_culprit
+
+        if failed_targets:
+            quoted_targets = " ".join(shlex.quote(t) for t in failed_targets)
+            test_cmd = f"{shlex.quote(sys.executable)} -m pytest --disable-socket {quoted_targets}"
+        else:
+            test_cmd = "./bin/piper tap --fast"
+
+        os.environ["TAP_CULPRIT_BISECT"] = "1"
+        try:
+            culprit_res = find_culprit(
+                good_ref=last_green_sha,
+                bad_ref=head_sha,
+                test_cmd=test_cmd,
+                repo_root=root,
+            )
+        finally:
+            os.environ.pop("TAP_CULPRIT_BISECT", None)
+
+        culprit_sha = culprit_res.culprit_sha
+        detail_line = (
+            f"CULPRIT_SHA={culprit_sha or 'NONE'} "
+            f"(regressed from {last_green_sha[:12]} to {head_sha[:12]}: {culprit_res.summary})"
+        )
+        print(detail_line)
+        return culprit_sha, detail_line
+    except Exception as exc:
+        print(f"[tap_runner] Culprit finder skipped: {exc}", file=sys.stderr)
+        return None, None
 
 
 def _run_pytest_targets(
@@ -444,14 +558,25 @@ def run_tap(
     pytest_passed = True
     tests_run = 0
     cache_hits = 0
+    culprit_sha: Optional[str] = None
     cache = _load_tap_cache(root) if use_cache else {"version": 1, "targets": {}}
+    head_sha = _get_head_sha(root)
 
     if fast:
         affected_tests = discover_affected_tests(root)
         if not affected_tests:
             duration_ms = (time.perf_counter() - start_time) * 1000.0
             details = "TAP Fast Tier: 0 affected test targets found."
-            _record_sponge_safe("TAP_FAST_AFFECTED_BATTERY (0 tests)", True, duration_ms, 0, details, root)
+            _record_last_green_sha(root, cache, head_sha, use_cache)
+            _record_sponge_safe(
+                "TAP_FAST_AFFECTED_BATTERY (0 tests)",
+                True,
+                duration_ms,
+                0,
+                details,
+                root,
+                git_commit_sha=head_sha,
+            )
             return TapReceipt(
                 passed=True,
                 exit_code=0,
@@ -473,8 +598,15 @@ def run_tap(
                 f"TAP Fast Tier cached: {tests_run} tests across {cache_hits} target(s) served in 0ms "
                 f"(cache_hits={cache_hits})."
             )
+            _record_last_green_sha(root, cache, head_sha, use_cache)
             _record_sponge_safe(
-                f"TAP_FAST_AFFECTED_BATTERY ({tests_run} tests)", True, 0.0, 0, details, root
+                f"TAP_FAST_AFFECTED_BATTERY ({tests_run} tests)",
+                True,
+                0.0,
+                0,
+                details,
+                root,
+                git_commit_sha=head_sha,
             )
             return TapReceipt(
                 passed=True,
@@ -494,9 +626,15 @@ def run_tap(
             tests_run = cached_tests_run + uncached_passed
             _update_cache_from_run(root, cache, uncached_targets, False, uncached_passed, use_cache)
             details_parts.append(f"TAP FAST PYTEST FAILED (Exit {rc_p}):\n{output_p}")
+            culprit_sha, culprit_line = _maybe_find_culprit_on_failure(
+                root, cache, uncached_rels, head_sha
+            )
+            if culprit_line:
+                details_parts.append(culprit_line)
         else:
             tests_run = cached_tests_run + uncached_passed
             _update_cache_from_run(root, cache, uncached_targets, True, uncached_passed, use_cache)
+            _record_last_green_sha(root, cache, head_sha, use_cache)
             details_parts.append(
                 f"TAP Fast Tier passed: {tests_run} tests across {len(affected_tests)} affected target(s) "
                 f"(cache_hits={cache_hits})."
@@ -506,7 +644,13 @@ def run_tap(
         exit_code = 0 if passed else 1
         details = "\n".join(details_parts)
         _record_sponge_safe(
-            f"TAP_FAST_AFFECTED_BATTERY ({tests_run} tests)", passed, duration_ms, exit_code, details, root
+            f"TAP_FAST_AFFECTED_BATTERY ({tests_run} tests)",
+            passed,
+            duration_ms,
+            exit_code,
+            details,
+            root,
+            git_commit_sha=head_sha,
         )
         return TapReceipt(
             passed=passed,
@@ -516,6 +660,7 @@ def run_tap(
             buildifier_passed=True,
             pytest_passed=pytest_passed,
             cache_hits=cache_hits,
+            culprit_sha=culprit_sha,
             details=details,
         )
 
@@ -574,6 +719,8 @@ def run_tap(
             duration_ms = 0.0 if not buildifier_bin else round((time.perf_counter() - start_time) * 1000.0, 2)
             passed = buildifier_passed
             exit_code = 0 if passed else 1
+            if passed:
+                _record_last_green_sha(root, cache, head_sha, use_cache)
             details = "\n".join(details_parts)
             _record_sponge_safe(
                 f"TAP_PARALLEL_HERMETIC_BATTERY ({tests_run} tests)",
@@ -582,6 +729,7 @@ def run_tap(
                 exit_code,
                 details,
                 root,
+                git_commit_sha=head_sha,
             )
             return TapReceipt(
                 passed=passed,
@@ -600,6 +748,11 @@ def run_tap(
             pytest_passed = False
             _update_cache_from_run(root, cache, uncached_targets, False, uncached_passed, use_cache)
             details_parts.append(f"PYTEST FAILED (Exit {rc_p}):\n{output_p}")
+            culprit_sha, culprit_line = _maybe_find_culprit_on_failure(
+                root, cache, pytest_targets, head_sha
+            )
+            if culprit_line:
+                details_parts.append(culprit_line)
         else:
             _update_cache_from_run(root, cache, uncached_targets, True, uncached_passed, use_cache)
             details_parts.append(
@@ -610,12 +763,19 @@ def run_tap(
         if rc_p != 0:
             pytest_passed = False
             details_parts.append(f"PYTEST FAILED (Exit {rc_p}):\n{output_p}")
+            culprit_sha, culprit_line = _maybe_find_culprit_on_failure(
+                root, cache, [], head_sha
+            )
+            if culprit_line:
+                details_parts.append(culprit_line)
         else:
             details_parts.append(f"Pytest passed: {tests_run} tests verified hermetically.")
 
     duration_ms = (time.perf_counter() - start_time) * 1000.0
     passed = buildifier_passed and pytest_passed
     exit_code = 0 if passed else 1
+    if passed:
+        _record_last_green_sha(root, cache, head_sha, use_cache)
 
     _record_sponge_safe(
         f"TAP_PARALLEL_HERMETIC_BATTERY ({tests_run} tests)",
@@ -624,6 +784,7 @@ def run_tap(
         exit_code,
         "\n".join(details_parts),
         root,
+        git_commit_sha=head_sha,
     )
 
     return TapReceipt(
@@ -634,6 +795,7 @@ def run_tap(
         buildifier_passed=buildifier_passed,
         pytest_passed=pytest_passed,
         cache_hits=cache_hits,
+        culprit_sha=culprit_sha,
         details="\n".join(details_parts),
     )
 
