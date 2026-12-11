@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -47,7 +48,7 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
 
     Routing rules:
       - `*.py` -> `pytest --disable-socket`
-      - `BUILD.bazel` (and `.bazel`/`.bzl`) -> `buildifier`
+      - `BUILD.bazel` / Starlark -> `buildifier -mode=check -r .` (always enforced, zero-skip)
       - `production/|services/` -> `gcp_billing_watchdog` + `cloud_run_deploy_gate`
     Empty diff falls back to full monorepo enforcement.
     """
@@ -81,7 +82,7 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
         "bazel_files": bazel_files,
         "infra_files": infra_files,
         "run_pytest": bool(py_files),
-        "run_buildifier": bool(bazel_files),
+        "run_buildifier": True,
         "run_gcp_billing_watchdog": bool(infra_files),
         "run_cloud_run_deploy_gate": bool(infra_files),
     }
@@ -89,6 +90,7 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
 
 def CheckBuildifier(workspace_root, target_files: Optional[List[str]] = None):
     """Asserts all BUILD.bazel and Starlark files conform to buildifier formatting."""
+    buildifier_bin = shutil.which("buildifier") or "/opt/homebrew/bin/buildifier"
     if target_files:
         existing = [
             str(Path(workspace_root) / rel)
@@ -97,10 +99,11 @@ def CheckBuildifier(workspace_root, target_files: Optional[List[str]] = None):
         ]
         if not existing:
             return []
-        cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", *existing]
+        cmd = [buildifier_bin, "-mode=check", *existing]
+        res = subprocess.run(cmd, capture_output=True, text=True)
     else:
-        cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", "-r", workspace_root]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = [buildifier_bin, "-mode=check", "-r", "."]
+        res = subprocess.run(cmd, cwd=workspace_root, capture_output=True, text=True)
     if res.returncode != 0:
         return [f"BUILDIFIER_FAIL: Unformatted Starlark files:\n{res.stderr or res.stdout}"]
     return []
@@ -939,11 +942,8 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
         f"gcp_cloud_run={tricorder_plan['run_gcp_billing_watchdog']}"
     )
 
-    if tricorder_plan["run_buildifier"]:
-        print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
-        errors.extend(CheckBuildifier(workspace_root, target_files=tricorder_plan["bazel_files"] or None))
-    else:
-        print("[PRESUBMIT] 1/5 Skipping Buildifier Starlark check (Tricorder: no BUILD.bazel diff).")
+    print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
+    errors.extend(CheckBuildifier(workspace_root))
 
     print("[PRESUBMIT] 2/5 Running Portfolio CIO & Hook Integrity Gate...")
     errors.extend(CheckPortfolioCIOAndHooks(workspace_root))

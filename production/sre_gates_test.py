@@ -248,3 +248,82 @@ def test_autopsy_consumes_dapper_trace_file(tmp_path: Path):
     bad_trace = tmp_path / "bad_trace.json"
     bad_trace.write_text(bad_rec.to_json(), encoding="utf-8")
     assert run_autopsy("bin/piper", repo_root=repo, sponge_repo_root=repo, trace_file=bad_trace) == 1
+
+
+def test_route_tricorder_checks_always_enables_buildifier():
+    plan = PRESUBMIT.route_tricorder_checks(["services/botmart/app.py"])
+    assert plan["mode"] == "diff_driven"
+    assert plan["run_buildifier"] is True
+
+
+def test_check_buildifier_uses_shutil_which_and_recursive_dot(tmp_path: Path):
+    class MockProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    with (
+        patch("PRESUBMIT.shutil.which", return_value="/custom/bin/buildifier"),
+        patch("PRESUBMIT.subprocess.run", return_value=MockProc()) as mock_run,
+    ):
+        errs = PRESUBMIT.CheckBuildifier(str(tmp_path))
+
+    assert errs == []
+    mock_run.assert_called_once_with(
+        ["/custom/bin/buildifier", "-mode=check", "-r", "."],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_check_buildifier_fails_closed_on_nonzero_exit(tmp_path: Path):
+    class MockFailProc:
+        returncode = 1
+        stdout = ""
+        stderr = "BUILD.bazel # reformat"
+
+    with (
+        patch("PRESUBMIT.shutil.which", return_value=None),
+        patch("PRESUBMIT.subprocess.run", return_value=MockFailProc()) as mock_run,
+    ):
+        errs = PRESUBMIT.CheckBuildifier(str(tmp_path))
+
+    assert len(errs) == 1
+    assert "BUILDIFIER_FAIL" in errs[0]
+    mock_run.assert_called_once_with(
+        ["/opt/homebrew/bin/buildifier", "-mode=check", "-r", "."],
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_presubmit_runs_buildifier_zero_skip_on_py_only_diff(tmp_path: Path, capsys):
+    with (
+        patch.object(PRESUBMIT, "CheckBuildifier", return_value=[]) as mock_buildifier,
+        patch.object(PRESUBMIT, "CheckPortfolioCIOAndHooks", return_value=[]),
+        patch.object(PRESUBMIT, "CheckPackageVisibilityBoundaries", return_value=[]),
+        patch.object(PRESUBMIT, "CheckG3docIntegrity", return_value=[]),
+        patch.object(PRESUBMIT, "check_service_canonical_parity", return_value=True),
+        patch.object(PRESUBMIT, "check_doc_canonical_drift", return_value=True),
+        patch.object(PRESUBMIT, "CheckLivingArchitectureInvariants", return_value=[]),
+        patch.object(PRESUBMIT, "CheckUnguardedLLMCalls", return_value=[]),
+        patch.object(PRESUBMIT, "CheckSchemaWireBreaking", return_value=[]),
+        patch.object(PRESUBMIT, "CheckHeadlessHealerLock", return_value=[]),
+        patch.object(PRESUBMIT, "CheckPIIAndSecretGate", return_value=[]),
+        patch.object(PRESUBMIT, "CheckDeterministicServiceContract", return_value=[]),
+        patch.object(PRESUBMIT, "CheckGcpBillingWatchdog", return_value=[]),
+        patch.object(PRESUBMIT, "CheckCloudRunDeployGate", return_value=[]),
+        patch.object(PRESUBMIT, "CheckHermeticTests", return_value=[]),
+    ):
+        exit_code = PRESUBMIT._run_presubmit_gates(
+            str(tmp_path), changed_files=["services/botmart/app.py"]
+        )
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    assert "[PRESUBMIT] 1/5 Running Buildifier Starlark check..." in captured.out
+    assert "Skipping Buildifier" not in captured.out
+    mock_buildifier.assert_called_once_with(str(tmp_path))
+
