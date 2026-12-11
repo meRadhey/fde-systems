@@ -8,6 +8,7 @@ py_library(
         "http_fetch.py",
         "mcp_gateway.py",
         "slack_master.py",
+        "slack_socket_listener.py",
     ],
     visibility = ["//visibility:public"],
     deps = ["//base"],
@@ -28,5 +29,11 @@ py_test(
 py_test(
     name = "slack_master_test",
     srcs = ["slack_master_test.py"],
+    deps = [":net"],
+)
+
+py_test(
+    name = "slack_socket_listener_test",
+    srcs = ["slack_socket_listener_test.py"],
     deps = [":net"],
 )

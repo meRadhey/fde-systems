@@ -401,23 +401,18 @@ class DuckDBReconciler:
         return reconciled_records
 
     def _post_slack_thread_reply(self, channel: str, thread_ts: str, text: str, token: str) -> bool:
-        """Sends closed-loop confirmation reply into the Slack thread via fail-closed circuit breaker."""
-        url = "https://slack.com/api/chat.postMessage"
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json; charset=utf-8",
-        }
-        payload = {
-            "channel": channel,
-            "thread_ts": thread_ts,
-            "text": text,
-        }
-        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
+        """Sends closed-loop confirmation reply into the Slack thread via net.slack_master + circuit breaker."""
+        from net.slack_master import _default_http_post, get_master_tokens
 
         def _send() -> bool:
-            with urllib.request.urlopen(req, timeout=10.0) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-                return bool(res.get("ok"))
+            resolved_token = token or get_master_tokens().get("bot_token", "")
+            payload = {
+                "channel": channel,
+                "thread_ts": thread_ts,
+                "text": text,
+            }
+            res = _default_http_post("https://slack.com/api/chat.postMessage", resolved_token, payload)
+            return bool(res.get("ok"))
 
         return slack_circuit_breaker.execute_with_fallback(_send, False)
 

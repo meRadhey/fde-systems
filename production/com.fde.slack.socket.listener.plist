@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.fde.slack.socket.listener</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>-m</string>
+        <string>net.slack_socket_listener</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>~/Projects/FDE-Systems</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/tmp/fde_slack_socket_listener.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>/tmp/fde_slack_socket_listener.err.log</string>
+</dict>
+</plist>
