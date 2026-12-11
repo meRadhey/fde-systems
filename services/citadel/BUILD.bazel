@@ -1,11 +1,24 @@
-load("@rules_python//python:defs.bzl", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
 package(default_visibility = ["//visibility:private"])
+
+py_library(
+    name = "citadel",
+    srcs = [
+        "aggregator.py",
+        "digest.py",
+    ],
+    deps = [
+        "//base",
+        "//net",
+    ],
+)
 
 py_test(
     name = "citadel_test",
     srcs = ["citadel_test.py"],
     deps = [
+        ":citadel",
         "//base",
         "//net",
     ],
