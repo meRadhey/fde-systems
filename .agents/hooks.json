@@ -66,6 +66,11 @@
       },
       {
         "type": "command",
+        "command": "/usr/bin/env python3 .agents/scripts/one_liner_stop_gate.py",
+        "timeout": 10
+      },
+      {
+        "type": "command",
         "command": "python3 PRESUBMIT.py",
         "timeout": 60
       }
