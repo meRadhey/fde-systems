@@ -3,6 +3,7 @@
 """Root Chromium-grade presubmit script for FDE-Systems monorepo."""
 
 import ast
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -756,7 +757,56 @@ def CheckDeterministicServiceContract(workspace_root: str) -> List[str]:
     return errors
 
 
-def CheckPIIAndSecretGate(workspace_root: str) -> List[str]:
+def _record_pii_gate_audit_and_rotate(
+    workspace_root: str,
+    errors: List[str],
+    *,
+    rotation_hook: Optional[Any] = None,
+) -> None:
+    """Writes redacted PII/Secret block audit to .citc/pii_gate_audit.jsonl and triggers Keychain rotation."""
+    root = Path(workspace_root)
+    root_str = str(root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    presubmit_dir = str(Path(__file__).resolve().parent)
+    if presubmit_dir not in sys.path:
+        sys.path.insert(0, presubmit_dir)
+
+    rotation_receipts: Any = []
+    rotation_hook_invoked = False
+    try:
+        if rotation_hook is not None:
+            rotation_receipts = rotation_hook(errors, root)
+            rotation_hook_invoked = True
+        else:
+            from base.keychain_vault import invoke_secret_rotation_hook
+
+            rotation_receipts = invoke_secret_rotation_hook(errors, repo_root=root)
+            rotation_hook_invoked = bool(rotation_receipts)
+    except Exception as exc:
+        rotation_receipts = [{"status": "ROTATION_HOOK_ERROR", "error": str(exc)}]
+        rotation_hook_invoked = True
+
+    audit_path = root / ".citc" / "pii_gate_audit.jsonl"
+    audit_path.parent.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+        "event": "PII_GATE_BLOCKED",
+        "exit_code": 1,
+        "finding_count": len(errors),
+        "findings": list(errors),
+        "rotation_hook_invoked": rotation_hook_invoked,
+        "rotation_receipts": rotation_receipts,
+    }
+    with open(audit_path, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry) + "\n")
+
+
+def CheckPIIAndSecretGate(
+    workspace_root: str,
+    *,
+    rotation_hook: Optional[Any] = None,
+) -> List[str]:
     """Permanent deterministic gate blocking secrets, financial PII, and hardcoded machine paths."""
     import re
     errors: List[str] = []
@@ -807,7 +857,22 @@ def CheckPIIAndSecretGate(workspace_root: str) -> List[str]:
                             )
         except Exception as exc:
             errors.append(f"PII_GATE_READ_ERROR: {rel_path}: {exc}")
+    if errors:
+        _record_pii_gate_audit_and_rotate(workspace_root, errors, rotation_hook=rotation_hook)
     return errors
+
+
+def enforce_pii_and_secret_gate(
+    workspace_root: str,
+    *,
+    rotation_hook: Optional[Any] = None,
+) -> int:
+    """Runs CheckPIIAndSecretGate and returns deterministic Exit Code 0 (clean) or 1 (blocked)."""
+    errors = CheckPIIAndSecretGate(workspace_root, rotation_hook=rotation_hook)
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        return 1
+    return 0
 
 
 def CheckGcpBillingWatchdog(workspace_root: str) -> List[str]:
@@ -1124,4 +1189,11 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
 
 
 if __name__ == "__main__":
+    if "--pii-only" in sys.argv:
+        target_ws = os.path.dirname(os.path.abspath(__file__))
+        if "--workspace" in sys.argv:
+            idx = sys.argv.index("--workspace")
+            if idx + 1 < len(sys.argv):
+                target_ws = sys.argv[idx + 1]
+        sys.exit(enforce_pii_and_secret_gate(target_ws))
     sys.exit(CheckChangeOnCommit())

@@ -133,6 +133,13 @@ def sync_public_github_snapshot(
             else:
                 pii_errors = pii_checker(str(repo_root))
             if pii_errors:
+                try:
+                    from base.keychain_vault import invoke_secret_rotation_hook
+
+                    invoke_secret_rotation_hook(pii_errors, repo_root=repo_root)
+                except Exception as rot_exc:
+                    err_msg = f"PII rotation hook failed: {rot_exc}"
+                    _append_crash_audit(repo_root, cl_id, err_msg)
                 raise RuntimeError(f"PII/Secret gate blocked push ({len(pii_errors)} findings): {pii_errors[0]}")
 
             # 2. Ensure remote is configured

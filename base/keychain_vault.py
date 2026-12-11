@@ -20,6 +20,13 @@ from typing import Callable, Optional
 
 KEYCHAIN_SERVICE_PREFIX = "com.fde.piper."
 SECURITY_CLI = "/usr/bin/security"
+ROTATION_SECRET_RULES = (
+    "SLACK_TOKEN",
+    "GOOGLE_API_KEY",
+    "OPENAI_KEY",
+    "GITHUB_PAT",
+    "AWS_ACCESS_KEY",
+)
 
 RunnerType = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
@@ -31,6 +38,9 @@ def _default_runner(cmd: list[str]) -> subprocess.CompletedProcess[str]:
         text=True,
         check=False,
     )
+
+
+_ORIGINAL_DEFAULT_RUNNER = _default_runner
 
 
 def normalize_secret_key(key_name: str) -> str:
@@ -139,6 +149,64 @@ def migrate_env_file(
     tmp_path.write_text("\n".join(migrated_lines) + "\n", encoding="utf-8")
     tmp_path.replace(env_file)
     return 0
+
+
+def _extract_secret_rules(findings: list[str]) -> list[str]:
+    """Extracts unique secret rule names from PII/Secret gate finding lines."""
+    rules: list[str] = []
+    for item in findings:
+        match = re.search(r"\[([A-Z0-9_]+)\]", str(item))
+        if not match:
+            continue
+        rule = match.group(1)
+        if rule in ROTATION_SECRET_RULES and rule not in rules:
+            rules.append(rule)
+    return rules
+
+
+def invoke_secret_rotation_hook(
+    findings: list[str],
+    repo_root: Optional[Path] = None,
+    account: str = "piper-control-plane",
+    runner: Optional[RunnerType] = None,
+    rotation_hook: Optional[Callable[[list[str], Optional[Path]], list[dict[str, str]]]] = None,
+) -> list[dict[str, str]]:
+    """Triggers Keychain quarantine/rotation hook when secret leaks are detected."""
+    rules = _extract_secret_rules(findings)
+    if not rules:
+        return []
+    if rotation_hook is not None:
+        return rotation_hook(rules, repo_root)
+
+    receipts: list[dict[str, str]] = []
+    in_pytest = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    effective_runner = runner
+    for rule in rules:
+        keychain_key = f"ROTATION_REQUIRED_{rule}"
+        if (
+            in_pytest
+            and effective_runner is None
+            and _default_runner is _ORIGINAL_DEFAULT_RUNNER
+        ):
+            # Never mutate host macOS Keychain during pytest unless a mock runner is supplied.
+            receipts.append({
+                "rule": rule,
+                "keychain_key": normalize_secret_key(keychain_key),
+                "status": "DRY_RUN_PYTEST",
+            })
+            continue
+        ok = set_secret(
+            keychain_key,
+            f"ROTATE_IMMEDIATELY:{int(time.time())}",
+            account=account,
+            runner=effective_runner,
+        )
+        receipts.append({
+            "rule": rule,
+            "keychain_key": normalize_secret_key(keychain_key),
+            "status": "ROTATION_QUEUED" if ok else "ROTATION_FAILED",
+        })
+    return receipts
 
 
 def main(argv: Optional[list[str]] = None) -> int:
