@@ -533,50 +533,11 @@ def cmd_citc_status(args: argparse.Namespace) -> int:
 
 
 def cmd_tap(args: argparse.Namespace) -> int:
-    if getattr(args, "fast", False):
-        import time as _time
-        t0 = _time.monotonic()
-        st = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        changed = []
-        for line in st.stdout.splitlines():
-            if len(line) > 3:
-                path = line[3:].strip().split(" -> ")[-1]
-                if path.endswith(".py") and (REPO_ROOT / path).exists():
-                    changed.append(path)
-        impacted_tests = set()
-        for f in changed:
-            if f.endswith("_test.py"):
-                impacted_tests.add(f)
-            try:
-                br = blast_radius(f, repo_root=REPO_ROOT)
-                for t in br.get("impacted_tests", []):
-                    if (REPO_ROOT / t).exists():
-                        impacted_tests.add(t)
-            except Exception:
-                pass
-        if not impacted_tests:
-            dur = round((_time.monotonic() - t0) * 1000, 1)
-            print(f"TAP PTS (--fast): 0 impacted tests for {len(changed)} modified files ({dur} ms) (Exit Code 0)")
-            return 0
-        tests_list = sorted(impacted_tests)
-        res = subprocess.run(
-            [sys.executable, "-m", "pytest", "--disable-socket", "-q", *tests_list],
-            cwd=REPO_ROOT,
-            check=False,
-        )
-        dur = round((_time.monotonic() - t0) * 1000, 1)
-        print(f"TAP PTS (--fast): {len(tests_list)} impacted test(s) in {dur} ms (Exit Code {res.returncode})")
-        return res.returncode
-
     cores = getattr(args, "cores", None)
-    receipt = run_tap(repo_root=REPO_ROOT, num_cores=cores)
-    print(f"TAP Parallel Hermetic Test Battery (Exit Code {receipt.exit_code}):")
+    fast = bool(getattr(args, "fast", False))
+    receipt = run_tap(repo_root=REPO_ROOT, num_cores=cores, fast=fast)
+    label = "TAP Fast Affected-Only Tier" if fast else "TAP Parallel Hermetic Test Battery"
+    print(f"{label} (Exit Code {receipt.exit_code}):")
     print(f"Passed:      {receipt.passed}")
     print(f"Tests Run:   {receipt.tests_run}")
     print(f"Duration:    {receipt.duration_ms} ms")
@@ -588,7 +549,7 @@ def cmd_tap(args: argparse.Namespace) -> int:
     # Checkpoint 3: Sponge DuckDB Flight Recorder
     try:
         record_test_result(
-            test_name="tap_presubmit_battery",
+            test_name="tap_fast_battery" if fast else "tap_presubmit_battery",
             status="PASSED" if receipt.passed else "FAILED",
             duration_ms=receipt.duration_ms,
             exit_code=receipt.exit_code,
@@ -2797,7 +2758,7 @@ def main() -> int:
     # TAP subcommand
     tap_p = subparsers.add_parser("tap", help="Run TAP parallel hermetic tests")
     tap_p.add_argument("--cores", type=int, default=None, help="Parallel CPU cores")
-    tap_p.add_argument("--fast", action="store_true", help="Run Kythe blast-radius PTS filtered tests only")
+    tap_p.add_argument("--fast", action="store_true", help="Run TAP Fast Tier (affected unit/smoke tests only)")
 
     # Critique subcommand
     critique_p = subparsers.add_parser("critique", help="Run Critique review on CL")

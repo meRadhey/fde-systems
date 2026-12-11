@@ -40,10 +40,104 @@ def find_buildifier() -> Optional[str]:
     return shutil.which("buildifier")
 
 
+def _parse_porcelain_path(raw_line: str) -> str:
+    """Extracts normalized repo-relative path from a `git status --porcelain` line."""
+    if len(raw_line) <= 3:
+        return ""
+    entry = raw_line[3:].strip()
+    if " -> " in entry:
+        entry = entry.split(" -> ")[-1].strip()
+    return entry.strip('"').lstrip("./").replace("\\", "/")
+
+
+def discover_affected_tests(repo_root: Optional[str | Path] = None) -> list[str]:
+    """Discovers affected *_test.py targets from git diff HEAD and working tree status."""
+    root = Path(repo_root).resolve() if repo_root else find_repo_root()
+    changed_paths: set[str] = set()
+
+    diff_res = subprocess.run(
+        ["git", "diff", "--name-only", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if diff_res.returncode == 0:
+        for line in diff_res.stdout.splitlines():
+            rel = line.strip().strip('"').lstrip("./").replace("\\", "/")
+            if rel and not rel.startswith(".citc/"):
+                changed_paths.add(rel)
+
+    status_res = subprocess.run(
+        ["git", "status", "--porcelain"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if status_res.returncode == 0:
+        for raw_line in status_res.stdout.splitlines():
+            rel = _parse_porcelain_path(raw_line)
+            if not rel or rel.startswith(".citc/"):
+                continue
+            candidate_dir = root / rel
+            if candidate_dir.is_dir():
+                for py_file in sorted(candidate_dir.rglob("*.py")):
+                    changed_paths.add(py_file.relative_to(root).as_posix())
+            else:
+                changed_paths.add(rel)
+
+    affected_tests: set[str] = set()
+    for rel in sorted(changed_paths):
+        if rel.endswith("_test.py"):
+            if (root / rel).is_file():
+                affected_tests.add(rel)
+            continue
+        if not rel.endswith(".py"):
+            continue
+        rel_path = Path(rel)
+        direct_test = rel_path.with_name(f"{rel_path.stem}_test.py")
+        if (root / direct_test).is_file():
+            affected_tests.add(direct_test.as_posix())
+        elif rel_path.parent != Path("."):
+            pkg_dir = root / rel_path.parent
+            if pkg_dir.is_dir():
+                for candidate in sorted(pkg_dir.glob("*_test.py")):
+                    if candidate.is_file():
+                        affected_tests.add(candidate.relative_to(root).as_posix())
+
+    return sorted(affected_tests)
+
+
+def _record_sponge_safe(
+    test_name: str,
+    passed: bool,
+    duration_ms: float,
+    exit_code: int,
+    details: str,
+    root: Path,
+) -> None:
+    """Best-effort Sponge test recording without failing the TAP runner."""
+    try:
+        from base.sponge import record_test_result
+        record_test_result(
+            test_name=test_name,
+            status="PASSED" if passed else "FAILED",
+            duration_ms=round(duration_ms, 2),
+            exit_code=exit_code,
+            cl_id=os.environ.get("PIPER_CL_ID", "TRUNK"),
+            error_message="" if passed else details,
+            repo_root=root,
+        )
+    except Exception as exc:
+        print(f"[tap_runner] Sponge recording skipped: {exc}", file=sys.stderr)
+
+
 def run_tap(
     repo_root: Optional[str | Path] = None,
     num_cores: Optional[int] = None,
     touched_files: Optional[list[str]] = None,
+    fast: bool = False,
 ) -> TapReceipt:
     """Executes parallel hermetic tests across CPU cores with --disable-socket and runs buildifier."""
     start_time = time.perf_counter()
@@ -54,6 +148,63 @@ def run_tap(
     buildifier_passed = True
     pytest_passed = True
     tests_run = 0
+
+    if fast:
+        affected_tests = discover_affected_tests(root)
+        if not affected_tests:
+            duration_ms = (time.perf_counter() - start_time) * 1000.0
+            details = "TAP Fast Tier: 0 affected test targets found."
+            _record_sponge_safe("TAP_FAST_AFFECTED_BATTERY (0 tests)", True, duration_ms, 0, details, root)
+            return TapReceipt(
+                passed=True,
+                exit_code=0,
+                tests_run=0,
+                duration_ms=round(duration_ms, 2),
+                buildifier_passed=True,
+                pytest_passed=True,
+                details=details,
+            )
+
+        cmd_pytest = [
+            sys.executable,
+            "-m",
+            "pytest",
+            f"--rootdir={root}",
+            *affected_tests,
+            "--disable-socket",
+        ]
+        res_p = subprocess.run(
+            cmd_pytest,
+            cwd=root,
+            env={**os.environ, "PYTHONPATH": str(root)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        output_p = (res_p.stdout or "") + (res_p.stderr or "")
+        match = re.search(r"(\d+)\s+passed", output_p)
+        tests_run = int(match.group(1)) if match else output_p.count(".")
+        if res_p.returncode != 0:
+            pytest_passed = False
+            details_parts.append(f"TAP FAST PYTEST FAILED (Exit {res_p.returncode}):\n{output_p}")
+        else:
+            details_parts.append(
+                f"TAP Fast Tier passed: {tests_run} tests across {len(affected_tests)} affected target(s)."
+            )
+        duration_ms = (time.perf_counter() - start_time) * 1000.0
+        passed = pytest_passed
+        exit_code = 0 if passed else 1
+        details = "\n".join(details_parts)
+        _record_sponge_safe(f"TAP_FAST_AFFECTED_BATTERY ({tests_run} tests)", passed, duration_ms, exit_code, details, root)
+        return TapReceipt(
+            passed=passed,
+            exit_code=exit_code,
+            tests_run=tests_run,
+            duration_ms=round(duration_ms, 2),
+            buildifier_passed=True,
+            pytest_passed=pytest_passed,
+            details=details,
+        )
 
     # 1. Buildifier Check
     buildifier_bin = find_buildifier()
