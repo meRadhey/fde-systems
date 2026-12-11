@@ -8,8 +8,9 @@ import argparse
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 import json
+import subprocess
 import sys
-from typing import Any, List, Mapping, Sequence
+from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 WARN_INR = Decimal("500")
 HARD_CAP_INR = Decimal("1500")
@@ -214,6 +215,99 @@ def aggregate_billing_projects(
     )
 
 
+def _run_gcloud_json(cmd: List[str]) -> Tuple[List[Any] | None, bool]:
+    """Run a gcloud JSON command safely and return (items_or_none, permission_denied)."""
+    try:
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None, False
+
+    stderr_upper = str(res.stderr or "").upper()
+    perm_denied = "PERMISSION_DENIED" in stderr_upper or "PERMISSION DENIED" in stderr_upper
+    if res.returncode != 0:
+        return None, perm_denied
+
+    try:
+        parsed = json.loads(res.stdout or "[]")
+    except ValueError:
+        return None, False
+    if not isinstance(parsed, list):
+        return None, False
+    return parsed, False
+
+
+def _probe_project_resource_count(
+    cmd: List[str],
+    service_name: str,
+    unchecked: List[str],
+) -> Tuple[int, bool]:
+    """Probe a per-project gcloud list endpoint and record unchecked service on failure."""
+    items, perm_denied = _run_gcloud_json(cmd)
+    if items is None:
+        unchecked.append(service_name)
+        return 0, perm_denied
+    return len(items), False
+
+
+def probe_live_projects(
+    billing_account: str = DEFAULT_BILLING_ACCOUNT,
+) -> WatchdogReport:
+    """Discover GCP projects via gcloud and aggregate shared Secret Manager & Scheduler quotas."""
+    projects_data, root_perm_denied = _run_gcloud_json(
+        ["gcloud", "projects", "list", "--format=json"]
+    )
+    if projects_data is None:
+        return evaluate_billing(
+            project_id="none",
+            spend_inr=Decimal("0"),
+            billing_account=billing_account,
+            permission_denied=root_perm_denied,
+            unchecked_services=["projects_list"],
+            projects=[],
+        )
+
+    project_ids = [
+        str(item.get("projectId") or item.get("project_id") or "").strip()
+        for item in projects_data
+        if isinstance(item, Mapping)
+    ]
+    project_ids = [pid for pid in project_ids if pid]
+    if not project_ids:
+        return aggregate_billing_projects([], billing_account=billing_account)
+
+    snapshots: List[Dict[str, Any]] = []
+    for pid in project_ids:
+        unchecked: List[str] = []
+        secret_count, sec_perm = _probe_project_resource_count(
+            ["gcloud", "secrets", "list", f"--project={pid}", "--format=json"],
+            "secretmanager",
+            unchecked,
+        )
+        scheduler_count, sched_perm = _probe_project_resource_count(
+            ["gcloud", "scheduler", "jobs", "list", f"--project={pid}", "--format=json"],
+            "cloudscheduler",
+            unchecked,
+        )
+        snapshots.append(
+            {
+                "project_id": pid,
+                "spend_inr": "0",
+                "secret_count": secret_count,
+                "scheduler_count": scheduler_count,
+                "unchecked_services": unchecked,
+                "permission_denied": sec_perm or sched_perm,
+            }
+        )
+
+    return aggregate_billing_projects(snapshots, billing_account=billing_account)
+
+
 def format_slack_alert(report: WatchdogReport) -> str:
     """Format a 2-second scannable Slack alert for #meta-scuba-ui-watchdog."""
     icon = {"GREEN": "✅", "WARN": "⚠️", "CRITICAL": "🚨"}[report.status]
@@ -262,26 +356,34 @@ def main(argv: List[str] | None = None) -> int:
     parser.add_argument("--artifact-registry-gb", type=Decimal, default=Decimal("0.0"))
     parser.add_argument("--permission-denied", action="store_true")
     parser.add_argument("--unchecked-services", nargs="*", default=[])
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Auto-probe live GCP projects, Secret Manager secrets, and Cloud Scheduler jobs via gcloud",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    report = evaluate_billing(
-        project_id=args.project,
-        spend_inr=args.spend_inr,
-        top_culprit=args.top_culprit,
-        reason=args.reason,
-        vm_count=args.vm_count,
-        sql_count=args.sql_count,
-        cloud_run_count=args.cloud_run_count,
-        min_scale_leaks=_parse_csv_tokens(args.min_scale_leaks),
-        gcs_mib=args.gcs_mib,
-        billing_account=args.billing_account,
-        secret_count=args.secret_count,
-        scheduler_count=args.scheduler_count,
-        artifact_registry_gb=args.artifact_registry_gb,
-        unchecked_services=_parse_csv_tokens(args.unchecked_services),
-        permission_denied=args.permission_denied,
-    )
+    if args.live:
+        report = probe_live_projects(billing_account=args.billing_account)
+    else:
+        report = evaluate_billing(
+            project_id=args.project,
+            spend_inr=args.spend_inr,
+            top_culprit=args.top_culprit,
+            reason=args.reason,
+            vm_count=args.vm_count,
+            sql_count=args.sql_count,
+            cloud_run_count=args.cloud_run_count,
+            min_scale_leaks=_parse_csv_tokens(args.min_scale_leaks),
+            gcs_mib=args.gcs_mib,
+            billing_account=args.billing_account,
+            secret_count=args.secret_count,
+            scheduler_count=args.scheduler_count,
+            artifact_registry_gb=args.artifact_registry_gb,
+            unchecked_services=_parse_csv_tokens(args.unchecked_services),
+            permission_denied=args.permission_denied,
+        )
     if args.json:
         print(json.dumps(asdict(report), indent=2))
     else:

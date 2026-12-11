@@ -18,6 +18,7 @@ from production.gcp_billing_watchdog import (
     evaluate_billing,
     format_slack_alert,
     main,
+    probe_live_projects,
 )
 
 
@@ -297,6 +298,109 @@ class GcpBillingWatchdogTest(unittest.TestCase):
         )
         self.assertEqual(green_res.returncode, 0, green_res.stderr)
         self.assertIn("GREEN", green_res.stdout)
+
+    def _gcloud_ok(self, payload):
+        return subprocess.CompletedProcess(
+            args=["gcloud"],
+            returncode=0,
+            stdout=json.dumps(payload),
+            stderr="",
+        )
+
+    def test_live_multi_project_secrets_breach_exits_1(self):
+        with patch("production.gcp_billing_watchdog.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                self._gcloud_ok([{"projectId": "proj-alpha"}, {"projectId": "proj-beta"}]),
+                self._gcloud_ok([{"name": f"s{i}"} for i in range(4)]),
+                self._gcloud_ok([{"name": "j1"}]),
+                self._gcloud_ok([{"name": f"s{i}"} for i in range(3)]),
+                self._gcloud_ok([{"name": "j2"}]),
+            ]
+            buf = io.StringIO()
+            with patch("sys.stdout", buf):
+                rc = main(["--live", "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "CRITICAL")
+        self.assertEqual(payload["projects"], ["proj-alpha", "proj-beta"])
+        self.assertEqual(payload["secret_count"], 7)
+        self.assertEqual(payload["scheduler_count"], 2)
+        self.assertIn("Secret Manager", payload["reason"])
+        called_cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertEqual(
+            called_cmds,
+            [
+                ["gcloud", "projects", "list", "--format=json"],
+                ["gcloud", "secrets", "list", "--project=proj-alpha", "--format=json"],
+                ["gcloud", "scheduler", "jobs", "list", "--project=proj-alpha", "--format=json"],
+                ["gcloud", "secrets", "list", "--project=proj-beta", "--format=json"],
+                ["gcloud", "scheduler", "jobs", "list", "--project=proj-beta", "--format=json"],
+            ],
+        )
+
+    def test_live_multi_project_scheduler_breach_exits_1(self):
+        with patch("production.gcp_billing_watchdog.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                self._gcloud_ok([{"projectId": "proj-alpha"}, {"projectId": "proj-beta"}]),
+                self._gcloud_ok([{"name": "s1"}, {"name": "s2"}]),
+                self._gcloud_ok([{"name": "j1"}, {"name": "j2"}]),
+                self._gcloud_ok([{"name": "s3"}, {"name": "s4"}]),
+                self._gcloud_ok([{"name": "j3"}, {"name": "j4"}]),
+            ]
+            buf = io.StringIO()
+            with patch("sys.stdout", buf):
+                rc = main(["--live", "--json"])
+        self.assertEqual(rc, 1)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "CRITICAL")
+        self.assertEqual(payload["secret_count"], 4)
+        self.assertEqual(payload["scheduler_count"], 4)
+        self.assertIn("Cloud Scheduler", payload["reason"])
+
+    def test_live_multi_project_green_within_quota_exits_0(self):
+        with patch("production.gcp_billing_watchdog.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                self._gcloud_ok([{"projectId": "proj-alpha"}, {"projectId": "proj-beta"}]),
+                self._gcloud_ok([{"name": f"s{i}"} for i in range(3)]),
+                self._gcloud_ok([{"name": "j1"}]),
+                self._gcloud_ok([{"name": f"s{i}"} for i in range(3)]),
+                self._gcloud_ok([{"name": "j2"}, {"name": "j3"}]),
+            ]
+            buf = io.StringIO()
+            with patch("sys.stdout", buf):
+                rc = main(["--live", "--billing-account", "Vanquish Nutrition India", "--json"])
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "GREEN")
+        self.assertEqual(payload["billing_account"], "Vanquish Nutrition India")
+        self.assertEqual(payload["projects"], ["proj-alpha", "proj-beta"])
+        self.assertEqual(payload["secret_count"], 6)
+        self.assertEqual(payload["scheduler_count"], 3)
+
+    def test_live_permission_denied_and_empty_projects_trigger_silent_exit_ban(self):
+        with patch("production.gcp_billing_watchdog.subprocess.run") as mock_run:
+            mock_run.side_effect = [
+                self._gcloud_ok([{"projectId": "proj-alpha"}]),
+                subprocess.CompletedProcess(
+                    args=["gcloud"],
+                    returncode=1,
+                    stdout="",
+                    stderr="ERROR: (gcloud.secrets.list) PERMISSION_DENIED",
+                ),
+                self._gcloud_ok([]),
+            ]
+            rep = probe_live_projects(billing_account="Vanquish Nutrition India")
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertTrue(rep.permission_denied)
+        self.assertIn("SILENT_EXIT_BAN", rep.reason)
+
+        with patch("production.gcp_billing_watchdog.subprocess.run") as mock_run:
+            mock_run.return_value = self._gcloud_ok([])
+            rep_empty = probe_live_projects()
+        self.assertEqual(rep_empty.status, "CRITICAL")
+        self.assertEqual(rep_empty.exit_code, 1)
+        self.assertIn("SILENT_EXIT_BAN", rep_empty.reason)
 
 
 if __name__ == "__main__":
