@@ -42,7 +42,7 @@ def test_run_tap_mock_failure():
         stderr = "AssertionError"
 
     with patch("subprocess.run", return_value=MockProcessFail()):
-        receipt = run_tap(num_cores=2)
+        receipt = run_tap(num_cores=2, use_cache=False)
         assert receipt.passed is False
         assert receipt.exit_code == 1
         assert receipt.pytest_passed is False

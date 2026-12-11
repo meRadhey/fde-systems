@@ -470,3 +470,13 @@ py_test(
         "//base",
     ],
 )
+
+py_test(
+    name = "tap_runner_test",
+    srcs = ["tap_runner_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
