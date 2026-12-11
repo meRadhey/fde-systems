@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 from typing import Any, Dict, Optional, Sequence
 
@@ -36,17 +35,15 @@ def send_slack_digest(
     bot_token = token or get_master_tokens().get("bot_token", "")
     if not bot_token:
         return False
-    payload = json.dumps(
-        {
-            "channel": channel,
-            "text": format_digest_text(snapshot),
-        }
-    ).encode("utf-8")
+    payload: Dict[str, Any] = {
+        "channel": channel,
+        "text": format_digest_text(snapshot),
+    }
     headers = {
         "Authorization": f"Bearer {bot_token}",
         "Content-Type": "application/json; charset=utf-8",
     }
-    res = _default_http_post("https://slack.com/api/chat.postMessage", headers, payload)
+    res = _default_http_post("https://slack.com/api/chat.postMessage", payload, headers)
     return bool(res.get("ok"))
 
 
