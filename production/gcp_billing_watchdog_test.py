@@ -5,6 +5,10 @@
 from decimal import Decimal
 import io
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -246,6 +250,53 @@ class GcpBillingWatchdogTest(unittest.TestCase):
             self.assertEqual(main(["--artifact-registry-gb", "0.6"]), 1)
             self.assertEqual(main(["--permission-denied"]), 1)
             self.assertEqual(main(["--unchecked-services", "cloudbuild"]), 1)
+
+    def test_bin_piper_billing_subcommand_cli(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        piper_bin = repo_root / "bin" / "piper"
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(repo_root)
+
+        root_help = subprocess.run(
+            [sys.executable, str(piper_bin), "--help"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            env=env,
+        )
+        self.assertEqual(root_help.returncode, 0, root_help.stderr)
+        self.assertIn("billing", root_help.stdout)
+
+        help_res = subprocess.run(
+            [sys.executable, str(piper_bin), "billing", "--help"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            env=env,
+        )
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        self.assertIn("GCP Billing & Quota Watchdog", help_res.stdout)
+        self.assertIn("--secret-count", help_res.stdout)
+
+        breach_res = subprocess.run(
+            [sys.executable, str(piper_bin), "billing", "--secret-count", "7"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            env=env,
+        )
+        self.assertEqual(breach_res.returncode, 1, breach_res.stderr)
+        self.assertIn("CRITICAL", breach_res.stdout)
+
+        green_res = subprocess.run(
+            [sys.executable, str(piper_bin), "billing", "--secret-count", "6"],
+            capture_output=True,
+            text=True,
+            cwd=str(repo_root),
+            env=env,
+        )
+        self.assertEqual(green_res.returncode, 0, green_res.stderr)
+        self.assertIn("GREEN", green_res.stdout)
 
 
 if __name__ == "__main__":

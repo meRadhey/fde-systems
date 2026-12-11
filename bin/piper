@@ -1927,6 +1927,19 @@ def cmd_rollout(args: argparse.Namespace) -> int:
     return report.exit_code
 
 
+def cmd_billing(args: argparse.Namespace) -> int:
+    """Dispatches `bin/piper billing` to `production.gcp_billing_watchdog.main(argv)`."""
+    import production.gcp_billing_watchdog
+
+    argv = list(getattr(args, "billing_args", None) or [])
+    try:
+        rc = production.gcp_billing_watchdog.main(argv)
+    except SystemExit as exc:
+        code = exc.code if isinstance(exc.code, int) else 1
+        return 0 if code == 0 else 1
+    return 0 if rc == 0 else 1
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
     """Synchronizes client workspace to last known good green SHA via anti-drift-heal."""
     print("=" * 80)
@@ -2615,7 +2628,10 @@ def cmd_agy_run(args: argparse.Namespace) -> int:
 
 
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
+    if len(sys.argv) > 1 and sys.argv[1] == "billing":
+        return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
+
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
         sys.argv.insert(1, "do")
 
     parser = argparse.ArgumentParser(
@@ -2889,6 +2905,10 @@ def main() -> int:
     agy_p.add_argument("--json", action="store_true", help="Emit full run receipt as JSON to stdout")
     agy_p.add_argument("--no-slack", action="store_true", help="Disable MetaScuba Slack completion dispatch")
 
+    # Billing subcommand (GCP Billing & Quota Watchdog)
+    billing_p = subparsers.add_parser("billing", add_help=False, help="Run deterministic GCP Billing & Quota Watchdog")
+    billing_p.add_argument("billing_args", nargs=argparse.REMAINDER)
+
     args = parser.parse_args()
 
     rc = 0
@@ -2896,6 +2916,8 @@ def main() -> int:
         rc = cmd_do(args)
     elif args.subcommand == "agy-run":
         rc = cmd_agy_run(args)
+    elif args.subcommand == "billing":
+        rc = cmd_billing(args)
     elif args.subcommand == "pytest-verify":
         rc = cmd_pytest_verify(args)
     elif args.subcommand == "cold-verify":
@@ -2984,7 +3006,7 @@ def main() -> int:
         elif args.agent_action == "verify":
             rc = cmd_agent_verify(args)
 
-    if rc == 1 and args.subcommand not in {"doctor", "heal"}:
+    if rc == 1 and args.subcommand not in {"doctor", "heal", "billing"}:
         _trigger_auto_heal_on_exit_1(_raw_root, subcommand=args.subcommand)
     return rc
 
