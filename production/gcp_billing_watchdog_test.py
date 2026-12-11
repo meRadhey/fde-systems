@@ -3,19 +3,51 @@
 """Hermetic unit tests for production.gcp_billing_watchdog."""
 
 from decimal import Decimal
+import io
+import json
 import unittest
+from unittest.mock import patch
 
-from production.gcp_billing_watchdog import evaluate_billing, format_slack_alert
+from production.gcp_billing_watchdog import (
+    DEFAULT_BILLING_ACCOUNT,
+    aggregate_billing_projects,
+    evaluate_billing,
+    format_slack_alert,
+    main,
+)
 
 
 class GcpBillingWatchdogTest(unittest.TestCase):
-    """Verify ₹500 Warn / ₹1,500 Hard Cap and infra leak detection."""
+    """Verify ₹500 Warn / ₹1,500 Hard Cap, shared quotas, and SILENT_EXIT_BAN."""
 
     def test_green_within_free_tier(self):
         rep = evaluate_billing("gen-lang-client-0538492463", Decimal("120"))
         self.assertEqual(rep.status, "GREEN")
         self.assertEqual(rep.exit_code, 0)
         self.assertEqual(rep.yearly_projection_inr, "1440")
+        self.assertEqual(rep.billing_account, DEFAULT_BILLING_ACCOUNT)
+
+    def test_green_at_exact_free_tier_limits_exits_0(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            billing_account="Vanquish Nutrition India",
+            vm_count=0,
+            sql_count=0,
+            min_scale_leaks=[],
+            secret_count=6,
+            scheduler_count=3,
+            artifact_registry_gb=Decimal("0.5"),
+            unchecked_services=[],
+            permission_denied=False,
+        )
+        self.assertEqual(rep.status, "GREEN")
+        self.assertEqual(rep.exit_code, 0)
+        self.assertEqual(rep.secret_count, 6)
+        self.assertEqual(rep.scheduler_count, 3)
+        self.assertEqual(rep.artifact_registry_gb, "0.5")
+        self.assertFalse(rep.permission_denied)
+        self.assertEqual(rep.unchecked_services, [])
 
     def test_warn_at_500_inr_includes_culprit_and_reason(self):
         rep = evaluate_billing(
@@ -54,6 +86,166 @@ class GcpBillingWatchdogTest(unittest.TestCase):
         self.assertEqual(rep.status, "CRITICAL")
         self.assertEqual(rep.exit_code, 1)
         self.assertIn("vm=1", rep.reason)
+
+    def test_negative_sql_and_min_scale_leaks_exit_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            sql_count=1,
+            min_scale_leaks=["botmart-webhook"],
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertIn("sql=1", rep.reason)
+        self.assertIn("botmart-webhook", rep.reason)
+
+    def test_negative_secret_manager_breach_exits_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            secret_count=7,
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertEqual(rep.secret_count, 7)
+        self.assertIn("Secret Manager", rep.reason)
+
+    def test_negative_cloud_scheduler_breach_exits_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            scheduler_count=4,
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertEqual(rep.scheduler_count, 4)
+        self.assertIn("Cloud Scheduler", rep.reason)
+
+    def test_negative_cloud_build_breach_exits_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            artifact_registry_gb=Decimal("0.6"),
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertEqual(rep.artifact_registry_gb, "0.6")
+        self.assertIn("0.6", rep.reason)
+
+    def test_negative_permission_denied_exits_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            permission_denied=True,
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertTrue(rep.permission_denied)
+        self.assertIn("SILENT_EXIT_BAN", rep.reason)
+        self.assertIn("PERMISSION_DENIED", rep.reason)
+
+    def test_negative_unchecked_services_exits_1(self):
+        rep = evaluate_billing(
+            "gen-lang-client-0538492463",
+            Decimal("0"),
+            unchecked_services=["cloudbuild", "secretmanager"],
+        )
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertEqual(rep.unchecked_services, ["cloudbuild", "secretmanager"])
+        self.assertIn("SILENT_EXIT_BAN", rep.reason)
+        self.assertIn("cloudbuild", rep.reason)
+
+    def test_multi_project_billing_account_aggregation_breaches_shared_quota(self):
+        # Individually each project is under limits (4+3=7 secrets, 2+2=4 schedulers, 0.3+0.3=0.6 GB).
+        rep = aggregate_billing_projects(
+            [
+                {
+                    "project_id": "proj-alpha",
+                    "spend_inr": "100",
+                    "secret_count": 4,
+                    "scheduler_count": 2,
+                    "artifact_registry_gb": "0.3",
+                },
+                {
+                    "project_id": "proj-beta",
+                    "spend_inr": "50",
+                    "secret_count": 3,
+                    "scheduler_count": 2,
+                    "artifact_registry_gb": "0.3",
+                },
+            ],
+            billing_account="Vanquish Nutrition India",
+        )
+        self.assertEqual(rep.billing_account, "Vanquish Nutrition India")
+        self.assertEqual(rep.projects, ["proj-alpha", "proj-beta"])
+        self.assertEqual(rep.secret_count, 7)
+        self.assertEqual(rep.scheduler_count, 4)
+        self.assertEqual(rep.artifact_registry_gb, "0.6")
+        self.assertEqual(rep.spend_inr, "150")
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+
+    def test_multi_project_billing_account_aggregation_green_within_shared_quota(self):
+        rep = aggregate_billing_projects(
+            [
+                {
+                    "project_id": "proj-alpha",
+                    "spend_inr": "50",
+                    "secret_count": 3,
+                    "scheduler_count": 1,
+                    "artifact_registry_gb": "0.2",
+                },
+                {
+                    "project_id": "proj-beta",
+                    "spend_inr": "50",
+                    "secret_count": 3,
+                    "scheduler_count": 2,
+                    "artifact_registry_gb": "0.3",
+                },
+            ],
+            billing_account="Vanquish Nutrition India",
+        )
+        self.assertEqual(rep.billing_account, "Vanquish Nutrition India")
+        self.assertEqual(rep.secret_count, 6)
+        self.assertEqual(rep.scheduler_count, 3)
+        self.assertEqual(rep.artifact_registry_gb, "0.5")
+        self.assertEqual(rep.status, "GREEN")
+        self.assertEqual(rep.exit_code, 0)
+
+    def test_empty_project_aggregation_triggers_silent_exit_ban(self):
+        rep = aggregate_billing_projects([], billing_account="Vanquish Nutrition India")
+        self.assertEqual(rep.status, "CRITICAL")
+        self.assertEqual(rep.exit_code, 1)
+        self.assertIn("SILENT_EXIT_BAN", rep.reason)
+
+    def test_cli_main_flags_and_json_output(self):
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            rc_green = main(
+                [
+                    "--billing-account",
+                    "Vanquish Nutrition India",
+                    "--secret-count",
+                    "6",
+                    "--scheduler-count",
+                    "3",
+                    "--artifact-registry-gb",
+                    "0.5",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc_green, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["status"], "GREEN")
+        self.assertEqual(payload["billing_account"], "Vanquish Nutrition India")
+
+        with patch("sys.stdout", io.StringIO()):
+            self.assertEqual(main(["--secret-count", "7"]), 1)
+            self.assertEqual(main(["--scheduler-count", "4"]), 1)
+            self.assertEqual(main(["--artifact-registry-gb", "0.6"]), 1)
+            self.assertEqual(main(["--permission-denied"]), 1)
+            self.assertEqual(main(["--unchecked-services", "cloudbuild"]), 1)
 
 
 if __name__ == "__main__":

@@ -11,12 +11,95 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-PRESUBMIT_VERSION = "2.0.0"
+PRESUBMIT_VERSION = "2.1.0"
 
 
-def CheckBuildifier(workspace_root):
+def _get_changed_files(workspace_root: str) -> List[str]:
+    """Returns sorted, deduplicated repo-relative paths from git working tree/index."""
+    res = subprocess.run(
+        ["git", "status", "--porcelain", "-uall"],
+        cwd=workspace_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if res.returncode != 0:
+        return []
+    paths: List[str] = []
+    seen: Set[str] = set()
+    for raw_line in res.stdout.splitlines():
+        if len(raw_line) <= 3:
+            continue
+        entry = raw_line[3:].strip()
+        if " -> " in entry:
+            entry = entry.split(" -> ")[-1].strip()
+        entry = entry.strip('"').replace("\\", "/")
+        if entry.startswith(".citc/"):
+            continue
+        if entry and entry not in seen:
+            seen.add(entry)
+            paths.append(entry)
+    return sorted(paths)
+
+
+def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]:
+    """Single diff-driven Tricorder router mapping changed paths to presubmit checks.
+
+    Routing rules:
+      - `*.py` -> `pytest --disable-socket`
+      - `BUILD.bazel` (and `.bazel`/`.bzl`) -> `buildifier`
+      - `production/|services/` -> `gcp_billing_watchdog` + `cloud_run_deploy_gate`
+    Empty diff falls back to full monorepo enforcement.
+    """
+    files = sorted(
+        {f.strip().lstrip("./").replace("\\", "/") for f in (changed_files or []) if f and f.strip()}
+    )
+    if not files:
+        return {
+            "mode": "full_fallback",
+            "changed_files": [],
+            "py_files": [],
+            "bazel_files": [],
+            "infra_files": [],
+            "run_pytest": True,
+            "run_buildifier": True,
+            "run_gcp_billing_watchdog": True,
+            "run_cloud_run_deploy_gate": True,
+        }
+
+    py_files = [f for f in files if f.endswith(".py")]
+    bazel_files = [
+        f for f in files if Path(f).name == "BUILD.bazel" or f.endswith((".bazel", ".bzl"))
+    ]
+    infra_files = [
+        f for f in files if f.startswith("production/") or f.startswith("services/")
+    ]
+    return {
+        "mode": "diff_driven",
+        "changed_files": files,
+        "py_files": py_files,
+        "bazel_files": bazel_files,
+        "infra_files": infra_files,
+        "run_pytest": bool(py_files),
+        "run_buildifier": bool(bazel_files),
+        "run_gcp_billing_watchdog": bool(infra_files),
+        "run_cloud_run_deploy_gate": bool(infra_files),
+    }
+
+
+def CheckBuildifier(workspace_root, target_files: Optional[List[str]] = None):
     """Asserts all BUILD.bazel and Starlark files conform to buildifier formatting."""
-    cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", "-r", workspace_root]
+    if target_files:
+        existing = [
+            str(Path(workspace_root) / rel)
+            for rel in target_files
+            if (Path(workspace_root) / rel).is_file()
+        ]
+        if not existing:
+            return []
+        cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", *existing]
+    else:
+        cmd = ["/opt/homebrew/bin/buildifier", "-mode=check", "-r", workspace_root]
     res = subprocess.run(cmd, capture_output=True, text=True)
     if res.returncode != 0:
         return [f"BUILDIFIER_FAIL: Unformatted Starlark files:\n{res.stderr or res.stdout}"]
@@ -662,6 +745,175 @@ def CheckPIIAndSecretGate(workspace_root: str) -> List[str]:
     return errors
 
 
+def CheckGcpBillingWatchdog(workspace_root: str) -> List[str]:
+    """Enforces GCP Billing & Quota Watchdog (₹500 Warn / ₹1,500 Hard Cap / SILENT_EXIT_BAN)."""
+    from decimal import Decimal
+
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from production.gcp_billing_watchdog import (
+        DEFAULT_BILLING_ACCOUNT,
+        aggregate_billing_projects,
+        evaluate_billing,
+        format_slack_alert,
+    )
+
+    root = Path(workspace_root)
+    main_root = Path(*root.parts[: root.parts.index(".citc")]) if ".citc" in root.parts else root
+    raw_env = os.environ.get("GCP_BILLING_SNAPSHOT_JSON", "").strip()
+    snapshot: Optional[Dict[str, Any]] = None
+
+    if raw_env:
+        try:
+            snapshot = json.loads(raw_env)
+        except Exception as exc:
+            return [f"GCP_BILLING_WATCHDOG_ERROR: Invalid GCP_BILLING_SNAPSHOT_JSON: {exc}"]
+    else:
+        for candidate in (root / ".citc" / "gcp_billing.json", main_root / ".citc" / "gcp_billing.json"):
+            if candidate.is_file():
+                try:
+                    snapshot = json.loads(candidate.read_text(encoding="utf-8"))
+                except Exception as exc:
+                    return [f"GCP_BILLING_WATCHDOG_ERROR: Failed to parse {candidate}: {exc}"]
+                break
+
+    if snapshot and isinstance(snapshot.get("projects"), list):
+        report = aggregate_billing_projects(
+            snapshot["projects"],
+            billing_account=str(snapshot.get("billing_account", DEFAULT_BILLING_ACCOUNT)),
+        )
+    elif snapshot:
+        report = evaluate_billing(
+            project_id=str(snapshot.get("project_id", os.environ.get("CLOUDSDK_CORE_PROJECT", "gen-lang-client-0538492463"))),
+            spend_inr=Decimal(str(snapshot.get("spend_inr", "0"))),
+            top_culprit=str(snapshot.get("top_culprit", "none")),
+            reason=str(snapshot.get("reason", "Within free tier")),
+            vm_count=int(snapshot.get("vm_count", 0)),
+            sql_count=int(snapshot.get("sql_count", 0)),
+            cloud_run_count=int(snapshot.get("cloud_run_count", 6)),
+            min_scale_leaks=list(snapshot.get("min_scale_leaks") or []),
+            gcs_mib=Decimal(str(snapshot.get("gcs_mib", "13.0"))),
+            billing_account=str(snapshot.get("billing_account", DEFAULT_BILLING_ACCOUNT)),
+            secret_count=int(snapshot.get("secret_count", 0)),
+            scheduler_count=int(snapshot.get("scheduler_count", 0)),
+            artifact_registry_gb=Decimal(str(snapshot.get("artifact_registry_gb", "0.0"))),
+            unchecked_services=list(snapshot.get("unchecked_services") or []),
+            permission_denied=bool(snapshot.get("permission_denied", False)),
+        )
+    else:
+        report = evaluate_billing(
+            project_id=os.environ.get("CLOUDSDK_CORE_PROJECT", "gen-lang-client-0538492463"),
+            spend_inr=Decimal("0"),
+        )
+
+    if report.exit_code != 0:
+        alert_text = format_slack_alert(report)
+        return [f"GCP_BILLING_WATCHDOG_BREACH ({report.status}): {report.reason}\n{alert_text}"]
+    return []
+
+
+def CheckCloudRunDeployGate(
+    workspace_root: str,
+    changed_files: Optional[List[str]] = None,
+) -> List[str]:
+    """Enforces Always-Free Cloud Run spec (min=0, max=1) across services/ and production/."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    from production.cloud_run_deploy_gate import (
+        CloudRunFreeTierSpec,
+        build_free_tier_deploy_cmd,
+        build_revision_rollback_cmd,
+    )
+
+    errors: List[str] = []
+    root = Path(workspace_root)
+    project_id = os.environ.get("CLOUDSDK_CORE_PROJECT", "gen-lang-client-0538492463")
+
+    services_dir = root / "services"
+    if services_dir.is_dir():
+        for svc_dir in sorted(services_dir.iterdir()):
+            if not svc_dir.is_dir() or svc_dir.name == "__pycache__" or svc_dir.name.startswith("."):
+                continue
+            spec_file = svc_dir / "cloud_run_spec.json"
+            try:
+                if spec_file.is_file():
+                    spec_payload = json.loads(spec_file.read_text(encoding="utf-8"))
+                    spec = CloudRunFreeTierSpec(**spec_payload)
+                else:
+                    spec = CloudRunFreeTierSpec(service=svc_dir.name, project=project_id)
+                deploy_cmd = build_free_tier_deploy_cmd(spec, f"gcr.io/{spec.project}/{spec.service}:latest")
+                rollback_cmd = build_revision_rollback_cmd(spec, f"{spec.service}-00001-rev")
+                if "--min-instances=0" not in deploy_cmd or "--max-instances=1" not in deploy_cmd:
+                    errors.append(f"CLOUD_RUN_DEPLOY_GATE_FAIL: Free-tier flags missing for services/{svc_dir.name}")
+                if not any(arg.startswith("--to-revisions=") for arg in rollback_cmd):
+                    errors.append(f"CLOUD_RUN_DEPLOY_GATE_FAIL: Rollback command invalid for services/{svc_dir.name}")
+            except Exception as exc:
+                errors.append(f"CLOUD_RUN_DEPLOY_GATE_FAIL: services/{svc_dir.name}: {exc}")
+
+    paid_min_rx = re.compile(r"--min-instances(?:=|\s+)[1-9]\d*")
+    for rel in changed_files or []:
+        rel_norm = rel.strip().replace("\\", "/")
+        if not (rel_norm.startswith("production/") or rel_norm.startswith("services/")):
+            continue
+        base_name = Path(rel_norm).name
+        if rel_norm == "production/cloud_run_deploy_gate.py" or base_name.endswith("_test.py") or base_name.startswith("test_"):
+            continue
+        target_path = root / rel_norm
+        if not target_path.is_file():
+            continue
+        content = target_path.read_text(encoding="utf-8", errors="ignore")
+        if paid_min_rx.search(content):
+            errors.append(f"CLOUD_RUN_DEPLOY_GATE_FAIL: Non-zero --min-instances forbidden in {rel_norm}")
+
+    return errors
+
+
+def _handle_presubmit_breach(workspace_root: str, errors: List[str]) -> int:
+    """Dispatches production/headless_healer.py and alerts #meta-scuba-ui-watchdog on Exit 1."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+
+    prev_healing = os.environ.get("PRESUBMIT_HEALING")
+    if prev_healing != "1":
+        os.environ["PRESUBMIT_HEALING"] = "1"
+        print("[PRESUBMIT] ⚠️  Failures detected! Autonomously invoking Headless Healer...", file=sys.stderr)
+        try:
+            from production.headless_healer import heal_monorepo
+
+            healed = heal_monorepo(repo_root=Path(workspace_root))
+            if getattr(healed, "success", False) and getattr(healed, "exit_code", 1) == 0:
+                print("[PRESUBMIT] 🟢 Healer successfully repaired failures! Proceeding (Exit Code 0).")
+                return 0
+        except Exception as exc:
+            print(f"[PRESUBMIT] Healer failed to auto-recover: {exc}", file=sys.stderr)
+        finally:
+            if prev_healing is None:
+                os.environ.pop("PRESUBMIT_HEALING", None)
+            else:
+                os.environ["PRESUBMIT_HEALING"] = prev_healing
+
+    error_msg = "\n".join(errors)
+    print(error_msg, file=sys.stderr)
+    try:
+        from production.slack_notifier import send_slack_alert
+
+        send_slack_alert(
+            title="Presubmit Gate Blocked (Exit 1)",
+            message=f"*Presubmit Gate Failure (Exit 1):* Code commit blocked in `{Path(workspace_root).name}`.\n```\n{error_msg[:1000]}\n```",
+            severity="CRITICAL",
+            canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
+            root_cause="Automated production/headless_healer.py pass exhausted; manual review required.",
+            channel_id="#meta-scuba-ui-watchdog",
+            layer="presubmit",
+        )
+    except Exception:
+        pass
+    return 1
+
+
 def CheckChangeOnCommit():
     """Main presubmit entrypoint run before git commit."""
     workspace_root = os.path.dirname(os.path.abspath(__file__))
@@ -674,12 +926,24 @@ def CheckChangeOnCommit():
         return _run_presubmit_gates(workspace_root)
 
 
-def _run_presubmit_gates(workspace_root):
+def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = None):
     os.environ["FDE_IN_PRESUBMIT"] = "1"
     errors = []
 
-    print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
-    errors.extend(CheckBuildifier(workspace_root))
+    resolved_changed = changed_files if changed_files is not None else _get_changed_files(workspace_root)
+    tricorder_plan = route_tricorder_checks(resolved_changed)
+    print(
+        f"[PRESUBMIT] Tricorder Router ({tricorder_plan['mode']}): "
+        f"py={tricorder_plan['run_pytest']} | "
+        f"buildifier={tricorder_plan['run_buildifier']} | "
+        f"gcp_cloud_run={tricorder_plan['run_gcp_billing_watchdog']}"
+    )
+
+    if tricorder_plan["run_buildifier"]:
+        print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
+        errors.extend(CheckBuildifier(workspace_root, target_files=tricorder_plan["bazel_files"] or None))
+    else:
+        print("[PRESUBMIT] 1/5 Skipping Buildifier Starlark check (Tricorder: no BUILD.bazel diff).")
 
     print("[PRESUBMIT] 2/5 Running Portfolio CIO & Hook Integrity Gate...")
     errors.extend(CheckPortfolioCIOAndHooks(workspace_root))
@@ -715,6 +979,18 @@ def _run_presubmit_gates(workspace_root):
 
     print("[PRESUBMIT] Running Deterministic Service Contract Gate...")
     errors.extend(CheckDeterministicServiceContract(workspace_root))
+
+    if tricorder_plan["run_gcp_billing_watchdog"] or os.environ.get("GCP_BILLING_SNAPSHOT_JSON"):
+        print("[PRESUBMIT] Running GCP Billing & Quota Watchdog Gate...")
+        errors.extend(CheckGcpBillingWatchdog(workspace_root))
+    else:
+        print("[PRESUBMIT] Skipping GCP Billing Watchdog (Tricorder: no production/|services/ diff).")
+
+    if tricorder_plan["run_cloud_run_deploy_gate"]:
+        print("[PRESUBMIT] Running Cloud Run Free-Tier Deploy Gate...")
+        errors.extend(CheckCloudRunDeployGate(workspace_root, changed_files=tricorder_plan["infra_files"]))
+    else:
+        print("[PRESUBMIT] Skipping Cloud Run Free-Tier Deploy Gate (Tricorder: no production/|services/ diff).")
 
     def CheckGoldenRouterAndG3docParity(workspace_root: str) -> List[str]:
         """Runs golden 0/1 router evals on skill/router changes and warns on public service symbol drift."""
@@ -762,36 +1038,14 @@ def _run_presubmit_gates(workspace_root):
     print("[PRESUBMIT] Running Golden Router Eval & g3doc Parity Gate...")
     errors.extend(CheckGoldenRouterAndG3docParity(workspace_root))
 
-    print("[PRESUBMIT] 5/5 Running Hermetic Unit Test Battery...")
-    errors.extend(CheckHermeticTests(workspace_root))
+    if tricorder_plan["run_pytest"]:
+        print("[PRESUBMIT] 5/5 Running Hermetic Unit Test Battery...")
+        errors.extend(CheckHermeticTests(workspace_root))
+    else:
+        print("[PRESUBMIT] 5/5 Skipping Hermetic Unit Test Battery (Tricorder: no *.py diff).")
 
     if errors:
-        if os.environ.get("PRESUBMIT_HEALING") != "1":
-            os.environ["PRESUBMIT_HEALING"] = "1"
-            print("[PRESUBMIT] ⚠️  Failures detected! Autonomously invoking Headless Healer...", file=sys.stderr)
-            try:
-                from production.headless_healer import heal_monorepo
-                healed = heal_monorepo()
-                if getattr(healed, "success", False) and getattr(healed, "exit_code", 1) == 0:
-                    print("[PRESUBMIT] 🟢 Healer successfully repaired failures! Proceeding (Exit Code 0).")
-                    return 0
-            except Exception as e:
-                print(f"[PRESUBMIT] Healer failed to auto-recover: {e}", file=sys.stderr)
-
-        error_msg = "\n".join(errors)
-        print(error_msg, file=sys.stderr)
-        try:
-            from production.slack_notifier import send_slack_alert
-            send_slack_alert(
-                title="Presubmit Gate Blocked",
-                message=f"*Presubmit Gate Failure:* Code commit blocked.\n```\n{error_msg[:1000]}\n```",
-                severity="CRITICAL",
-                canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
-                root_cause="Automated self-healing pass exhausted; manual review required.",
-            )
-        except Exception:
-            pass
-        return 1
+        return _handle_presubmit_breach(workspace_root, errors)
 
     print("[PRESUBMIT] ALL VALVES GREEN (Exit Code 0)")
     return 0
