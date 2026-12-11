@@ -23,8 +23,8 @@
 | `//util` | Currency math sanitizer, string parsers, AST visitors |
 | `//production` | Launchd plists, port manifests, SRE daemons |
 | `//third_party` | Pinned Python wheels under strict Single-Version Rule |
-| `//g3doc` | Clean markdown documentation ([piper_architecture.md](piper_architecture.md), [piper_architecture.png](piper_architecture.png), [vqlake_master_runbook_sre_architecture.md](vqlake_master_runbook_sre_architecture.md), [portfolio_master_runbook_sre_architecture.md](portfolio_master_runbook_sre_architecture.md), [idfc_dispute_master_runbook_sre_architecture.md](idfc_dispute_master_runbook_sre_architecture.md), [botmart_master_runbook_sre_architecture.md](botmart_master_runbook_sre_architecture.md), [control_plane_master_runbook_sre_architecture.md](control_plane_master_runbook_sre_architecture.md), [life_ops_master_runbook_sre_architecture.md](life_ops_master_runbook_sre_architecture.md)) |
-| `//services/...` | Canonical ingested services (`botmart`, `vqlake`, `idfc_dispute`, `portfolio`, `life_ops`) |
+| `//g3doc` | Clean markdown documentation ([piper_architecture.md](piper_architecture.md), [piper_architecture.png](piper_architecture.png), [vqlake_master_runbook_sre_architecture.md](vqlake_master_runbook_sre_architecture.md), [portfolio_master_runbook_sre_architecture.md](portfolio_master_runbook_sre_architecture.md), [idfc_dispute_master_runbook_sre_architecture.md](idfc_dispute_master_runbook_sre_architecture.md), [botmart_master_runbook_sre_architecture.md](botmart_master_runbook_sre_architecture.md), [control_plane_master_runbook_sre_architecture.md](control_plane_master_runbook_sre_architecture.md), [life_ops_master_runbook_sre_architecture.md](life_ops_master_runbook_sre_architecture.md), [citadel_master_runbook_sre_architecture.md](citadel_master_runbook_sre_architecture.md)) |
+| `//services/...` | Canonical ingested services (`botmart`, `vqlake`, `idfc_dispute`, `portfolio`, `life_ops`, `citadel`) |
 
 ---
 

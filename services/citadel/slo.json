@@ -1,0 +1,18 @@
+{
+  "service": "citadel",
+  "tier": "tier-0-executive",
+  "slos": [
+    {
+      "name": "citadel_readonly_uri_compliance",
+      "metric": "citadel_readonly_uri_compliance_ratio",
+      "target": 1.0,
+      "window_days": 30
+    },
+    {
+      "name": "citadel_digest_latency_p95_ms",
+      "metric": "citadel_digest_latency_p95_ms",
+      "target": 250.0,
+      "window_days": 30
+    }
+  ]
+}

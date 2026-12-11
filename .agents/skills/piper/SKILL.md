@@ -1,13 +1,13 @@
 ---
 name: piper
-description: Google Canonical Autonomous Piper Engine single-wrapper CLI. Autonomously matches user intent to the correct Triad micro-agent (vqlake, botmart, idfc_dispute, portfolio, life_ops), runs hermetic presubmit tests (--disable-socket), and executes CitC GCS cloud snapshots. Triggered by /piper.
+description: Google Canonical Autonomous Piper Engine single-wrapper CLI. Autonomously matches user intent to the correct Triad micro-agent (vqlake, botmart, idfc_dispute, portfolio, life_ops, citadel), runs hermetic presubmit tests (--disable-socket), and executes CitC GCS cloud snapshots. Triggered by /piper.
 metadata:
   icon: terminal
 ---
 
 # `/piper` — Canonical Autonomous Piper Engine Loop
 
-The **`/piper`** slash command provides a zero-friction, single-wrapper autonomous execution loop for the Google Canonical FDE-Systems monorepo.
+The **`/piper`** slash command provides a zero-friction, single-wrapper autonomous execution loop for the Google Canonical FDE-Systems monorepo (`vqlake`, `botmart`, `idfc_dispute`, `portfolio`, `life_ops`, `citadel`).
 
 > 💡 **ELI10 Concept:**
 > Jaise iPhone ke camera me focus karne ke liye alag se button nahi dabana padta—app khud Phase 0 Radar se chehre ko lock karta hai aur fir photo kheenchta hai—waise hi `/piper <vibe task>` bolte hi system pehle Phase 0 Sniper Radar se zameen par exact file aur test lock karta hai, CitC worktree banata hai, aur cloud me save karta hai.
