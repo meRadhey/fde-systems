@@ -304,7 +304,7 @@ def test_cost_receipt_cli_breach_triggers_headless_healer_and_exits_1(
     monkeypatch.delenv("_HEADLESS_HEAL_ACTIVE", raising=False)
     monkeypatch.delenv("FDE_DISABLE_AUTO_HEAL", raising=False)
 
-    rc = cost_receipt.main([str(breach_usage), "--repo-root", str(root), "--json"])
+    rc = cost_receipt.main([str(breach_usage), "--repo-root", str(tmp_path), "--json"])
     assert rc == 1
     mock_popen.assert_called_once()
     cmd = mock_popen.call_args[0][0]
