@@ -61,7 +61,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "PYTHONPATH=. python3 tools/cost_receipt.py .citc/session_usage.jsonl",
+        "command": "PYTHONPATH=. python3 tools/cost_receipt.py .citc/session_usage.jsonl --json",
         "timeout": 10
       },
       {
