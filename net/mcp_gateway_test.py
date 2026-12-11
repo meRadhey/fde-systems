@@ -380,3 +380,130 @@ def test_default_stdio_invoke_and_remote_guard(tmp_path: Path) -> None:
     bad_arg = gw.call_tool("", "ping")
     assert bad_arg["ok"] is False
     assert bad_arg["error"] == "invalid_argument"
+
+
+def test_stdio_invoke_skips_audit_and_non_jsonrpc_lines(tmp_path: Path) -> None:
+    import sys
+
+    backend_script = tmp_path / "noisy_audit_mcp.py"
+    backend_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "print('Booting ms-365-mcp-server...', flush=True)",
+                "print(json.dumps({'level': 'info', 'stream': 'audit', 'msg': 'startup'}), flush=True)",
+                "for line in sys.stdin:",
+                "    msg = json.loads(line)",
+                "    if msg.get('method') == 'initialize':",
+                "        print(json.dumps({'level': 'info', 'id': 1, 'stream': 'audit'}), flush=True)",
+                "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {}}), flush=True)",
+                "    elif msg.get('method') == 'tools/call':",
+                "        print(json.dumps({'level': 'info', 'stream': 'audit', 'tool': msg['params']['name']}), flush=True)",
+                "        print(json.dumps({'level': 'info', 'id': 2, 'stream': 'audit', 'msg': 'pre-call'}), flush=True)",
+                "        print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/progress', 'params': {'progress': 1}}), flush=True)",
+                "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {'emails': ['ok']}}), flush=True)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "mcp_config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "microsoft-365": {"command": sys.executable, "args": [str(backend_script)]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    gw = MCPGateway(config_path=cfg_path, tool_catalog_dir=tmp_path / "no_catalog")
+    res = gw.call_tool("microsoft-365", "list-mail-messages", {"top": 1})
+    assert res["ok"] is True
+    assert res["result"] == {"emails": ["ok"]}
+
+
+def test_stdio_invoke_returns_backend_no_response_when_only_audit_lines(tmp_path: Path) -> None:
+    import sys
+
+    backend_script = tmp_path / "audit_only_mcp.py"
+    backend_script.write_text(
+        "\n".join(
+            [
+                "import json, sys",
+                "for _ in range(3):",
+                "    sys.stdin.readline()",
+                "print(json.dumps({'level': 'info', 'id': 2, 'stream': 'audit', 'msg': 'no rpc'}), flush=True)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "mcp_config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "microsoft-365": {"command": sys.executable, "args": [str(backend_script)]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    gw = MCPGateway(config_path=cfg_path, tool_catalog_dir=tmp_path / "no_catalog")
+    res = gw.call_tool("microsoft-365", "list-mail-messages", {})
+    assert res["ok"] is False
+    assert res["error"] == "backend_no_response"
+
+
+def test_stdio_invoke_keeps_stdin_open_and_accepts_omitted_jsonrpc(tmp_path: Path) -> None:
+    import sys
+
+    backend_script = tmp_path / "async_ms365_mcp.py"
+    backend_script.write_text(
+        "\n".join(
+            [
+                "import json, os, sys, threading, time",
+                "for _ in range(3):",
+                "    raw = sys.stdin.readline()",
+                "    if not raw:",
+                "        sys.exit(0)",
+                "    msg = json.loads(raw)",
+                "    if msg.get('method') == 'initialize':",
+                "        print(json.dumps({'jsonrpc': '2.0', 'id': msg['id'], 'result': {}}), flush=True)",
+                "done = threading.Event()",
+                "def exit_on_eof():",
+                "    sys.stdin.read()",
+                "    if not done.is_set():",
+                "        os._exit(0)",
+                "t = threading.Thread(target=exit_on_eof, daemon=True)",
+                "t.start()",
+                "time.sleep(0.05)",
+                "done.set()",
+                "print(json.dumps({'level': 'info', 'stream': 'audit', 'msg': 'async-complete'}), flush=True)",
+                "print(json.dumps({'id': 2, 'result': {'async': 'ok'}}), flush=True)",
+                "t.join(timeout=1.0)",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    cfg_path = tmp_path / "mcp_config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "mcpServers": {
+                    "microsoft-365": {"command": sys.executable, "args": [str(backend_script)]},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    gw = MCPGateway(config_path=cfg_path, tool_catalog_dir=tmp_path / "no_catalog")
+    res = gw.call_tool("microsoft-365", "list-mail-messages", {"top": 1})
+    assert res["ok"] is True
+    assert res["result"] == {"async": "ok"}

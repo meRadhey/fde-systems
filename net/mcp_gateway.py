@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
 from typing import Any, Callable, Iterable, TextIO
 
 try:
@@ -91,6 +92,16 @@ def _read_json_file(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_jsonrpc_response(msg: Any, expected_id: int) -> bool:
+    """Returns True for JSON-RPC 2.0 response dicts matching expected_id."""
+    return (
+        isinstance(msg, dict)
+        and msg.get("id") == expected_id
+        and ("result" in msg or "error" in msg)
+        and msg.get("jsonrpc", "2.0") == "2.0"
+    )
+
+
 def _default_stdio_invoke(
     server_name: str,
     server_cfg: dict[str, Any],
@@ -157,25 +168,79 @@ def _default_stdio_invoke(
         text=True,
         env=env,
     )
-    try:
-        stdout_text, stderr_text = proc.communicate(input=rpc_messages, timeout=timeout_s)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-        proc.communicate()
-        raise TimeoutError(f"Stdio server '{server_name}' timed out after {timeout_s}s")
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+    timer = threading.Timer(timeout_s, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
+
+    stderr_chunks: list[str] = []
+
+    def _drain_stderr() -> None:
+        try:
+            if proc.stderr is not None:
+                stderr_chunks.append(proc.stderr.read())
+        except (OSError, ValueError):
+            pass
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
 
     call_response: dict[str, Any] | None = None
-    for raw_line in stdout_text.splitlines():
-        line = raw_line.strip()
-        if not line:
-            continue
+    try:
         try:
-            msg = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(msg, dict) and msg.get("id") == 2:
-            call_response = msg
-            break
+            proc.stdin.write(rpc_messages)
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError):
+            pass
+
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if _is_jsonrpc_response(msg, expected_id=2):
+                call_response = msg
+                break
+    finally:
+        timer.cancel()
+        for stream in (proc.stdin, proc.stdout):
+            try:
+                if stream is not None:
+                    stream.close()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.terminate()
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        stderr_thread.join(timeout=1.0)
+        try:
+            proc.stderr.close()
+        except OSError:
+            pass
+
+    if timed_out.is_set() and call_response is None:
+        raise TimeoutError(f"Stdio server '{server_name}' timed out after {timeout_s}s")
+
+    stderr_text = "".join(stderr_chunks)
 
     if call_response is None:
         detail = stderr_text.strip() or f"exit_code={proc.returncode}"
