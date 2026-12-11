@@ -16,6 +16,7 @@ py_library(
         "locks.py",
         "logging.py",
         "memory.py",
+        "memory_bank.py",
         "sponge.py",
         "trace.py",
     ],
@@ -30,6 +31,12 @@ py_library(
     name = "locks",
     srcs = ["locks.py"],
     visibility = ["//visibility:public"],
+)
+
+py_test(
+    name = "memory_bank_test",
+    srcs = ["memory_bank_test.py"],
+    deps = [":base"],
 )
 
 py_library(
