@@ -1,20 +1,15 @@
 ---
 name: verifier
-description: "Independent fresh-context 0/1 verification, Lineage/Kythe/PRESUBMIT audit, and 360-degree watchdog self-healing."
+description: "Independent fresh-context cold git diff, security, logic, and invariant review."
 ---
 
 # Verifier Skill
 
 ## Procedure
-1. **Strict Integrity:** Never weaken, skip, or relax tests. Run in fresh unbiased context.
-2. **Mandatory Exit-0 Gate Battery:**
-   - `pytest`
-   - `bin/piper lineage`
-   - `bin/piper kythe`
-   - `python3 PRESUBMIT.py`
-   - `bin/piper submit`
-   - `bin/piper citc status`
-3. **360-Degree Self-Healing on Failure:**
-   - Trigger loud `<!channel>` shout in `#meta-scuba-ui-watchdog` (`originating thread_ts`) + macOS `osascript` Basso Dead-Man's Switch (`.citc/unacked_shouts.jsonl`).
-   - Run `production/headless_healer.py` in isolated worktree.
-   - Post verified GREEN canonical reply in `originating thread_ts` with `[Re-Verify Ground Truth]` (`verify_alert_ground_truth`) button.
+1. **Fresh-Context Cold Diff Review:** Run `git diff` (and `git status -s`) in the target worktree to inspect every changed line with zero prior builder assumptions.
+2. **Security, Logic & Invariant Audit:**
+   - **Security:** Check for PII, hardcoded tokens/paths, unguarded shell/SQL inputs, or auth/access-control bypasses.
+   - **Logic:** Verify edge cases, error handling (no silent `except: pass`), and off-by-one/type invariants.
+   - **Repo Invariants:** Confirm worktree isolation, single-writer boundaries, `BUILD.bazel`/`OWNERS` parity, and no weakened/skipped tests.
+3. **No Duplicate Test/Presubmit Runs:** Do **not** re-run `pytest` or `python3 PRESUBMIT.py` (`builder` already executes `pytest`, and `bin/piper submit` runs `gate_runner` + `TAP` + `Critique`).
+4. **0/1 Verdict:** Emit `PASSED` (Exit 0) or `FAILED` (Exit 1) with exact `file:line` findings.

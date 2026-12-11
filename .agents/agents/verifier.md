@@ -1,6 +1,6 @@
 ---
 name: verifier
-description: "Independent fresh-context verification subagent invoking verifier skill."
+description: "Independent fresh-context cold git diff, security, logic, and invariant review subagent."
 model: flash_lite
 tools:
   - read_file
@@ -10,4 +10,4 @@ skills:
 ---
 
 # Verifier Subagent
-Execute independent fresh-context 0/1 verification using `verifier` skill.
+Execute cold `git diff` + security/logic/invariant review using `verifier` skill. Do not duplicate `pytest` or `PRESUBMIT.py` runs (handled by `builder` and `bin/piper submit` -> `gate_runner` + `TAP` + `Critique`).

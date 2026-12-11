@@ -590,6 +590,108 @@ class PreToolGuardTest(unittest.TestCase):
             self.assertEqual(ret, 0)
             self.assertEqual(out.get("decision"), "allow")
 
+    def test_invoke_subagent_researcher_and_verifier_require_flash_lite(self):
+        """TypeName in {'researcher', 'verifier'} must allow Model='flash_lite' and deny any other model."""
+        for subagent_type in ("researcher", "verifier"):
+            allow_payload = {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": subagent_type,
+                        "Role": subagent_type.title(),
+                        "Model": "flash_lite",
+                        "Prompt": "Inspect repo",
+                    },
+                }
+            }
+            ret, out = self._run_guard(allow_payload)
+            self.assertEqual(ret, 0, f"{subagent_type} with flash_lite should be allowed: {out}")
+            self.assertEqual(out.get("decision"), "allow")
+
+            for bad_model in ("flash", "pro", "inherit", ""):
+                args = {
+                    "TypeName": subagent_type,
+                    "Role": subagent_type.title(),
+                    "Prompt": "Inspect repo",
+                }
+                if bad_model:
+                    args["Model"] = bad_model
+                deny_payload = {
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": args,
+                    }
+                }
+                ret, out = self._run_guard(deny_payload)
+                self.assertEqual(ret, 1, f"{subagent_type} with {bad_model!r} must be denied")
+                self.assertEqual(out.get("decision"), "deny")
+                self.assertIn("SRE TOKEN INVARIANT BREACH", out.get("reason", ""))
+
+    def test_invoke_subagent_builder_requires_flash(self):
+        """TypeName=='builder' must allow Model='flash' (when ground truth exists) and deny any other model."""
+        import os
+        import shutil
+        from util.sniper import REQUIRED_GROUND_TRUTH_FILES
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            for rel_file in REQUIRED_GROUND_TRUTH_FILES:
+                target = tmp_root / rel_file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text("{}\n" if rel_file.endswith(".json") else "", encoding="utf-8")
+
+            env = {**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)}
+            allow_payload = {
+                "toolCall": {
+                    "name": "invoke_subagent",
+                    "args": {
+                        "TypeName": "builder",
+                        "Role": "Builder",
+                        "Model": "flash",
+                        "Prompt": "Implement change",
+                    },
+                }
+            }
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(allow_payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+            self.assertEqual(res.returncode, 0, f"builder with flash must be allowed: {res.stderr}")
+            self.assertEqual(out.get("decision"), "allow")
+
+            for bad_model in ("flash_lite", "pro", "inherit", ""):
+                args = {
+                    "TypeName": "builder",
+                    "Role": "Builder",
+                    "Prompt": "Implement change",
+                }
+                if bad_model:
+                    args["Model"] = bad_model
+                deny_payload = {
+                    "toolCall": {
+                        "name": "invoke_subagent",
+                        "args": args,
+                    }
+                }
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps(deny_payload),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 1, f"builder with {bad_model!r} must be denied")
+                self.assertEqual(out.get("decision"), "deny")
+                self.assertIn("SRE TOKEN INVARIANT BREACH", out.get("reason", ""))
+
     def test_deny_dispatches_slack_alert(self):
         """Denied invariants must invoke production.slack_notifier.send_slack_alert."""
         payload = {

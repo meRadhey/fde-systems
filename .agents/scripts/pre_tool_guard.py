@@ -598,6 +598,21 @@ def main() -> int:
                 ),
                 repo_root=repo_root,
             )
+        required_model_by_type = {
+            "researcher": "flash_lite",
+            "verifier": "flash_lite",
+            "builder": "flash",
+        }
+        expected_model = required_model_by_type.get(subagent_type)
+        if expected_model and model != expected_model:
+            return _emit_deny(
+                tool_name,
+                (
+                    f"🚨 SRE TOKEN INVARIANT BREACH: TypeName='{subagent_type}' MUST use "
+                    f"Model='{expected_model}' (got '{model}')."
+                ),
+                repo_root=repo_root,
+            )
         if subagent_type in {"builder", "monarchy"}:
             from util.sniper import REQUIRED_GROUND_TRUTH_FILES
 
