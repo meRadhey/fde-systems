@@ -38,6 +38,35 @@ _BOUNDED_READERS = frozenset({"rg", "head", "tail"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _REDIRECT_OPS = frozenset({">", ">>", "<", "1>", "1>>", "2>", "2>>", "&>", "&>>", ">&", "<&"})
 _WORDCHARS = string.ascii_letters + string.digits + "_-./:~@+,=%^[]{}!$*?"
+_WORKER_ROLES = frozenset({"builder", "surgeon", "healer", "fde-builder", "fde-healer", "code-author", "worker"})
+_BOSS_ROLES = frozenset({"boss", "coordinator"})
+_BOSS_LEAN_DENY_REASON = (
+    "BOSS_LEAN_INVARIANT: Boss cannot write/edit code directly; "
+    "dispatch builder via invoke_subagent."
+)
+
+
+def _is_worker_role() -> bool:
+    """Return True only when FDE_AGENT_ROLE identifies a non-boss execution worker."""
+    role = os.environ.get("FDE_AGENT_ROLE", "").strip().lower()
+    if not role or role in _BOSS_ROLES:
+        return False
+    return role in _WORKER_ROLES
+
+
+def _is_state_path(rel_parts: tuple[str, ...]) -> bool:
+    """Return True if rel_parts targets allowed runtime state (.citc/, .sessions/, .gemini/, .agents/ state)."""
+    if not rel_parts:
+        return False
+    if rel_parts[0] in {".sessions", ".gemini"}:
+        return True
+    if rel_parts[0] == ".citc":
+        return not (len(rel_parts) >= 3 and rel_parts[1].startswith("stream_"))
+    if len(rel_parts) == 2 and rel_parts[0] == ".agents" and rel_parts[1] in {"handoff.json", "TRUNK_SEALED"}:
+        return True
+    if len(rel_parts) >= 2 and rel_parts[0] == ".agents" and rel_parts[1] in {"sessions", "cl", "telemetry"}:
+        return True
+    return False
 
 
 def _is_large_file(target_path: Path) -> bool:
@@ -607,6 +636,17 @@ def main() -> int:
     if parts and parts[0] == ".citc":
         if len(parts) >= 3 and parts[1].startswith("stream_"):
             stream_id = parts[1]
+            inner_rel = Path(*parts[2:])
+            if _is_state_path(inner_rel.parts):
+                print(json.dumps({"decision": "allow", "reason": "CitC worktree state mutation allowed"}))
+                return 0
+            if not _is_worker_role():
+                return _emit_deny(
+                    tool_name,
+                    _BOSS_LEAN_DENY_REASON,
+                    repo_root=repo_root,
+                    target=rel_path.as_posix(),
+                )
             # Intent-lock gate: if .agents/cl exists and stream_id is stream_cl_*, require active DRAFT CL
             cl_dir = repo_root / ".agents" / "cl"
             if stream_id.startswith("stream_cl_") and cl_dir.is_dir():
@@ -643,7 +683,6 @@ def main() -> int:
             except BlockingIOError:
                 reason = f"WORKTREE_LOCK_CONTENTION: {stream_id} is locked by another active agent"
                 return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
-            inner_rel = Path(*parts[2:])
             wt_root = repo_root / ".citc" / stream_id
             allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root, worktree_root=wt_root)
             if not allowed:
@@ -672,6 +711,8 @@ def main() -> int:
         return 0
 
     # Deny ANY OTHER path inside repo_root directly on monorepo trunk
+    if os.environ.get("FDE_AGENT_ROLE", "").strip().lower() in _BOSS_ROLES:
+        return _emit_deny(tool_name, _BOSS_LEAN_DENY_REASON, repo_root=repo_root, target=rel_path.as_posix())
     deny_reason = (
         f"🚨 SRE INVARIANT BREACH (Valve 0: Monorepo Trunk Protection):\n"
         f"Direct mutation of '{rel_path.as_posix()}' on trunk is strictly prohibited.\n"

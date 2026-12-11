@@ -102,6 +102,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
             )
             out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
             self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
@@ -188,7 +189,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(deny_payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT), "FDE_AGENT_ROLE": "builder"},
             )
             self.assertEqual(res_deny.returncode, 1)
             deny_out = json.loads(res_deny.stdout.strip())
@@ -358,6 +359,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
             )
             out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
             self.assertEqual(res.returncode, 0, f"stderr={res.stderr} stdout={res.stdout}")
@@ -444,7 +446,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(deny_payload),
                 capture_output=True,
                 text=True,
-                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT)},
+                env={**os.environ, "PYTHONPATH": str(WORKTREE_ROOT), "FDE_AGENT_ROLE": "builder"},
             )
             self.assertEqual(res_deny.returncode, 1)
             deny_out = json.loads(res_deny.stdout.strip())
@@ -690,6 +692,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("read_file", res.stderr)
@@ -716,6 +719,7 @@ class PreToolGuardTest(unittest.TestCase):
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
             )
             self.assertEqual(res.returncode, 1)
             self.assertIn("CONTROL_PLANE_FREEZE", res.stderr)
@@ -792,11 +796,13 @@ class PreToolGuardTest(unittest.TestCase):
                     "args": {"Path": str(target)},
                 }
             }
+            import os
             res = subprocess.run(
                 [sys.executable, str(guard_copy)],
                 input=json.dumps(payload),
                 capture_output=True,
                 text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
             )
             self.assertEqual(res.returncode, 1, f"Expected Exit 1 when CL is SUBMITTED, got {res.returncode}: {res.stdout}")
             self.assertIn("INTENT_LOCK_MISSING", res.stderr + res.stdout)
@@ -914,6 +920,134 @@ class PreToolGuardTest(unittest.TestCase):
         rc_ok, out_ok = self._run_guard(allowed_payload)
         self.assertEqual(rc_ok, 0)
         self.assertEqual(out_ok.get("decision"), "allow")
+
+    def test_boss_lean_invariant_denies_worktree_code_write_for_boss_and_empty_role(self) -> None:
+        """Boss/coordinator/empty FDE_AGENT_ROLE must be denied on worktree code/config writes."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"unlock_metadata": "ROI:4h/1h"}),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/whatsapp_daemon.py"}) + "\n",
+                encoding="utf-8",
+            )
+            wt_target = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "whatsapp_daemon.py"
+            for role in ("", "boss", "coordinator", "BOSS"):
+                for tool_name in ("write_file", "edit_file"):
+                    env = os.environ.copy()
+                    if role == "":
+                        env.pop("FDE_AGENT_ROLE", None)
+                    else:
+                        env["FDE_AGENT_ROLE"] = role
+                    payload = {
+                        "toolCall": {
+                            "name": tool_name,
+                            "args": {"Path": str(wt_target)},
+                        }
+                    }
+                    res = subprocess.run(
+                        [sys.executable, str(guard_copy)],
+                        input=json.dumps(payload),
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                    self.assertEqual(res.returncode, 1, f"role={role!r} tool={tool_name} out={out}")
+                    self.assertEqual(out.get("decision"), "deny")
+                    self.assertEqual(
+                        out.get("reason"),
+                        "BOSS_LEAN_INVARIANT: Boss cannot write/edit code directly; dispatch builder via invoke_subagent.",
+                    )
+
+    def test_boss_lean_invariant_allows_worker_roles_on_worktree_code_write(self) -> None:
+        """Worker roles (builder, surgeon, healer) must be allowed on worktree code writes."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"unlock_metadata": "ROI:4h/1h"}),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/whatsapp_daemon.py"}) + "\n",
+                encoding="utf-8",
+            )
+            wt_target = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "whatsapp_daemon.py"
+            for role in ("builder", "surgeon", "healer", "BUILDER"):
+                for tool_name in ("write_file", "edit_file"):
+                    env = {**os.environ, "FDE_AGENT_ROLE": role}
+                    payload = {
+                        "toolCall": {
+                            "name": tool_name,
+                            "args": {"Path": str(wt_target)},
+                        }
+                    }
+                    res = subprocess.run(
+                        [sys.executable, str(guard_copy)],
+                        input=json.dumps(payload),
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                    self.assertEqual(res.returncode, 0, f"role={role!r} tool={tool_name} stderr={res.stderr}")
+                    self.assertEqual(out.get("decision"), "allow")
+
+    def test_boss_lean_invariant_allows_state_writes_for_boss(self) -> None:
+        """State writes (.citc/, .agents/handoff.json, .sessions/, .gemini/) stay allowed for boss."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            state_targets = [
+                tmp_root / ".citc" / "active_session.json",
+                tmp_root / ".agents" / "handoff.json",
+                tmp_root / ".sessions" / "sess_1.json",
+                tmp_root / ".gemini" / "settings.json",
+                tmp_root / ".citc" / "stream_cl_123" / ".citc" / "state.json",
+                tmp_root / ".citc" / "stream_cl_123" / ".agents" / "handoff.json",
+            ]
+            for role in ("", "boss", "coordinator"):
+                env = os.environ.copy()
+                if role == "":
+                    env.pop("FDE_AGENT_ROLE", None)
+                else:
+                    env["FDE_AGENT_ROLE"] = role
+                for target in state_targets:
+                    payload = {
+                        "toolCall": {
+                            "name": "write_file",
+                            "args": {"Path": str(target)},
+                        }
+                    }
+                    res = subprocess.run(
+                        [sys.executable, str(guard_copy)],
+                        input=json.dumps(payload),
+                        capture_output=True,
+                        text=True,
+                        env=env,
+                    )
+                    out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                    self.assertEqual(res.returncode, 0, f"role={role!r} target={target} stderr={res.stderr}")
+                    self.assertEqual(out.get("decision"), "allow")
 
 
 if __name__ == "__main__":
