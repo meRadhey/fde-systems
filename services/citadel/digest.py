@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import argparse
 import json
-from typing import Any, Dict, Optional
+import os
+from typing import Any, Dict, Optional, Sequence
 
 from net.slack_master import _default_http_post, get_master_tokens
+from services.citadel.aggregator import collect_iron_triangle
+
+DEFAULT_DIGEST_CHANNEL = "#citadel-digest"
 
 
 def format_digest_text(snapshot: Dict[str, Any]) -> str:
@@ -43,3 +48,21 @@ def send_slack_digest(
     }
     res = _default_http_post("https://slack.com/api/chat.postMessage", headers, payload)
     return bool(res.get("ok"))
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """CLI entrypoint that collects the Iron Triangle snapshot and sends the Slack digest."""
+    parser = argparse.ArgumentParser(description="Send Citadel daily Slack executive digest.")
+    parser.add_argument(
+        "--channel",
+        default=os.getenv("CITADEL_DIGEST_CHANNEL") or DEFAULT_DIGEST_CHANNEL,
+        help="Target Slack channel ID or name (default: CITADEL_DIGEST_CHANNEL or #citadel-digest)",
+    )
+    args = parser.parse_args(argv)
+    snapshot = collect_iron_triangle()
+    ok = send_slack_digest(args.channel, snapshot)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

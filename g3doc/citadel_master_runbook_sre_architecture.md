@@ -1,3 +1,12 @@
+<!-- NOTEBOOK_DRIVE_SYNC_START -->
+> **Live Master SHA:** `c21df4f`  
+> **Synced At:** `2026-12-11 21:41:25 IST` (`2026-12-11T16:11:25Z`)  
+> **Archetype:** `B: Signal/Pattern Engine`  
+> **SLO Version:** `1.0.0`  
+> **Runbook SHA-256:** `f1ba5e03f6b9ceff5451470213c11c1d4471ee818758ee0ecf399d754e6fce61`  
+> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/citadel/citadel_master_runbook_sre_architecture.md`
+<!-- NOTEBOOK_DRIVE_SYNC_END -->
+
 # Citadel Master Runbook & SRE Architecture (`//services/citadel`)
 
 - **Package:** `//services/citadel`

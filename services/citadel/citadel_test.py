@@ -7,7 +7,12 @@ from unittest.mock import patch
 
 from base.memory_bank import MemoryBank
 from services.citadel.aggregator import collect_iron_triangle, probe_sqlite_readonly
-from services.citadel.digest import format_digest_text, send_slack_digest
+from services.citadel.digest import (
+    DEFAULT_DIGEST_CHANNEL,
+    format_digest_text,
+    main,
+    send_slack_digest,
+)
 
 
 def test_citadel_parity_files_exist() -> None:
@@ -74,3 +79,42 @@ def test_send_slack_digest_routes_through_slack_master(tmp_path: Path) -> None:
         ok = send_slack_digest("C_TEST", snap, token="DUMMY_TEST_TOKEN")
         assert ok is True
         mock_post.assert_called_once()
+
+
+def test_digest_main_collects_and_sends_hermetic(monkeypatch) -> None:
+    monkeypatch.delenv("CITADEL_DIGEST_CHANNEL", raising=False)
+    fake_snap = {
+        "timestamp_utc": "2026-12-11T16:00:00+00:00",
+        "day": "Friday",
+        "failed_services": [],
+        "memory_hits": 1,
+        "cost_usd_str": "0.000000",
+        "exit_code": 0,
+    }
+    with (
+        patch("services.citadel.digest.collect_iron_triangle", return_value=fake_snap) as mock_collect,
+        patch("services.citadel.digest.send_slack_digest", return_value=True) as mock_send,
+    ):
+        rc = main([])
+        assert rc == 0
+        mock_collect.assert_called_once_with()
+        mock_send.assert_called_once_with(DEFAULT_DIGEST_CHANNEL, fake_snap)
+
+
+def test_digest_main_respects_env_and_fails_closed(monkeypatch) -> None:
+    monkeypatch.setenv("CITADEL_DIGEST_CHANNEL", "C_ENV_DIGEST")
+    fake_snap = {
+        "timestamp_utc": "2026-12-11T16:00:00+00:00",
+        "day": "Friday",
+        "failed_services": ["vqlake"],
+        "memory_hits": 0,
+        "cost_usd_str": "0.000000",
+        "exit_code": 1,
+    }
+    with (
+        patch("services.citadel.digest.collect_iron_triangle", return_value=fake_snap),
+        patch("services.citadel.digest.send_slack_digest", return_value=False) as mock_send,
+    ):
+        rc = main([])
+        assert rc == 1
+        mock_send.assert_called_once_with("C_ENV_DIGEST", fake_snap)

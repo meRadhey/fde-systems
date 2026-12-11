@@ -8,8 +8,8 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `fe77ea1`  
-> **Synced At:** `2026-12-10 20:56:23 IST` (`2026-12-10T15:26:23Z`)  
+> **Live Master SHA:** `747f4c7`  
+> **Synced At:** `2026-12-11 21:36:34 IST` (`2026-12-11T16:06:34Z`)  
 > **Archetype:** `C: Transactional Core`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `d35804e782633fe401462d8aca9101fa00fff91cb23750d4b60ec27956874919`  
