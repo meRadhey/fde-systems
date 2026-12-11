@@ -50,6 +50,7 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
       - `*.py` -> `pytest --disable-socket`
       - `BUILD.bazel` / Starlark -> `buildifier -mode=check -r .` (always enforced, zero-skip)
       - `production/|services/` -> `gcp_billing_watchdog` + `cloud_run_deploy_gate`
+      - `production/*.sql` / schema files -> `schema_wire_gate` (additive-only & DROP COLUMN check)
     Empty diff falls back to full monorepo enforcement.
     """
     files = sorted(
@@ -62,10 +63,12 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
             "py_files": [],
             "bazel_files": [],
             "infra_files": [],
+            "schema_files": [],
             "run_pytest": True,
             "run_buildifier": True,
             "run_gcp_billing_watchdog": True,
             "run_cloud_run_deploy_gate": True,
+            "run_schema_wire_gate": True,
         }
 
     py_files = [f for f in files if f.endswith(".py")]
@@ -75,16 +78,32 @@ def route_tricorder_checks(changed_files: Optional[List[str]]) -> Dict[str, Any]
     infra_files = [
         f for f in files if f.startswith("production/") or f.startswith("services/")
     ]
+    schema_files = [
+        f
+        for f in files
+        if f.endswith((".sql", ".proto"))
+        or (
+            f.startswith("production/")
+            and (f.endswith((".sql", ".proto")) or "schema" in Path(f).name.lower())
+        )
+        or (
+            "schema" in Path(f).name.lower()
+            and f.endswith(".py")
+            and not Path(f).name.endswith("_test.py")
+        )
+    ]
     return {
         "mode": "diff_driven",
         "changed_files": files,
         "py_files": py_files,
         "bazel_files": bazel_files,
         "infra_files": infra_files,
+        "schema_files": schema_files,
         "run_pytest": bool(py_files),
         "run_buildifier": True,
         "run_gcp_billing_watchdog": bool(infra_files),
         "run_cloud_run_deploy_gate": bool(infra_files),
+        "run_schema_wire_gate": bool(schema_files or py_files),
     }
 
 
@@ -260,16 +279,59 @@ def CheckUnguardedLLMCalls(workspace_root):
     return []
 
 
-def CheckSchemaWireBreaking(workspace_root):
-    """Asserts modified .proto, .sql, and shared schema/dataclass contracts remain backward-compatible."""
+def CheckSchemaWireBreaking(
+    workspace_root: str,
+    changed_files: Optional[List[str]] = None,
+) -> List[str]:
+    """Asserts modified .proto, .sql, and shared schema/dataclass contracts remain additive-only."""
     root_str = str(workspace_root)
     if root_str not in sys.path:
         sys.path.insert(0, root_str)
-    from production.runtime_guards import scan_repo_schema_wire_changes
+    from production.runtime_guards import (
+        check_schema_wire_compatibility,
+        scan_repo_schema_wire_changes,
+    )
 
-    receipt = scan_repo_schema_wire_changes(Path(workspace_root))
-    if not receipt.passed:
-        return [f"SCHEMA_WIRE_BREAKING: {v}" for v in receipt.violations]
+    root = Path(workspace_root)
+    receipt = scan_repo_schema_wire_changes(root)
+    violations: List[str] = list(receipt.violations) if not receipt.passed else []
+
+    diff_covered: Set[str] = set()
+    if (root / ".git").exists():
+        diff_res = subprocess.run(
+            ["git", "diff", "--name-only", "HEAD"],
+            cwd=root_str,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if diff_res.returncode == 0:
+            diff_covered = {
+                p.strip().replace("\\", "/") for p in diff_res.stdout.splitlines() if p.strip()
+            }
+
+    candidate_files = changed_files if changed_files is not None else _get_changed_files(root_str)
+    for rel in candidate_files:
+        rel_norm = rel.strip().lstrip("./").replace("\\", "/")
+        if not rel_norm or rel_norm in diff_covered:
+            continue
+        base_name = Path(rel_norm).name
+        if base_name.endswith("_test.py") or base_name.startswith("test_"):
+            continue
+        suffix = Path(rel_norm).suffix.lower()
+        is_prod_schema = rel_norm.startswith("production/") and (
+            suffix in {".sql", ".proto"} or ("schema" in base_name.lower() and suffix == ".py")
+        )
+        if suffix in {".sql", ".proto"} or is_prod_schema:
+            target = root / rel_norm
+            if target.is_file():
+                content = target.read_text(encoding="utf-8", errors="ignore")
+                for v in check_schema_wire_compatibility("", content, rel_norm):
+                    if v not in violations:
+                        violations.append(v)
+
+    if violations:
+        return [f"SCHEMA_WIRE_BREAKING [BLOCKED]: {v}" for v in violations]
     return []
 
 
@@ -939,7 +1001,8 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
         f"[PRESUBMIT] Tricorder Router ({tricorder_plan['mode']}): "
         f"py={tricorder_plan['run_pytest']} | "
         f"buildifier={tricorder_plan['run_buildifier']} | "
-        f"gcp_cloud_run={tricorder_plan['run_gcp_billing_watchdog']}"
+        f"gcp_cloud_run={tricorder_plan['run_gcp_billing_watchdog']} | "
+        f"schema_wire={tricorder_plan['run_schema_wire_gate']}"
     )
 
     print("[PRESUBMIT] 1/5 Running Buildifier Starlark check...")
@@ -968,8 +1031,17 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
     print("[PRESUBMIT] Running Unguarded LLM Client Scanner Gate...")
     errors.extend(CheckUnguardedLLMCalls(workspace_root))
 
-    print("[PRESUBMIT] Running Schema & Wire Breaking Gate...")
-    errors.extend(CheckSchemaWireBreaking(workspace_root))
+    if tricorder_plan.get("run_schema_wire_gate", True):
+        if tricorder_plan.get("schema_files"):
+            print(
+                f"[PRESUBMIT] Running SQL Additive-Only & Schema Wire Gate "
+                f"({len(tricorder_plan['schema_files'])} schema/SQL file(s))..."
+            )
+        else:
+            print("[PRESUBMIT] Running Schema & Wire Breaking Gate...")
+        errors.extend(CheckSchemaWireBreaking(workspace_root, changed_files=resolved_changed))
+    else:
+        print("[PRESUBMIT] Skipping Schema & Wire Breaking Gate (Tricorder: no schema/SQL/.py diff).")
 
     print("[PRESUBMIT] Running Headless Healer Outage E2E Lock...")
     errors.extend(CheckHeadlessHealerLock(workspace_root))

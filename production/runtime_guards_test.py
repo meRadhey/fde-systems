@@ -526,6 +526,109 @@ class TestRuntimeGuards(unittest.TestCase):
             errs = PRESUBMIT.CheckSchemaWireBreaking(str(repo))
             self.assertTrue(any("SCHEMA_FIELD_TYPE_CHANGED" in e for e in errs))
 
+    def test_presubmit_blocks_production_sql_drop_column_and_allows_additive(self):
+        import io
+        import subprocess
+        import tempfile
+        from unittest.mock import patch
+        import PRESUBMIT
+
+        plan = PRESUBMIT.route_tricorder_checks(["production/migrations/001.sql"])
+        self.assertTrue(plan["run_schema_wire_gate"])
+        self.assertIn("production/migrations/001.sql", plan["schema_files"])
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "init", "-b", "master"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "sre@google.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "SRE"], cwd=repo, check=True)
+
+            prod_mig = repo / "production" / "migrations"
+            prod_mig.mkdir(parents=True, exist_ok=True)
+            sql_file = prod_mig / "001.sql"
+            sql_file.write_text("CREATE TABLE invoices (id INT, amount BIGINT);\n", encoding="utf-8")
+            schema_py = repo / "production" / "schema.py"
+            schema_py.write_text(
+                "from dataclasses import dataclass\n@dataclass\nclass LedgerRow:\n    id: int\n    amount: int\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "base"], cwd=repo, check=True, capture_output=True)
+
+            # 1. Additive-only SQL change -> Exit 0
+            sql_file.write_text(
+                "CREATE TABLE invoices (id INT, amount BIGINT, note TEXT);\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(PRESUBMIT.CheckSchemaWireBreaking(str(repo)), [])
+            with (
+                patch.object(PRESUBMIT, "CheckBuildifier", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPortfolioCIOAndHooks", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPackageVisibilityBoundaries", return_value=[]),
+                patch.object(PRESUBMIT, "CheckG3docIntegrity", return_value=[]),
+                patch.object(PRESUBMIT, "check_service_canonical_parity", return_value=True),
+                patch.object(PRESUBMIT, "check_doc_canonical_drift", return_value=True),
+                patch.object(PRESUBMIT, "CheckLivingArchitectureInvariants", return_value=[]),
+                patch.object(PRESUBMIT, "CheckUnguardedLLMCalls", return_value=[]),
+                patch.object(PRESUBMIT, "CheckHeadlessHealerLock", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPIIAndSecretGate", return_value=[]),
+                patch.object(PRESUBMIT, "CheckDeterministicServiceContract", return_value=[]),
+                patch.object(PRESUBMIT, "CheckGcpBillingWatchdog", return_value=[]),
+                patch.object(PRESUBMIT, "CheckCloudRunDeployGate", return_value=[]),
+                patch.object(PRESUBMIT, "CheckHermeticTests", return_value=[]),
+            ):
+                rc_ok = PRESUBMIT._run_presubmit_gates(str(repo))
+            self.assertEqual(rc_ok, 0)
+
+            # 2. Modified tracked production/*.sql with DROP COLUMN -> Exit 1 (BLOCKED)
+            sql_file.write_text(
+                "ALTER TABLE invoices DROP COLUMN amount;\n",
+                encoding="utf-8",
+            )
+            errs_mod = PRESUBMIT.CheckSchemaWireBreaking(str(repo))
+            self.assertTrue(any("BLOCKED" in e and "DROP COLUMN" in e for e in errs_mod), errs_mod)
+
+            stderr_buf = io.StringIO()
+            with (
+                patch.object(PRESUBMIT, "CheckBuildifier", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPortfolioCIOAndHooks", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPackageVisibilityBoundaries", return_value=[]),
+                patch.object(PRESUBMIT, "CheckG3docIntegrity", return_value=[]),
+                patch.object(PRESUBMIT, "check_service_canonical_parity", return_value=True),
+                patch.object(PRESUBMIT, "check_doc_canonical_drift", return_value=True),
+                patch.object(PRESUBMIT, "CheckLivingArchitectureInvariants", return_value=[]),
+                patch.object(PRESUBMIT, "CheckUnguardedLLMCalls", return_value=[]),
+                patch.object(PRESUBMIT, "CheckHeadlessHealerLock", return_value=[]),
+                patch.object(PRESUBMIT, "CheckPIIAndSecretGate", return_value=[]),
+                patch.object(PRESUBMIT, "CheckDeterministicServiceContract", return_value=[]),
+                patch.object(PRESUBMIT, "CheckGcpBillingWatchdog", return_value=[]),
+                patch.object(PRESUBMIT, "CheckCloudRunDeployGate", return_value=[]),
+                patch.object(PRESUBMIT, "CheckHermeticTests", return_value=[]),
+                patch("production.headless_healer.heal_monorepo", return_value=False),
+                patch("production.slack_notifier.send_slack_alert"),
+                patch("sys.stderr", stderr_buf),
+            ):
+                rc_blocked = PRESUBMIT._run_presubmit_gates(str(repo))
+            self.assertEqual(rc_blocked, 1)
+            self.assertIn("BLOCKED", stderr_buf.getvalue())
+            self.assertIn("DROP COLUMN", stderr_buf.getvalue())
+
+            # 3. Untracked new production/*.sql with DROP COLUMN -> Exit 1 (BLOCKED)
+            sql_file.write_text("CREATE TABLE invoices (id INT, amount BIGINT);\n", encoding="utf-8")
+            untracked_sql = prod_mig / "002_drop.sql"
+            untracked_sql.write_text("ALTER TABLE invoices DROP COLUMN amount;\n", encoding="utf-8")
+            errs_untracked = PRESUBMIT.CheckSchemaWireBreaking(str(repo))
+            self.assertTrue(any("BLOCKED" in e and "DROP COLUMN" in e for e in errs_untracked), errs_untracked)
+
+            # 4. Modified production/schema.py dropping a field -> BLOCKED
+            untracked_sql.unlink()
+            schema_py.write_text(
+                "from dataclasses import dataclass\n@dataclass\nclass LedgerRow:\n    id: int\n",
+                encoding="utf-8",
+            )
+            errs_py = PRESUBMIT.CheckSchemaWireBreaking(str(repo))
+            self.assertTrue(any("BLOCKED" in e and "SCHEMA_FIELD_DELETED" in e for e in errs_py), errs_py)
+
     # -------------------------------------------------------------------------
     # Pillar 20: Human-Owner Lock Boundaries & --service Guard CLI
     # -------------------------------------------------------------------------
