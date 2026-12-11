@@ -22,7 +22,7 @@ from production.error_budget import (
     parse_windows_dict,
     within_budget,
 )
-from production.headless_healer import execute_closed_loop_heal
+from production.headless_healer import execute_closed_loop_heal, heal_monorepo
 
 
 class TestErrorBudgetMathAndParsing(unittest.TestCase):
@@ -314,6 +314,33 @@ class TestWithinBudgetAndHealerFreeze(unittest.TestCase):
         self.assertFalse(receipt.success)
         self.assertEqual(receipt.exit_code, 1)
         self.assertEqual(receipt.status, "FREEZE_OVER_BUDGET")
+
+    def test_heal_monorepo_freeze_over_budget(self) -> None:
+        with (
+            patch(
+                "production.headless_healer.run_cmd",
+                side_effect=AssertionError("Should not run when FREEZE_OVER_BUDGET"),
+            ),
+            patch(
+                "production.headless_healer.run_live_probes",
+                side_effect=AssertionError("Should not run when FREEZE_OVER_BUDGET"),
+            ),
+        ):
+            receipt = heal_monorepo(
+                estimated_cost_usd=15.0,
+                fix_value_usd=5.0,
+            )
+            self.assertFalse(receipt.success)
+            self.assertEqual(receipt.exit_code, 1)
+            self.assertEqual(receipt.steps_executed, 0)
+            self.assertEqual(receipt.actions, [])
+            self.assertIn("FREEZE_OVER_BUDGET", receipt.reason)
+
+            with patch("production.error_budget.within_budget", return_value=False):
+                default_receipt = heal_monorepo()
+            self.assertFalse(default_receipt.success)
+            self.assertEqual(default_receipt.exit_code, 1)
+            self.assertIn("FREEZE_OVER_BUDGET", default_receipt.reason)
 
 
 if __name__ == "__main__":

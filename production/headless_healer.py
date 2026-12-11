@@ -384,11 +384,42 @@ def heal_monorepo(
     now_utc: Optional[datetime] = None,
     state_file: Optional[Path] = None,
     target_paths: Optional[List[str]] = None,
+    estimated_cost_usd: float = 0.0,
+    fix_value_usd: float = 1.0,
 ) -> HealReceipt:
     """Executes bounded self-healing sequence within explicit step cap and allowlist."""
+    from production.error_budget import within_budget
+
     root = (repo_root or REPO_ROOT).resolve()
     current_time = now_utc or datetime.now(timezone.utc)
     now_iso = current_time.isoformat()
+
+    if not within_budget(estimated_cost_usd, fix_value_usd):
+        reason = (
+            f"FREEZE_OVER_BUDGET: estimated_cost_usd={estimated_cost_usd} "
+            f"exceeds fix_value_usd={fix_value_usd}"
+        )
+        receipt = HealReceipt(
+            success=False,
+            exit_code=1,
+            steps_executed=0,
+            max_steps=max_steps,
+            actions=[],
+            step_results=[],
+            timestamp_utc=now_iso,
+            reason=reason,
+        )
+        if state_file:
+            atomic_write_json(state_file, {
+                "success": receipt.success,
+                "exit_code": receipt.exit_code,
+                "steps_executed": receipt.steps_executed,
+                "max_steps": receipt.max_steps,
+                "actions": receipt.actions,
+                "timestamp_utc": receipt.timestamp_utc,
+                "reason": receipt.reason,
+            })
+        return receipt
 
     if not root.is_dir():
         return HealReceipt(
