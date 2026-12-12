@@ -28,7 +28,7 @@ import urllib.request
 from base.trace import traced
 from services.vqlake.circuit_breaker import slack_circuit_breaker, zoho_circuit_breaker, CircuitOpenError
 import tempfile
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("vqlake_whatsapp_daemon")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -83,11 +83,17 @@ from services.vqlake.pincode_resolver import PincodeResolver
 from services.vqlake.sku_resolver import SKUResolver
 from services.vqlake.ssot_store import SSOTStore
 from services.vqlake.duckdb_reconciler import CourierSheetIngestor, DuckDBReconciler
+from services.vqlake.vacuum_health_gate import evaluate_vacuum_health_gate
 from services.vqlake.vision_ocr import (
     ParcelLabelExtractor,
     VisionOCREngine,
     inspect_payment_screenshot,
     mask_utr,
+)
+from services.vqlake.zoho_invoice_engine import (
+    _build_live_zoho_creator,
+    build_live_zoho_invoice_engine,
+    load_zoho_runtime_config,
 )
 
 
@@ -1331,6 +1337,72 @@ def run_reconciliation_cycle(
     }
 
 
+def run_periodic_maintenance_tick(
+    store: SSOTStore,
+    *,
+    channel: str = DEFAULT_SLACK_CHANNEL,
+    repo_root: Optional[Path] = None,
+    secret_getter: Optional[Callable[[str], str]] = None,
+    dry_run: bool = False,
+) -> Dict[str, Any]:
+    """Runs periodic Slack thread resolution, live Zoho backlog invoicing, recon, and bounded audit."""
+    try:
+        resolved_threads = SlackThreadWatchdog.check_and_resolve_threads(store, channel=channel)
+        engine = build_live_zoho_invoice_engine(
+            store=store,
+            repo_root=repo_root,
+            secret_getter=secret_getter,
+        )
+        if engine.zoho_invoice_creator is None:
+            raise RuntimeError("ZohoInvoiceEngine initialized without live zoho_invoice_creator")
+        backlog_results = engine.process_backlog(limit=50)
+        synced = sync_invoices_from_slack(store, channel=channel)
+        recon = run_reconciliation_cycle(store, notify_slack=True, channel=channel)
+
+        audit_report: Optional[Dict[str, Any]] = None
+        try:
+            if DEFAULT_INVOICES_CACHE.exists():
+                def _run_audit() -> Dict[str, Any]:
+                    cached_data = json.loads(DEFAULT_INVOICES_CACHE.read_text(encoding="utf-8"))
+                    inv_list = cached_data.get("invoices", [])
+                    return ZohoInvoiceAuditor(store=store).audit_invoices(inv_list[:50])
+                audit_report = zoho_circuit_breaker.execute(_run_audit)
+        except Exception as audit_err:
+            logger.warning("Periodic Zoho invoice audit failed: %s", audit_err)
+            evaluate_vacuum_health_gate(
+                store=store,
+                repo_root=repo_root,
+                channel=channel,
+                secret_getter=secret_getter,
+                drift_reason=f"ZOHO_AUDIT_DRIFT: {type(audit_err).__name__}: {audit_err}",
+                dry_run=dry_run,
+            )
+
+        return {
+            "exit_code": 0,
+            "resolved_threads": len(resolved_threads),
+            "backlog_processed": len(backlog_results),
+            "synced_invoices": synced,
+            "reconciliation": recon,
+            "audit_report": audit_report,
+        }
+    except Exception as exc:
+        logger.error("Maintenance tick failed closed: %s", exc)
+        gate_report = evaluate_vacuum_health_gate(
+            store=store,
+            repo_root=repo_root,
+            channel=channel,
+            secret_getter=secret_getter,
+            drift_reason=f"MAINTENANCE_TICK_FAIL: {type(exc).__name__}: {exc}",
+            dry_run=dry_run,
+        )
+        return {
+            "exit_code": int(gate_report.exit_code),
+            "status": gate_report.status,
+            "error": str(exc),
+        }
+
+
 def run_daemon_loop(
     poll_interval: float = 3.0,
     group_title: str = DEFAULT_GROUP_TITLE,
@@ -1357,27 +1429,22 @@ def run_daemon_loop(
         try:
             poll_and_dispatch(state, store=store, group_title=group_title, channel=channel, dry_run=dry_run)
 
-            # Periodic closed-loop thread poll & bank reconciliation every 10 ticks (~30s)
+            # Periodic closed-loop thread poll, live Zoho backlog & bank recon every 10 ticks (~30s)
             tick_count += 1
             if tick_count % 10 == 0:
-                from services.vqlake.zoho_invoice_engine import ZohoInvoiceEngine
-                SlackThreadWatchdog.check_and_resolve_threads(store, channel=channel)
-                ZohoInvoiceEngine(store=store).process_backlog(limit=50)
-                sync_invoices_from_slack(store, channel=channel)
-                run_reconciliation_cycle(store, notify_slack=True, channel=channel)
-
-                # Periodic bounded Zoho invoice audit with CircuitBreaker protection
-                try:
-                    if DEFAULT_INVOICES_CACHE.exists():
-                        def _run_audit() -> Dict[str, Any]:
-                            cached_data = json.loads(DEFAULT_INVOICES_CACHE.read_text(encoding="utf-8"))
-                            inv_list = cached_data.get("invoices", [])
-                            return ZohoInvoiceAuditor(store=store).audit_invoices(inv_list[:50])
-                        zoho_circuit_breaker.execute(_run_audit)
-                except Exception as audit_err:
-                    logger.debug("Periodic Zoho invoice audit skipped: %s", audit_err)
+                run_periodic_maintenance_tick(
+                    store=store,
+                    channel=channel,
+                    dry_run=dry_run,
+                )
         except Exception as e:
             logger.error(f"Error in polling tick: {e}")
+            evaluate_vacuum_health_gate(
+                store=store,
+                channel=channel,
+                drift_reason=f"DAEMON_TICK_EXCEPTION: {type(e).__name__}: {e}",
+                dry_run=dry_run,
+            )
         time.sleep(poll_interval)
 
     logger.info("VQLake WhatsApp Daemon stopped.")

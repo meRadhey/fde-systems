@@ -16,7 +16,9 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import urllib.error
 import urllib.request
+from base.keychain_vault import get_secret
 from base.trace import traced
 from services.vqlake.circuit_breaker import OutboundCircuitBreaker, CircuitOpenError, slack_circuit_breaker, zoho_circuit_breaker
 from typing import Any, Callable, Dict, List, Optional
@@ -29,8 +31,11 @@ from services.vqlake.ssot_store import SSOTStore
 logger = logging.getLogger("vqlake.zoho_invoice_engine")
 
 DEFAULT_ORG_ID = "60080222917"
+DEFAULT_ZOHO_API_BASE = "https://www.zohoapis.in/books/v3"
 DEFAULT_CHANNEL = "C0AD21EQZQB"
 DEFAULT_HELD_STATE_PATH = Path.home() / ".vqlake" / "zoho_held_notified.json"
+MAX_RETRIES = 2
+_ZOHO_CONFIG_REL_PATHS: tuple[str, ...] = (".agents/zoho_config.json", ".citc/zoho_config.json")
 
 
 def _paisa_to_rupee_str(paisa: int) -> str:
@@ -193,6 +198,185 @@ def _default_slack_thread_poster(
     except Exception as exc:
         logger.warning("Slack thread post failed: %s", exc)
         return False
+
+
+def _find_repo_root(start_path: Optional[Path] = None) -> Path:
+    curr = (start_path or Path(__file__)).resolve()
+    for parent in [curr] + list(curr.parents):
+        if (parent / ".citc").is_dir() or (parent / "WORKSPACE").is_file() or (parent / ".git").is_dir():
+            return parent
+    return curr
+
+
+def _default_secret_getter(key_name: str) -> str:
+    """Reads secret from env in pytest or macOS Keychain -> env in production."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return os.environ.get(key_name, "").strip()
+    return get_secret(key_name).strip()
+
+
+def _load_repo_zoho_config(repo_root: Optional[Path] = None) -> Dict[str, Any]:
+    """Loads optional Zoho Books config from .agents/zoho_config.json or .citc/zoho_config.json."""
+    root = Path(repo_root).resolve() if repo_root else _find_repo_root()
+    for rel in _ZOHO_CONFIG_REL_PATHS:
+        cfg_path = root / rel
+        if not cfg_path.is_file():
+            continue
+        try:
+            data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Invalid Zoho config at {cfg_path}: {exc}") from exc
+        if not isinstance(data, dict):
+            raise ValueError(f"Invalid Zoho config at {cfg_path}: expected JSON object")
+        return data
+    return {}
+
+
+def load_zoho_runtime_config(
+    *,
+    repo_root: Optional[Path] = None,
+    organization_id: Optional[str] = None,
+    access_token: Optional[str] = None,
+    api_base: Optional[str] = None,
+    secret_getter: Optional[Callable[[str], str]] = None,
+) -> Dict[str, str]:
+    """Resolves Zoho Books organization_id, api_base, and access_token; fails closed if missing."""
+    root = Path(repo_root).resolve() if repo_root else _find_repo_root()
+    get_kc = secret_getter or _default_secret_getter
+    zoho_cfg = _load_repo_zoho_config(root)
+
+    resolved_org_id = (organization_id or "").strip()
+    if not resolved_org_id:
+        for cfg_key in ("organization_id", "zoho_organization_id", "org_id"):
+            val = zoho_cfg.get(cfg_key)
+            if isinstance(val, str) and val.strip():
+                resolved_org_id = val.strip()
+                break
+    if not resolved_org_id:
+        for env_key in ("ZOHO_ORGANIZATION_ID", "ZOHO_ORG_ID"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                resolved_org_id = val
+                break
+    if not resolved_org_id:
+        for kc_key in ("ZOHO_ORGANIZATION_ID", "ZOHO_ORG_ID"):
+            val = get_kc(kc_key).strip()
+            if val:
+                resolved_org_id = val
+                break
+    if not resolved_org_id:
+        raise ValueError(
+            "Missing Zoho organization_id in .agents/zoho_config.json, .citc/zoho_config.json, env, or macOS Keychain"
+        )
+
+    resolved_api_base = str(
+        api_base
+        or zoho_cfg.get("api_base")
+        or os.environ.get("ZOHO_API_BASE")
+        or get_kc("ZOHO_API_BASE")
+        or DEFAULT_ZOHO_API_BASE
+    ).strip().rstrip("/")
+    if not resolved_api_base.startswith("https://"):
+        raise ValueError(f"Invalid Zoho API base (must be https://): {resolved_api_base!r}")
+
+    resolved_token = (access_token or "").strip()
+    if not resolved_token:
+        for env_key in ("ZOHO_ACCESS_TOKEN", "ZOHO_OAUTH_TOKEN"):
+            val = os.environ.get(env_key, "").strip()
+            if val:
+                resolved_token = val
+                break
+    if not resolved_token:
+        for kc_key in ("ZOHO_ACCESS_TOKEN", "ZOHO_OAUTH_TOKEN"):
+            val = get_kc(kc_key).strip()
+            if val:
+                resolved_token = val
+                break
+    if not resolved_token:
+        raise ValueError("Missing Zoho access token in env or macOS Keychain for live execution")
+
+    return {
+        "organization_id": resolved_org_id,
+        "api_base": resolved_api_base,
+        "access_token": resolved_token,
+    }
+
+
+def _build_live_zoho_creator(
+    *,
+    api_base: str,
+    organization_id: str,
+    access_token: str,
+) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
+    """Builds a circuit-breaker + MAX_RETRIES=2 guarded Zoho Books POST /invoices creator."""
+    if not (organization_id or "").strip():
+        raise ValueError("organization_id must be non-empty for live Zoho creator")
+    if not (access_token or "").strip():
+        raise ValueError("access_token must be non-empty for live Zoho creator")
+    clean_base = api_base.strip().rstrip("/")
+    if not clean_base.startswith("https://"):
+        raise ValueError(f"Invalid Zoho API base: {api_base!r}")
+
+    def _create(payload: Dict[str, Any]) -> Dict[str, Any]:
+        url = f"{clean_base}/invoices?organization_id={organization_id}"
+        body = json.dumps(payload).encode("utf-8")
+        headers = {
+            "Authorization": f"Zoho-oauthtoken {access_token}",
+            "Content-Type": "application/json; charset=utf-8",
+        }
+        last_exc: Optional[Exception] = None
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                def _send() -> Dict[str, Any]:
+                    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                    with urllib.request.urlopen(req, timeout=15.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                        inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
+                        return dict(inv)
+
+                return zoho_circuit_breaker.execute(_send)
+            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+                last_exc = exc
+                if attempt >= MAX_RETRIES:
+                    raise
+        raise RuntimeError(f"Zoho invoice creation failed after {MAX_RETRIES + 1} attempts: {last_exc}")
+
+    return _create
+
+
+def build_live_zoho_invoice_engine(
+    store: SSOTStore,
+    *,
+    repo_root: Optional[Path] = None,
+    catalog_path: Optional[Path] = None,
+    organization_id: Optional[str] = None,
+    access_token: Optional[str] = None,
+    api_base: Optional[str] = None,
+    secret_getter: Optional[Callable[[str], str]] = None,
+    slack_thread_poster: Optional[Callable[..., bool]] = None,
+    held_state_path: Optional[Path] = None,
+) -> "ZohoInvoiceEngine":
+    """Instantiates ZohoInvoiceEngine with a verified live Zoho creator (never None)."""
+    cfg = load_zoho_runtime_config(
+        repo_root=repo_root,
+        organization_id=organization_id,
+        access_token=access_token,
+        api_base=api_base,
+        secret_getter=secret_getter,
+    )
+    creator = _build_live_zoho_creator(
+        api_base=cfg["api_base"],
+        organization_id=cfg["organization_id"],
+        access_token=cfg["access_token"],
+    )
+    return ZohoInvoiceEngine(
+        store=store,
+        catalog_path=catalog_path,
+        zoho_invoice_creator=creator,
+        slack_thread_poster=slack_thread_poster,
+        organization_id=cfg["organization_id"],
+        held_state_path=held_state_path,
+    )
 
 
 class ZohoInvoiceEngine:

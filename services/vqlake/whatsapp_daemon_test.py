@@ -607,3 +607,61 @@ class TestVQLakeCircuitBreakerIntegration(unittest.TestCase):
         self.assertIn("running", status)
         self.assertIn("interval_sec", status)
         self.assertEqual(status["interval_sec"], 60)
+
+
+class TestLiveZohoCreatorAndVacuumWiring(unittest.TestCase):
+    """Tests live ZohoInvoiceEngine creator wiring and fail-closed vacuum drift handling."""
+
+    def setUp(self) -> None:
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.repo_root = Path(self.tmpdir.name) / "repo"
+        (self.repo_root / ".agents").mkdir(parents=True, exist_ok=True)
+        (self.repo_root / ".agents" / "zoho_config.json").write_text(
+            json.dumps({"organization_id": "60080222917", "api_base": "https://www.zohoapis.in/books/v3"}),
+            encoding="utf-8",
+        )
+        (self.repo_root / ".agents" / "slack_config.json").write_text(
+            json.dumps({"channel_ids": {"vqlake": "C0AD21EQZQB"}}),
+            encoding="utf-8",
+        )
+        self.db_path = Path(self.tmpdir.name) / "test_ssot.db"
+        self.store = SSOTStore(db_path=self.db_path)
+
+    def tearDown(self) -> None:
+        self.tmpdir.cleanup()
+
+    def test_whatsapp_daemon_instantiates_zoho_invoice_engine_with_live_creator(self) -> None:
+        """Positive (Exit 0): build_live_zoho_invoice_engine attaches a live callable creator (never None)."""
+        from services.vqlake.whatsapp_daemon import build_live_zoho_invoice_engine
+
+        secrets = {"ZOHO_ACCESS_TOKEN": "1000.live_test_token"}
+        engine = build_live_zoho_invoice_engine(
+            store=self.store,
+            repo_root=self.repo_root,
+            secret_getter=lambda k: secrets.get(k, ""),
+        )
+        self.assertIsNotNone(engine.zoho_invoice_creator)
+        self.assertTrue(callable(engine.zoho_invoice_creator))
+        self.assertEqual(engine.organization_id, "60080222917")
+
+    def test_periodic_maintenance_tick_uses_live_zoho_creator_and_fails_closed_when_missing(self) -> None:
+        """Negative (Exit 1): Missing Zoho token/org fails closed and triggers vacuum_health_gate."""
+        from services.vqlake.whatsapp_daemon import run_periodic_maintenance_tick
+
+        (self.repo_root / ".agents" / "zoho_config.json").unlink()
+        with patch("services.vqlake.whatsapp_daemon.SlackThreadWatchdog.check_and_resolve_threads", return_value=[]), \
+             patch("services.vqlake.whatsapp_daemon.sync_invoices_from_slack", return_value=0), \
+             patch("services.vqlake.whatsapp_daemon.run_reconciliation_cycle", return_value={}), \
+             patch("services.vqlake.whatsapp_daemon.evaluate_vacuum_health_gate") as mock_gate:
+            mock_gate.return_value = unittest.mock.MagicMock(exit_code=1, status="UNHEALTHY_HEAL_DISPATCHED")
+            res = run_periodic_maintenance_tick(
+                store=self.store,
+                channel="C0AD21EQZQB",
+                repo_root=self.repo_root,
+                secret_getter=lambda _k: "",
+                dry_run=True,
+            )
+
+        self.assertEqual(res["exit_code"], 1)
+        mock_gate.assert_called_once()
+

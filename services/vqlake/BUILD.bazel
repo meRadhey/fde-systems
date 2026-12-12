@@ -115,6 +115,7 @@ py_test(
     deps = [
         ":models",
         ":ssot_store",
+        ":vacuum_health_gate",
         ":vision_ocr",
     ],
 )
@@ -134,6 +135,14 @@ py_library(
     srcs = ["pincode_resolver.py"],
 )
 
+py_test(
+    name = "pincode_resolver_test",
+    srcs = ["pincode_resolver_test.py"],
+    deps = [
+        ":pincode_resolver",
+    ],
+)
+
 py_library(
     name = "sku_resolver",
     srcs = ["sku_resolver.py"],
@@ -143,10 +152,34 @@ py_library(
     name = "zoho_invoice_engine",
     srcs = ["zoho_invoice_engine.py"],
     deps = [
+        ":circuit_breaker",
         ":models",
         ":pincode_resolver",
         ":sku_resolver",
         ":ssot_store",
+        "//base:keychain_vault",
+        "//base:trace",
+    ],
+)
+
+py_library(
+    name = "vacuum_health_gate",
+    srcs = ["vacuum_health_gate.py"],
+    deps = [
+        ":pincode_resolver",
+        ":slo_budget",
+        ":ssot_store",
+        ":zoho_invoice_engine",
+        "//base:trace",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "vacuum_health_gate_test",
+    srcs = ["vacuum_health_gate_test.py"],
+    deps = [
+        ":vacuum_health_gate",
     ],
 )
 
@@ -184,6 +217,7 @@ py_library(
         ":pincode_resolver",
         ":sku_resolver",
         ":ssot_store",
+        ":vacuum_health_gate",
         ":vision_ocr",
         ":zoho_invoice_auditor",
         ":zoho_invoice_engine",
@@ -265,6 +299,7 @@ py_test(
         ":duckdb_reconciler",
         ":models",
         ":ssot_store",
+        ":vacuum_health_gate",
         ":vision_ocr",
     ],
 )
@@ -276,6 +311,7 @@ py_library(
         ":duckdb_reconciler",
         ":models",
         ":ssot_store",
+        ":vacuum_health_gate",
         ":vision_ocr",
         ":whatsapp_daemon",
         "//base:trace",
@@ -298,6 +334,7 @@ py_library(
     deps = [
         ":duckdb_reconciler",
         ":ssot_store",
+        ":vacuum_health_gate",
         ":vision_ocr",
         "//base:trace",
     ],
