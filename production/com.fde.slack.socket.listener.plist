@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.fde.slack.socket.listener</string>
+    <string>com.fde.slack.socket_listener</string>
     <key>ProgramArguments</key>
     <array>
         <string>/usr/bin/python3</string>

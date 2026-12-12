@@ -35,6 +35,7 @@ REGISTERED_PLISTS: list[str] = [
     "com.fde.piper.watchdog.plist",
     "com.fde.portfolio.pulse.plist",
     "com.fde.life_ops.standby.plist",
+    "com.fde.slack.socket.listener.plist",
 ]
 
 DEFAULT_LAUNCH_AGENTS_DIR = Path.home() / "Library/LaunchAgents"
