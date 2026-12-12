@@ -2,14 +2,16 @@
 # Copyright 2026 Google FDE Systems Authors. All rights reserved.
 """production/slack_notifier.py · SRE Watchdog Alert Dispatcher for FDE-Systems."""
 
-import os
-import sys
 import json
-import urllib.request
+import os
+from pathlib import Path
+import subprocess
+import sys
 import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Callable
+from typing import Any, Callable
 
 DEFAULT_SLACK_CHANNEL = "C0CBC1TMQM7"  # #meta-scuba-ui-watchdog
 DEFAULT_BOT_NAME = "Meta Scuba WatchDog"
@@ -59,19 +61,144 @@ class SlackPostReceipt:
     error: str | None = None
 
 
+def _default_repo_root() -> Path:
+    try:
+        from base.cl import find_repo_root
+        return find_repo_root()
+    except Exception:
+        return Path(__file__).resolve().parent.parent
+
+
+def _read_repo_slack_config(repo_root: Path | None = None) -> dict[str, Any]:
+    """Reads optional Slack routing config from .agents/slack_config.json or .citc/slack_config.json."""
+    root = Path(repo_root).resolve() if repo_root else _default_repo_root()
+    for rel in (".agents/slack_config.json", ".citc/slack_config.json"):
+        cfg_path = root / rel
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception as exc:
+                sys.stderr.write(f"WARN: Ignoring corrupt Slack config {cfg_path}: {exc}\n")
+    return {}
+
+
+def _read_keychain_secret(keys: tuple[str, ...]) -> str | None:
+    """Reads a secret/config value from macOS Keychain when not running under pytest."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    for key in keys:
+        for svc in (key, f"com.fde.piper.{key}"):
+            try:
+                res = subprocess.run(
+                    ["/usr/bin/security", "find-generic-password", "-s", svc, "-w"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                    check=False,
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    return res.stdout.strip()
+            except Exception:
+                pass
+    return None
+
+
+def _resolve_slack_token(token: str | None = None) -> str | None:
+    """Resolves Slack bot token from explicit arg, env vars, or macOS Keychain."""
+    if token is not None:
+        return token
+    for env_key in (
+        "META_SCUBA_SLACK_BOT_TOKEN",
+        "METASCUBA_SLACK_BOT_TOKEN",
+        "METASCUBA_SLACK_TOKEN",
+        "SLACK_BOT_TOKEN",
+    ):
+        val = os.getenv(env_key)
+        if val and val.strip():
+            return val.strip()
+    return _read_keychain_secret(
+        ("META_SCUBA_SLACK_BOT_TOKEN", "METASCUBA_SLACK_TOKEN", "SLACK_BOT_TOKEN")
+    )
+
+
+def resolve_watchdog_channel_id(
+    repo_root: Path | None = None,
+    preferred_channel: str | None = None,
+) -> str:
+    """Dynamically resolves watchdog Slack channel ID from repo config, env, Keychain, or default."""
+    cfg = _read_repo_slack_config(repo_root)
+    channel_ids = cfg.get("channel_ids")
+    if isinstance(channel_ids, dict) and preferred_channel:
+        mapped = channel_ids.get(preferred_channel)
+        if isinstance(mapped, str) and mapped.strip():
+            return mapped.strip()
+    for cfg_key in ("watchdog_channel_id", "default_channel_id"):
+        val = cfg.get(cfg_key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for env_key in (
+        "META_SCUBA_SLACK_CHANNEL_ID",
+        "METASCUBA_SLACK_CHANNEL_ID",
+        "SLACK_WATCHDOG_CHANNEL_ID",
+        "SLACK_CHANNEL_ID",
+    ):
+        val = os.getenv(env_key)
+        if val and val.strip():
+            return val.strip()
+    kc_val = _read_keychain_secret(
+        ("META_SCUBA_SLACK_CHANNEL_ID", "METASCUBA_SLACK_CHANNEL_ID", "SLACK_WATCHDOG_CHANNEL_ID")
+    )
+    if kc_val:
+        return kc_val
+    return DEFAULT_SLACK_CHANNEL
+
+
+def _post_chat_message(
+    payload: dict[str, object],
+    slack_token: str,
+    transport: Callable[[urllib.request.Request, float], tuple[int, str]] | None = None,
+) -> tuple[bool, dict[str, Any], str | None]:
+    """Executes Slack chat.postMessage call and returns (http_ok, parsed_json, error_str)."""
+    req = urllib.request.Request(
+        "https://slack.com/api/chat.postMessage",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {slack_token}",
+            "Content-Type": "application/json; charset=utf-8",
+        },
+    )
+    if transport is not None:
+        status_code, body = transport(req, 10)
+        if status_code >= 400:
+            return False, {}, f"HTTP {status_code}: {body}"
+        return True, json.loads(body), None
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        return True, data, None
+
+
 def resolve_slack_channel(
     layer: str | None = None,
     service: str | None = None,
     channel: str | None = None,
+    repo_root: Path | None = None,
 ) -> str:
     """Resolves layered Slack channel routing for core control-plane vs services."""
     if channel and str(channel).strip():
         return str(channel).strip()
 
+    cfg = _read_repo_slack_config(repo_root) if repo_root else {}
+    channel_ids = cfg.get("channel_ids") if isinstance(cfg.get("channel_ids"), dict) else {}
+
     layer_norm = (layer or "").strip().lower()
     svc_norm = (service or "").strip().lower()
     if svc_norm.startswith("services/"):
         svc_norm = svc_norm[len("services/"):]
+
+    if svc_norm and svc_norm in channel_ids and isinstance(channel_ids[svc_norm], str):
+        return channel_ids[svc_norm].strip()
 
     if layer_norm in _CORE_LAYER_IDENTIFIERS or svc_norm in _CORE_LAYER_IDENTIFIERS:
         return CORE_WATCHDOG_CHANNEL
@@ -99,16 +226,17 @@ def send_slack_alert_with_receipt(
     service: str | None = None,
     layer: str | None = None,
     transport: Callable[[urllib.request.Request, float], tuple[int, str]] | None = None,
+    repo_root: Path | None = None,
 ) -> SlackPostReceipt:
     """Dispatches an enriched Block Kit alert with 1-Click Auto-Fix button and returns SlackPostReceipt."""
     if channel_id is not None:
         resolved_channel = channel_id
     elif layer or service:
-        resolved_channel = resolve_slack_channel(layer=layer, service=service)
+        resolved_channel = resolve_slack_channel(layer=layer, service=service, repo_root=repo_root)
     else:
-        resolved_channel = DEFAULT_SLACK_CHANNEL
+        resolved_channel = resolve_watchdog_channel_id(repo_root=repo_root)
 
-    slack_token = token if token is not None else (os.getenv("META_SCUBA_SLACK_BOT_TOKEN") or os.getenv("SLACK_BOT_TOKEN"))
+    slack_token = _resolve_slack_token(token)
     if not slack_token:
         sys.stderr.write("WARN: No SLACK_BOT_TOKEN or META_SCUBA_SLACK_BOT_TOKEN found in env.\n")
         return SlackPostReceipt(
@@ -223,39 +351,60 @@ def send_slack_alert_with_receipt(
     if thread_ts:
         payload["thread_ts"] = thread_ts
 
-    req = urllib.request.Request(
-        "https://slack.com/api/chat.postMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {slack_token}",
-            "Content-Type": "application/json; charset=utf-8",
-        },
-    )
-
     try:
-        if transport is not None:
-            status_code, body = transport(req, 10)
-            if status_code >= 400:
-                err_msg = f"HTTP {status_code}: {body}"
-                sys.stderr.write(f"Failed to post to Slack: {err_msg}\n")
+        http_ok, data, http_err = _post_chat_message(payload, slack_token, transport=transport)
+        if not http_ok:
+            sys.stderr.write(f"Failed to post to Slack: {http_err}\n")
+            return SlackPostReceipt(
+                ok=False,
+                channel=resolved_channel,
+                thread_ts=thread_ts,
+                trace_id=trace_id,
+                error=http_err,
+            )
+
+        active_channel = resolved_channel
+        if not data.get("ok"):
+            err_msg = str(data.get("error") or "unknown_slack_error")
+            if err_msg == "channel_not_found":
+                fallback_channel = resolve_watchdog_channel_id(
+                    repo_root=repo_root,
+                    preferred_channel=resolved_channel,
+                )
+                if fallback_channel and fallback_channel != resolved_channel:
+                    fb_payload = dict(payload)
+                    fb_payload["channel"] = fallback_channel
+                    fb_ok, fb_data, fb_err = _post_chat_message(
+                        fb_payload, slack_token, transport=transport
+                    )
+                    if fb_ok and fb_data.get("ok"):
+                        resp_ts = fb_data.get("ts")
+                        resp_thread_ts = fb_data.get("thread_ts") or resp_ts or thread_ts
+                        return SlackPostReceipt(
+                            ok=True,
+                            channel=fallback_channel,
+                            ts=resp_ts,
+                            thread_ts=resp_thread_ts,
+                            trace_id=trace_id,
+                            error=None,
+                        )
+                    active_channel = fallback_channel
+                    err_msg = fb_err or str(fb_data.get("error") or err_msg)
+                sys.stderr.write(
+                    f"WARN: Slack channel '{resolved_channel}' unavailable ({err_msg}); skipping alert.\n"
+                )
                 return SlackPostReceipt(
                     ok=False,
-                    channel=resolved_channel,
+                    channel=active_channel,
                     thread_ts=thread_ts,
                     trace_id=trace_id,
                     error=err_msg,
                 )
-            data = json.loads(body)
-        else:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
 
-        if not data.get("ok"):
-            err_msg = str(data.get("error") or "unknown_slack_error")
             sys.stderr.write(f"Slack API error: {err_msg}\n")
             return SlackPostReceipt(
                 ok=False,
-                channel=resolved_channel,
+                channel=active_channel,
                 thread_ts=thread_ts,
                 trace_id=trace_id,
                 error=err_msg,
@@ -265,7 +414,7 @@ def send_slack_alert_with_receipt(
         resp_thread_ts = data.get("thread_ts") or resp_ts or thread_ts
         return SlackPostReceipt(
             ok=True,
-            channel=resolved_channel,
+            channel=active_channel,
             ts=resp_ts,
             thread_ts=resp_thread_ts,
             trace_id=trace_id,
@@ -290,6 +439,7 @@ def post_thread_reply(
     trace_id: str | None = None,
     blocks: list[dict] | None = None,
     transport: Callable[[urllib.request.Request, float], tuple[int, str]] | None = None,
+    repo_root: Path | None = None,
 ) -> SlackPostReceipt:
     """Posts a deterministic thread reply to an existing Slack message thread_ts."""
     if not thread_ts:
@@ -302,7 +452,7 @@ def post_thread_reply(
             error="missing_thread_ts",
         )
 
-    slack_token = token if token is not None else (os.getenv("META_SCUBA_SLACK_BOT_TOKEN") or os.getenv("SLACK_BOT_TOKEN"))
+    slack_token = _resolve_slack_token(token)
     if not slack_token:
         sys.stderr.write("WARN: No SLACK_BOT_TOKEN or META_SCUBA_SLACK_BOT_TOKEN found in env.\n")
         return SlackPostReceipt(
@@ -321,39 +471,60 @@ def post_thread_reply(
     if blocks is not None:
         payload["blocks"] = blocks
 
-    req = urllib.request.Request(
-        "https://slack.com/api/chat.postMessage",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {slack_token}",
-            "Content-Type": "application/json; charset=utf-8",
-        },
-    )
-
     try:
-        if transport is not None:
-            status_code, body = transport(req, 10)
-            if status_code >= 400:
-                err_msg = f"HTTP {status_code}: {body}"
-                sys.stderr.write(f"Failed to post Slack thread reply: {err_msg}\n")
+        http_ok, data, http_err = _post_chat_message(payload, slack_token, transport=transport)
+        if not http_ok:
+            sys.stderr.write(f"Failed to post Slack thread reply: {http_err}\n")
+            return SlackPostReceipt(
+                ok=False,
+                channel=channel,
+                thread_ts=thread_ts,
+                trace_id=trace_id,
+                error=http_err,
+            )
+
+        active_channel = channel
+        if not data.get("ok"):
+            err_msg = str(data.get("error") or "unknown_slack_error")
+            if err_msg == "channel_not_found":
+                fallback_channel = resolve_watchdog_channel_id(
+                    repo_root=repo_root,
+                    preferred_channel=channel,
+                )
+                if fallback_channel and fallback_channel != channel:
+                    fb_payload = dict(payload)
+                    fb_payload["channel"] = fallback_channel
+                    fb_ok, fb_data, fb_err = _post_chat_message(
+                        fb_payload, slack_token, transport=transport
+                    )
+                    if fb_ok and fb_data.get("ok"):
+                        resp_ts = fb_data.get("ts")
+                        resp_thread_ts = fb_data.get("thread_ts") or thread_ts or resp_ts
+                        return SlackPostReceipt(
+                            ok=True,
+                            channel=fallback_channel,
+                            ts=resp_ts,
+                            thread_ts=resp_thread_ts,
+                            trace_id=trace_id,
+                            error=None,
+                        )
+                    active_channel = fallback_channel
+                    err_msg = fb_err or str(fb_data.get("error") or err_msg)
+                sys.stderr.write(
+                    f"WARN: Slack thread channel '{channel}' unavailable ({err_msg}); skipping reply.\n"
+                )
                 return SlackPostReceipt(
                     ok=False,
-                    channel=channel,
+                    channel=active_channel,
                     thread_ts=thread_ts,
                     trace_id=trace_id,
                     error=err_msg,
                 )
-            data = json.loads(body)
-        else:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
 
-        if not data.get("ok"):
-            err_msg = str(data.get("error") or "unknown_slack_error")
             sys.stderr.write(f"Slack thread reply API error: {err_msg}\n")
             return SlackPostReceipt(
                 ok=False,
-                channel=channel,
+                channel=active_channel,
                 thread_ts=thread_ts,
                 trace_id=trace_id,
                 error=err_msg,
@@ -363,7 +534,7 @@ def post_thread_reply(
         resp_thread_ts = data.get("thread_ts") or thread_ts or resp_ts
         return SlackPostReceipt(
             ok=True,
-            channel=channel,
+            channel=active_channel,
             ts=resp_ts,
             thread_ts=resp_thread_ts,
             trace_id=trace_id,
@@ -393,6 +564,7 @@ def send_slack_alert(
     trace_id: str | None = None,
     service: str | None = None,
     layer: str | None = None,
+    repo_root: Path | None = None,
 ) -> bool:
     """Dispatches an enriched Block Kit alert with 1-Click Auto-Fix button."""
     receipt = send_slack_alert_with_receipt(
@@ -408,6 +580,7 @@ def send_slack_alert(
         trace_id=trace_id,
         service=service,
         layer=layer,
+        repo_root=repo_root,
     )
     return receipt.ok
 

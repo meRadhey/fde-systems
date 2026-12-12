@@ -7,34 +7,43 @@ py_library(
     srcs = [
         "__init__.py",
         "agent_sandbox_gate.py",
+        "autopsy_schema_gate.py",
         "canary_metrics.py",
         "circuit_breaker.py",
+        "cloud_run_deploy_gate.py",
         "culprit_finder.py",
+        "deterministic_router.py",
         "drift_prober.py",
         "error_budget.py",
         "eval_harness.py",
         "flake_quarantine.py",
         "gate_runner.py",
+        "gcp_billing_watchdog.py",
+        "github_sync.py",
         "headless_healer.py",
         "launchd_manager.py",
         "load_shedder.py",
         "metascuba_alert.py",
         "mini_me_nudge.py",
+        "monorepo_4gate_enforcer.py",
         "post_boot_watchdog.py",
         "postmortem_gate.py",
         "progressive_rollout.py",
         "rapid.py",
         "remote_trigger_service.py",
+        "research_evidence_gate.py",
         "rollback_controller.py",
         "rto_rpo_drill.py",
         "runtime_guards.py",
         "session_cost.py",
         "slack_notifier.py",
         "sre_gates.py",
+        "subagent_schema_gate.py",
         "tailscale_bridge.py",
         "tap_runner.py",
         "tool_proxy.py",
         "visibility_governance_gate.py",
+        "watchdog_daemon.py",
         "watchdog_probe.py",
     ],
     data = [
@@ -502,4 +511,64 @@ py_test(
         "//base",
         "//util",
     ],
+)
+
+py_test(
+    name = "autopsy_schema_gate_test",
+    srcs = ["autopsy_schema_gate_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "cloud_run_deploy_gate_test",
+    srcs = ["cloud_run_deploy_gate_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "deterministic_router_test",
+    srcs = ["deterministic_router_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "gcp_billing_watchdog_test",
+    srcs = ["gcp_billing_watchdog_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "headless_healer_guardrails_test",
+    srcs = ["headless_healer_guardrails_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "monorepo_4gate_enforcer_test",
+    srcs = ["monorepo_4gate_enforcer_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "phase_a_seal_test",
+    srcs = ["phase_a_seal_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "research_evidence_gate_test",
+    srcs = ["research_evidence_gate_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "subagent_schema_gate_test",
+    srcs = ["subagent_schema_gate_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "watchdog_daemon_test",
+    srcs = ["watchdog_daemon_test.py"],
+    deps = [":production"],
 )

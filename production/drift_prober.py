@@ -525,7 +525,7 @@ def run_drift_probe(
     auto_healed = False
     healed_codes: list[str] = []
 
-    # Bounded auto-heal: ONLY when drift is strictly bounded to LINEAGE_STALE
+    # Bounded auto-heal: LINEAGE_STALE inline or headless_healer for healable repo/build/daemon drift
     if exit_code == 1 and auto_heal and set(drift_codes) == {"LINEAGE_STALE"}:
         try:
             from util.lineage_compiler import compile_lineage_html
@@ -553,6 +553,62 @@ def run_drift_probe(
                 probes = re_probes
         except Exception as exc:
             violations.append(f"AUTO_HEAL_FAILED: {exc}")
+    elif exit_code == 1 and auto_heal and drift_codes:
+        tier2_money_targets = ("vqlake", "idfc_dispute")
+        targets_tier2 = any(
+            t in item.lower()
+            for t in tier2_money_targets
+            for item in [*violations, *drift_codes]
+        )
+        if targets_tier2:
+            slack_ok = bool(os.environ.get("SLACK_WEBHOOK_URL") or os.environ.get("SLACK_BOT_TOKEN"))
+            rollback_ok = (root / "production" / "rollback_controller.py").exists() and bool(
+                os.environ.get("FDE_ROLLBACK_CMD")
+            )
+            if not (slack_ok and rollback_ok):
+                warnings.append(
+                    "TIER2_MONEY_GUARD_BLOCKED: autonomous heal blocked for vqlake/idfc_dispute "
+                    "(Slack webhook and rollback command must both be verified; alert-only telemetry)"
+                )
+        if not targets_tier2 or (
+            bool(os.environ.get("SLACK_WEBHOOK_URL") or os.environ.get("SLACK_BOT_TOKEN"))
+            and (root / "production" / "rollback_controller.py").exists()
+            and bool(os.environ.get("FDE_ROLLBACK_CMD"))
+        ):
+            try:
+                from production import headless_healer
+
+                cb = headless_healer._load_circuit_breaker(root)
+                if cb.get("state") == "QUARANTINED":
+                    warnings.append("HEALER_QUARANTINED: MAX_RETRIES=2 circuit breaker open")
+                else:
+                    heal_res = headless_healer.heal_monorepo(
+                        repo_root=root,
+                        dry_run=False,
+                    )
+                    if isinstance(heal_res, dict) and heal_res.get("status") in ("GREEN", "OK", "HEALED"):
+                        re_code, re_codes, re_violations, re_warnings, re_probes, re_fatal = _execute_probes(
+                            root,
+                            lightweight=False,
+                        )
+                        if re_fatal is None and re_code == 0:
+                            healed_codes = list(dict.fromkeys(drift_codes))
+                            exit_code = 0
+                            drift_codes = []
+                            violations = []
+                            warnings = re_warnings
+                            probes = re_probes
+                            auto_healed = True
+                        else:
+                            drift_codes = re_codes or drift_codes
+                            violations = re_violations or violations
+                            probes = re_probes
+                    else:
+                        warnings.append(
+                            f"AUTO_HEAL_INCOMPLETE: {heal_res.get('reason', heal_res) if isinstance(heal_res, dict) else heal_res}"
+                        )
+            except Exception as exc:
+                violations.append(f"AUTO_HEAL_FAILED: {exc}")
 
     report = DriftProbeReport(
         exit_code=exit_code,

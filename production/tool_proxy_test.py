@@ -3,7 +3,9 @@
 """Unit tests for Tool Proxy CLI, Multi-Party Authorization (MPA), and Breakglass Tripwire."""
 
 import json
+import os
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -23,6 +25,9 @@ class ToolProxyTest(unittest.TestCase):
     def setUp(self):
         self.test_dir = tempfile.mkdtemp(prefix="tool_proxy_test_")
         self.root = Path(self.test_dir)
+
+    def tearDown(self):
+        shutil.rmtree(self.test_dir, ignore_errors=True)
 
     def test_mpa_creation_and_signing(self):
         req = create_mpa_request(
@@ -115,6 +120,35 @@ class ToolProxyTest(unittest.TestCase):
         self.assertTrue(res["allowed"])
         self.assertEqual(res["gate"], "GATE_2_BREAKGLASS")
         self.assertIn("BG_", res["event_id"])
+
+    def test_relative_users_path_never_creates_users_dir_in_cwd(self):
+        """Proves relative Users/ repo_root never creates a nested Users/ dir inside cwd."""
+        prev_cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            for bad_root in (
+                "Users/alice/Projects/FDE-Systems",
+                Path("Users/alice/Projects/FDE-Systems"),
+                os.path.join(".", "Users", "alice", "Projects", "FDE-Systems"),
+                self.root / "Users" / "alice" / "Projects" / "FDE-Systems",
+            ):
+                with self.assertRaises(ValueError):
+                    get_mpa_ledger_path(bad_root)
+                with self.assertRaises(ValueError):
+                    get_breakglass_audit_path(bad_root)
+                self.assertFalse(
+                    (self.root / "Users").exists(),
+                    f"Nested Users/ directory created in cwd for {bad_root!r}",
+                )
+        finally:
+            os.chdir(prev_cwd)
+
+    def test_outside_repo_and_tmp_rejected(self):
+        """Rejects arbitrary paths outside canonical repo root and valid tmp dirs."""
+        with self.assertRaises(ValueError):
+            get_mpa_ledger_path("/etc/nonexistent_fde_root")
+        with self.assertRaises(ValueError):
+            get_breakglass_audit_path("/var/log/nonexistent_fde_root")
 
 
 if __name__ == "__main__":

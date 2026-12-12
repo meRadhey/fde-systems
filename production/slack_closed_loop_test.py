@@ -25,6 +25,7 @@ from production.slack_notifier import (
     DEFAULT_SLACK_CHANNEL,
     post_thread_reply,
     resolve_slack_channel,
+    resolve_watchdog_channel_id,
     send_slack_alert_with_receipt,
 )
 
@@ -317,6 +318,56 @@ class SlackClosedLoopTest(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertEqual(lines[0]["status"], "SENT")
         self.assertEqual(lines[1]["status"], "COOLDOWN_SUPPRESSED")
+
+    def test_channel_not_found_resolves_dynamically_from_repo_config_and_fallback(self) -> None:
+        cfg_dir = self.root / ".agents"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        (cfg_dir / "slack_config.json").write_text(
+            json.dumps({
+                "watchdog_channel_id": "C0CUSTOMWATCH",
+                "channel_ids": {"#meta-scuba-ui-watchdog": "C0CUSTOMWATCH"},
+            }),
+            encoding="utf-8",
+        )
+        self.assertEqual(resolve_watchdog_channel_id(repo_root=self.root), "C0CUSTOMWATCH")
+
+        attempted_channels: List[str] = []
+
+        def mock_transport(req: urllib.request.Request, timeout: float) -> Tuple[int, str]:
+            payload = json.loads(req.data.decode("utf-8"))
+            attempted_channels.append(str(payload.get("channel")))
+            if payload.get("channel") == "#meta-scuba-ui-watchdog":
+                return 200, json.dumps({"ok": False, "error": "channel_not_found"})
+            return 200, json.dumps({"ok": True, "ts": "1765000999.000111"})
+
+        receipt = send_slack_alert_with_receipt(
+            title="Presubmit Gate Blocked",
+            message="Testing channel_not_found recovery",
+            severity="CRITICAL",
+            channel_id="#meta-scuba-ui-watchdog",
+            token="DUMMY_SLACK_TOKEN",
+            repo_root=self.root,
+            transport=mock_transport,
+        )
+        self.assertTrue(receipt.ok)
+        self.assertEqual(receipt.channel, "C0CUSTOMWATCH")
+        self.assertEqual(attempted_channels, ["#meta-scuba-ui-watchdog", "C0CUSTOMWATCH"])
+
+        # Also verify graceful handling when even fallback returns channel_not_found
+        def mock_all_missing(req: urllib.request.Request, timeout: float) -> Tuple[int, str]:
+            return 200, json.dumps({"ok": False, "error": "channel_not_found"})
+
+        with patch.dict(os.environ, {}, clear=True):
+            fail_receipt = send_slack_alert_with_receipt(
+                title="Presubmit Gate Blocked",
+                message="Testing persistent channel_not_found",
+                severity="CRITICAL",
+                channel_id="#nonexistent-channel",
+                token="DUMMY_SLACK_TOKEN",
+                transport=mock_all_missing,
+            )
+        self.assertFalse(fail_receipt.ok)
+        self.assertEqual(fail_receipt.error, "channel_not_found")
 
 
 if __name__ == "__main__":

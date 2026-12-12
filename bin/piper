@@ -17,9 +17,11 @@ from typing import Optional
 _raw_root = Path(__file__).resolve().parent.parent
 if ".citc" in _raw_root.parts:
     idx = _raw_root.parts.index(".citc")
-    REPO_ROOT = Path(*_raw_root.parts[:idx])
+    REPO_ROOT = Path(*_raw_root.parts[:idx]).resolve()
 else:
-    REPO_ROOT = _raw_root
+    REPO_ROOT = _raw_root.resolve()
+if not REPO_ROOT.is_absolute():
+    raise RuntimeError(f"REPO_ROOT must be an absolute Path, got: {REPO_ROOT}")
 
 if str(_raw_root) in sys.path:
     sys.path.remove(str(_raw_root))

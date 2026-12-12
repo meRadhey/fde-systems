@@ -826,6 +826,10 @@ def CheckPIIAndSecretGate(
     """Permanent deterministic gate blocking secrets, financial PII, and hardcoded machine paths."""
     import re
     errors: List[str] = []
+    if os.path.isdir(os.path.join(workspace_root, "Users")):
+        errors.append(
+            "PII_SECRET_BLOCKED [LEAKED_ROOT_USERS_DIR] stray top-level Users/ directory detected in workspace root"
+        )
     patterns = [
         ("SLACK_TOKEN", re.compile(r"xox[bap]-[A-Za-z0-9-]+")),
         ("GOOGLE_API_KEY", re.compile(r"AIza[0-9A-Za-z_-]{35}")),
@@ -1044,16 +1048,19 @@ def _handle_presubmit_breach(workspace_root: str, errors: List[str]) -> int:
     error_msg = "\n".join(errors)
     print(error_msg, file=sys.stderr)
     try:
-        from production.slack_notifier import send_slack_alert
+        from production.slack_notifier import resolve_watchdog_channel_id, send_slack_alert
 
+        ws_path = Path(workspace_root)
+        resolved_channel = resolve_watchdog_channel_id(repo_root=ws_path)
         send_slack_alert(
             title="Presubmit Gate Blocked (Exit 1)",
-            message=f"*Presubmit Gate Failure (Exit 1):* Code commit blocked in `{Path(workspace_root).name}`.\n```\n{error_msg[:1000]}\n```",
+            message=f"*Presubmit Gate Failure (Exit 1):* Code commit blocked in `{ws_path.name}`.\n```\n{error_msg[:1000]}\n```",
             severity="CRITICAL",
             canonical_pillar="Pillar 3 (Chromium PRESUBMIT & TAP)",
             root_cause="Automated production/headless_healer.py pass exhausted; manual review required.",
-            channel_id="#meta-scuba-ui-watchdog",
+            channel_id=resolved_channel,
             layer="presubmit",
+            repo_root=ws_path,
         )
     except Exception:
         pass

@@ -8,6 +8,8 @@ py_library(
         "__init__.py",
         "account_pool.py",
         "agy_remote_run.py",
+        "builder_gate.py",
+        "cost_receipt.py",
         "notebook_drive_sync.py",
         "service_onboard.py",
         "session_bind.py",
@@ -71,4 +73,16 @@ py_test(
         ":tools",
         "//production",
     ],
+)
+
+py_test(
+    name = "builder_gate_test",
+    srcs = ["builder_gate_test.py"],
+    deps = [":tools"],
+)
+
+py_test(
+    name = "cost_receipt_test",
+    srcs = ["cost_receipt_test.py"],
+    deps = [":tools"],
 )

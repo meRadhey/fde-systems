@@ -447,3 +447,62 @@ def test_lightweight_probe_under_150ms_and_session_resume_drift_alert(
     assert "DRIFT_ALERT" in msg
     assert "TRUNK_UNSEALED_DRIFT" in msg
 
+
+
+def test_auto_heal_dispatches_headless_healer_on_build_orphan_file(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from production import headless_healer
+
+    calls: list[dict[str, object]] = []
+    probe_seq = iter(
+        [
+            (1, ["BUILD_ORPHAN_FILE"], ["BUILD_ORPHAN_FILE: services/botmart/orphan.py"], [], {}, None),
+            (0, [], [], [], {}, None),
+        ]
+    )
+    monkeypatch.setattr(drift_prober, "_execute_probes", lambda *a, **kw: next(probe_seq))
+    monkeypatch.setattr(headless_healer, "_load_circuit_breaker", lambda root: {"state": "CLOSED", "consecutive_failures": 0, "max_retries": 2})
+
+    def _fake_heal(repo_root: Path, dry_run: bool = False) -> dict[str, object]:
+        calls.append({"repo_root": repo_root, "dry_run": dry_run, "max_retries": headless_healer.MAX_RETRIES})
+        return {"status": "GREEN"}
+
+    monkeypatch.setattr(headless_healer, "heal_monorepo", _fake_heal)
+    rep = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=False, lightweight=False)
+    assert rep.exit_code == 0
+    assert rep.auto_healed is True
+    assert "BUILD_ORPHAN_FILE" in rep.healed_codes
+    assert len(calls) == 1
+    assert calls[0]["max_retries"] == 2
+
+
+def test_auto_heal_tier2_money_guard_fail_closed(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from production import headless_healer
+
+    called = False
+
+    def _fail_if_called(*a: object, **kw: object) -> dict[str, object]:
+        nonlocal called
+        called = True
+        return {"status": "GREEN"}
+
+    monkeypatch.delenv("SLACK_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("FDE_ROLLBACK_CMD", raising=False)
+    monkeypatch.setattr(
+        drift_prober,
+        "_execute_probes",
+        lambda *a, **kw: (1, ["BUILD_ORPHAN_FILE"], ["BUILD_ORPHAN_FILE: services/vqlake/engine.py"], [], {}, None),
+    )
+    monkeypatch.setattr(headless_healer, "heal_monorepo", _fail_if_called)
+
+    rep = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=False, lightweight=False)
+    assert rep.exit_code == 1
+    assert rep.auto_healed is False
+    assert called is False
+    assert any("TIER2_MONEY_GUARD_BLOCKED" in w for w in rep.warnings)

@@ -1,10 +1,13 @@
 load("@rules_python//python:defs.bzl", "py_library", "py_test")
 
+package(default_visibility = ["//visibility:private"])
+
 py_library(
     name = "net",
     srcs = [
         "__init__.py",
         "cdp_client.py",
+        "har_dom_gate.py",
         "http_fetch.py",
         "mcp_gateway.py",
         "slack_master.py",
@@ -35,5 +38,11 @@ py_test(
 py_test(
     name = "slack_socket_listener_test",
     srcs = ["slack_socket_listener_test.py"],
+    deps = [":net"],
+)
+
+py_test(
+    name = "har_dom_gate_test",
+    srcs = ["har_dom_gate_test.py"],
     deps = [":net"],
 )

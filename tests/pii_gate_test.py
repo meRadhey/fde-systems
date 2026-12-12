@@ -52,6 +52,21 @@ def test_pii_gate_blocks_secrets_and_pii(tmp_path: Path) -> None:
     assert "1234567890-abcdef" not in joined
 
 
+def test_pii_gate_blocks_stray_root_users_dir(tmp_path: Path) -> None:
+    _init_git_repo(tmp_path)
+    clean_file = tmp_path / "clean.py"
+    clean_file.write_text('OK = "clean"\n', encoding="utf-8")
+    subprocess.run(["git", "add", "clean.py"], cwd=tmp_path, check=True, capture_output=True)
+
+    assert CheckPIIAndSecretGate(str(tmp_path)) == []
+
+    (tmp_path / "Users").mkdir()
+    errors = CheckPIIAndSecretGate(str(tmp_path))
+    assert errors == [
+        "PII_SECRET_BLOCKED [LEAKED_ROOT_USERS_DIR] stray top-level Users/ directory detected in workspace root"
+    ]
+
+
 def test_pii_gate_blocks_push_and_logs_audit(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

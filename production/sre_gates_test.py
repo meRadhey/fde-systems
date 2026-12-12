@@ -215,6 +215,7 @@ def test_g3doc_integrity_fails_when_new_md_missing_from_both(tmp_path: Path):
 
 def test_check_change_on_commit_wires_g3doc_gate_and_alerts_on_failure(capsys):
     with (
+        patch.object(PRESUBMIT, "_get_changed_files", return_value=["PRESUBMIT.py"]),
         patch.object(PRESUBMIT, "CheckBuildifier", return_value=[]),
         patch.object(PRESUBMIT, "CheckPortfolioCIOAndHooks", return_value=[]),
         patch.object(PRESUBMIT, "CheckPackageVisibilityBoundaries", return_value=[]),
@@ -227,6 +228,7 @@ def test_check_change_on_commit_wires_g3doc_gate_and_alerts_on_failure(capsys):
 
     captured = capsys.readouterr()
     assert exit_code == 1
+    assert "py=True" in captured.out
     assert "[PRESUBMIT] 4/5 Running g3doc Integrity & Export Gate..." in captured.out
     assert "[PRESUBMIT] 5/5 Running Hermetic Unit Test Battery..." in captured.out
     mock_slack.assert_called_once()

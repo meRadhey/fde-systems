@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import re
+import tempfile
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -58,29 +59,102 @@ class BreakglassReceipt:
     allowed: bool = True
 
 
+def _is_valid_tmp_dir(path: Path) -> bool:
+    """Returns True when path resolves inside a valid OS/pytest temp directory."""
+    resolved = path.resolve()
+    tmp_roots = {
+        Path(tempfile.gettempdir()).resolve(),
+        Path("/tmp").resolve(),
+        Path("/var/tmp").resolve(),
+    }
+    for env_var in ("TMPDIR", "PYTEST_DEBUG_TEMPROOT"):
+        val = os.environ.get(env_var)
+        if val:
+            tmp_roots.add(Path(val).resolve())
+    return any(resolved == tr or resolved.is_relative_to(tr) for tr in tmp_roots)
+
+
+def _canonical_repo_roots() -> set[Path]:
+    return {
+        find_repo_root().resolve(),
+        find_repo_root(Path(__file__).resolve()).resolve(),
+    }
+
+
+def _assert_safe_telemetry_dir(ledger_dir: Path, canonical_roots: set[Path]) -> Path:
+    """Asserts telemetry dir is inside repo/tmp and never creates nested Users/ inside cwd or repo_root."""
+    resolved_dir = ledger_dir.resolve()
+    in_repo = any(resolved_dir == cr or resolved_dir.is_relative_to(cr) for cr in canonical_roots)
+    if not (in_repo or _is_valid_tmp_dir(resolved_dir)):
+        raise ValueError(
+            f"Refusing telemetry directory '{resolved_dir}': must reside inside canonical repo root or a valid tmp directory."
+        )
+    cwd_resolved = Path.cwd().resolve()
+    for base_dir in {cwd_resolved, *canonical_roots}:
+        if resolved_dir != base_dir and resolved_dir.is_relative_to(base_dir):
+            if "Users" in resolved_dir.relative_to(base_dir).parts:
+                raise ValueError(
+                    f"Refusing telemetry directory '{resolved_dir}': would create nested Users/ directory inside {base_dir}."
+                )
+    return resolved_dir
+
+
 def _resolve_repo_root(repo_root: Optional[str | Path] = None) -> Path:
+    canonical_roots = _canonical_repo_roots()
     if not repo_root:
-        return find_repo_root()
-    raw = os.path.expandvars(str(repo_root))
-    if raw.startswith("Users/"):
-        raw = "/" + raw
-    return Path(raw).expanduser().resolve()
+        return find_repo_root().resolve()
+    raw = os.path.expandvars(str(repo_root)).strip()
+    if not raw:
+        return find_repo_root().resolve()
+    raw_path = Path(raw).expanduser()
+    if not raw_path.is_absolute():
+        parts = raw_path.parts
+        if parts and parts[0] == "Users":
+            candidate = Path("/" + raw.lstrip("/")).resolve()
+            if any(candidate == cr or candidate.is_relative_to(cr) for cr in canonical_roots):
+                resolved = candidate
+            else:
+                raise ValueError(
+                    f"Refusing relative 'Users/' repo_root '{repo_root}': must not create relative Users/ in cwd or resolve outside canonical repo root."
+                )
+        else:
+            resolved = (Path.cwd() / raw_path).resolve()
+    else:
+        resolved = raw_path.resolve()
+
+    in_repo = any(resolved == cr or resolved.is_relative_to(cr) for cr in canonical_roots)
+    if not (in_repo or _is_valid_tmp_dir(resolved)):
+        raise ValueError(
+            f"Refusing repo_root '{repo_root}' (resolved={resolved}): must reside inside canonical repo root or a valid tmp directory."
+        )
+
+    cwd_resolved = Path.cwd().resolve()
+    for base_dir in {cwd_resolved, *canonical_roots}:
+        if resolved != base_dir and resolved.is_relative_to(base_dir):
+            if "Users" in resolved.relative_to(base_dir).parts:
+                raise ValueError(
+                    f"Refusing repo_root '{repo_root}': would create nested Users/ directory inside {base_dir}."
+                )
+    return resolved
+
+
+def _get_telemetry_dir(repo_root: Optional[str | Path] = None) -> Path:
+    canonical_roots = _canonical_repo_roots()
+    root = _resolve_repo_root(repo_root)
+    ledger_dir = root / ".agents" / "telemetry"
+    _assert_safe_telemetry_dir(ledger_dir, canonical_roots)
+    ledger_dir.mkdir(parents=True, exist_ok=True)
+    return ledger_dir
 
 
 def get_mpa_ledger_path(repo_root: Optional[str | Path] = None) -> Path:
     """Returns path to persistent MPA ledger."""
-    root = _resolve_repo_root(repo_root)
-    ledger_dir = root / ".agents" / "telemetry"
-    ledger_dir.mkdir(parents=True, exist_ok=True)
-    return ledger_dir / "mpa_requests.jsonl"
+    return _get_telemetry_dir(repo_root) / "mpa_requests.jsonl"
 
 
 def get_breakglass_audit_path(repo_root: Optional[str | Path] = None) -> Path:
     """Returns path to immutable breakglass audit ledger."""
-    root = _resolve_repo_root(repo_root)
-    ledger_dir = root / ".agents" / "telemetry"
-    ledger_dir.mkdir(parents=True, exist_ok=True)
-    return ledger_dir / "breakglass_audit.jsonl"
+    return _get_telemetry_dir(repo_root) / "breakglass_audit.jsonl"
 
 
 def compute_mpa_signature(request_id: str, cl_id: str, maker: str, checker: str) -> str:
@@ -210,7 +284,7 @@ def trigger_breakglass(
 
     event_id = f"BG_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
     now_iso = datetime.now(timezone.utc).isoformat()
-    root = Path(os.path.expandvars(str(repo_root))).expanduser().resolve() if repo_root else find_repo_root()
+    root = _resolve_repo_root(repo_root)
 
     slack_sent = False
     alert_title = f"🚨 [SRE BREAKGLASS TRIPWIRE] Action: {action.upper()} Overridden"
