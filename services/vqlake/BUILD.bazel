@@ -213,6 +213,7 @@ py_library(
     deps = [
         ":circuit_breaker",
         ":duckdb_reconciler",
+        ":expense_ingestor",
         ":models",
         ":pincode_resolver",
         ":sku_resolver",
@@ -383,5 +384,40 @@ py_test(
         ":slo_budget",
         ":ssot_store",
         "//base:slo_budget",
+    ],
+)
+
+py_library(
+    name = "purchase_order_engine",
+    srcs = ["purchase_order_engine.py"],
+    deps = [
+        ":circuit_breaker",
+        ":sku_resolver",
+        ":ssot_store",
+        ":vision_ocr",
+        "//base:trace",
+        "//util:currency",
+    ],
+)
+
+py_library(
+    name = "expense_ingestor",
+    srcs = ["expense_ingestor.py"],
+    deps = [
+        ":ssot_store",
+        ":vision_ocr",
+        "//base:trace",
+        "//util:currency",
+    ],
+)
+
+py_test(
+    name = "purchase_expense_test",
+    srcs = ["purchase_expense_test.py"],
+    deps = [
+        ":expense_ingestor",
+        ":models",
+        ":purchase_order_engine",
+        ":ssot_store",
     ],
 )

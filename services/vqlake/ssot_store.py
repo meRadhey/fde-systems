@@ -284,6 +284,124 @@ class SSOTStore:
                         ingested_at TEXT NOT NULL
                     );
                 """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS vendor_profiles (
+                        vendor_id TEXT PRIMARY KEY,
+                        vendor_name TEXT NOT NULL,
+                        aliases_json TEXT NOT NULL DEFAULT '[]',
+                        gstin TEXT,
+                        phone TEXT,
+                        email TEXT,
+                        payment_terms TEXT NOT NULL DEFAULT 'NET_15',
+                        default_category TEXT NOT NULL DEFAULT 'RAW_MATERIAL_INVENTORY',
+                        last_po_id TEXT,
+                        po_count INTEGER NOT NULL DEFAULT 0 CHECK(po_count >= 0),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS purchase_orders (
+                        po_id TEXT PRIMARY KEY,
+                        vendor_id TEXT NOT NULL,
+                        vendor_name TEXT NOT NULL,
+                        zoho_po_id TEXT,
+                        zoho_po_number TEXT,
+                        zoho_order_id TEXT,
+                        bill_id TEXT,
+                        bill_number TEXT,
+                        total_amount_paisa INTEGER NOT NULL CHECK(total_amount_paisa > 0),
+                        status TEXT NOT NULL DEFAULT 'DRAFT' CHECK(status IN (
+                            'DRAFT', 'SENT', 'CONVERTED_TO_ORDER', 'PENDING_RECEIPT',
+                            'RECEIVED_VERIFIED', 'DISCREPANCY_HOLD', 'PAID_RECONCILED', 'HELD_UNMAPPED_ITEM'
+                        )),
+                        slack_ts TEXT,
+                        slack_channel TEXT,
+                        source TEXT NOT NULL DEFAULT 'MANUAL',
+                        notes TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS po_line_items (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        po_id TEXT NOT NULL,
+                        raw_name TEXT NOT NULL,
+                        canonical_name TEXT NOT NULL,
+                        zoho_item_id TEXT NOT NULL,
+                        quantity INTEGER NOT NULL CHECK(quantity > 0),
+                        rate_paisa INTEGER NOT NULL CHECK(rate_paisa > 0),
+                        amount_paisa INTEGER NOT NULL CHECK(amount_paisa > 0),
+                        received_quantity INTEGER NOT NULL DEFAULT 0 CHECK(received_quantity >= 0),
+                        FOREIGN KEY(po_id) REFERENCES purchase_orders(po_id) ON DELETE CASCADE
+                    );
+                """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS zoho_item_aliases (
+                        alias_key TEXT PRIMARY KEY,
+                        raw_alias TEXT NOT NULL,
+                        zoho_item_id TEXT NOT NULL,
+                        canonical_name TEXT NOT NULL,
+                        vendor_id TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS bills_and_payments (
+                        bill_id TEXT PRIMARY KEY,
+                        po_id TEXT,
+                        vendor_id TEXT NOT NULL,
+                        vendor_name TEXT NOT NULL,
+                        bill_number TEXT NOT NULL,
+                        zoho_bill_id TEXT,
+                        zoho_payment_id TEXT,
+                        amount_paisa INTEGER NOT NULL CHECK(amount_paisa > 0),
+                        paid_amount_paisa INTEGER NOT NULL DEFAULT 0 CHECK(paid_amount_paisa >= 0),
+                        utr TEXT,
+                        payment_mode TEXT,
+                        ledger_category TEXT NOT NULL DEFAULT 'RAW_MATERIAL_INVENTORY',
+                        matched_bank_tx_id TEXT,
+                        status TEXT NOT NULL DEFAULT 'BILL_CREATED' CHECK(status IN (
+                            'BILL_CREATED', 'PENDING_PAYMENT', 'PAID_RECONCILED',
+                            'DISCREPANCY_HOLD', 'REJECTED_DUPLICATE_UTR'
+                        )),
+                        source_image_sha256 TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS expenses_ledger (
+                        expense_id TEXT PRIMARY KEY,
+                        source TEXT NOT NULL CHECK(source IN ('IMESSAGE', 'EMAIL', 'PAYMENT_SCREENSHOT', 'MANUAL')),
+                        source_hash TEXT NOT NULL UNIQUE,
+                        vendor_or_merchant TEXT NOT NULL,
+                        ledger_category TEXT NOT NULL,
+                        amount_paisa INTEGER NOT NULL CHECK(amount_paisa > 0),
+                        utr TEXT,
+                        expense_date TEXT NOT NULL,
+                        description TEXT,
+                        po_id TEXT,
+                        bill_id TEXT,
+                        matched_bank_tx_id TEXT,
+                        status TEXT NOT NULL DEFAULT 'RECORDED' CHECK(status IN ('RECORDED', 'RECONCILED', 'REJECTED')),
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                    );
+                """)
+
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_po_vendor_id ON purchase_orders(vendor_id);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_po_status ON purchase_orders(status);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_po_line_items_po_id ON po_line_items(po_id);")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_payments_utr ON bills_and_payments(utr) WHERE utr IS NOT NULL AND utr != '';")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_expenses_ledger_utr ON expenses_ledger(utr) WHERE utr IS NOT NULL AND utr != '';")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_expenses_ledger_cat ON expenses_ledger(ledger_category);")
                 conn.commit()
 
     @traced("vqlake.ssot_store.save_order")
@@ -1075,4 +1193,471 @@ class SSOTStore:
                 """, (courier_partner, awb_number, shipment_status, order_id))
                 conn.commit()
                 return cursor.rowcount > 0
+
+    @traced("vqlake.ssot_store.upsert_vendor_profile")
+    def upsert_vendor_profile(
+        self,
+        vendor_id: str,
+        vendor_name: str,
+        *,
+        aliases: Optional[List[str]] = None,
+        gstin: Optional[str] = None,
+        phone: Optional[str] = None,
+        email: Optional[str] = None,
+        payment_terms: str = "NET_15",
+        default_category: str = "RAW_MATERIAL_INVENTORY",
+        last_po_id: Optional[str] = None,
+        increment_po_count: bool = False,
+    ) -> bool:
+        """Creates or updates a vendor profile under POSIX lock."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT aliases_json, po_count FROM vendor_profiles WHERE vendor_id = ?;",
+                    (vendor_id,),
+                )
+                existing = cursor.fetchone()
+                merged_aliases = list(aliases or [])
+                po_count = 1 if increment_po_count else 0
+                if existing:
+                    prev_aliases = json.loads(existing["aliases_json"] or "[]")
+                    for a in prev_aliases:
+                        if a not in merged_aliases:
+                            merged_aliases.append(a)
+                    po_count = int(existing["po_count"] or 0) + (1 if increment_po_count else 0)
+                cursor.execute(
+                    """
+                    INSERT INTO vendor_profiles (
+                        vendor_id, vendor_name, aliases_json, gstin, phone, email,
+                        payment_terms, default_category, last_po_id, po_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(vendor_id) DO UPDATE SET
+                        vendor_name = excluded.vendor_name,
+                        aliases_json = excluded.aliases_json,
+                        gstin = COALESCE(excluded.gstin, vendor_profiles.gstin),
+                        phone = COALESCE(excluded.phone, vendor_profiles.phone),
+                        email = COALESCE(excluded.email, vendor_profiles.email),
+                        payment_terms = excluded.payment_terms,
+                        default_category = excluded.default_category,
+                        last_po_id = COALESCE(excluded.last_po_id, vendor_profiles.last_po_id),
+                        po_count = excluded.po_count,
+                        updated_at = CURRENT_TIMESTAMP;
+                    """,
+                    (
+                        vendor_id,
+                        vendor_name,
+                        json.dumps(merged_aliases),
+                        gstin,
+                        phone,
+                        email,
+                        payment_terms,
+                        default_category,
+                        last_po_id,
+                        po_count,
+                    ),
+                )
+                conn.commit()
+                return True
+
+    def get_vendor_profile(
+        self,
+        vendor_id: Optional[str] = None,
+        vendor_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Retrieves vendor profile by vendor_id or vendor_name."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if vendor_id:
+                cursor.execute("SELECT * FROM vendor_profiles WHERE vendor_id = ?;", (vendor_id,))
+                row = cursor.fetchone()
+                if row:
+                    out = dict(row)
+                    out["aliases"] = json.loads(out.pop("aliases_json", "[]") or "[]")
+                    return out
+            if vendor_name:
+                cursor.execute(
+                    "SELECT * FROM vendor_profiles WHERE LOWER(vendor_name) = LOWER(?);",
+                    (vendor_name.strip(),),
+                )
+                row = cursor.fetchone()
+                if row:
+                    out = dict(row)
+                    out["aliases"] = json.loads(out.pop("aliases_json", "[]") or "[]")
+                    return out
+            return None
+
+    @traced("vqlake.ssot_store.upsert_zoho_item_alias")
+    def upsert_zoho_item_alias(
+        self,
+        raw_alias: str,
+        zoho_item_id: str,
+        canonical_name: str,
+        vendor_id: Optional[str] = None,
+    ) -> bool:
+        """Persists a Zoho item alias mapping under POSIX lock."""
+        alias_key = re.sub(r"\s+", " ", (raw_alias or "").strip().lower())
+        if not alias_key or not zoho_item_id or not canonical_name:
+            raise ValueError("raw_alias, zoho_item_id, and canonical_name are required")
+        with self._file_lock():
+            with self._get_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO zoho_item_aliases (
+                        alias_key, raw_alias, zoho_item_id, canonical_name, vendor_id
+                    ) VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(alias_key) DO UPDATE SET
+                        raw_alias = excluded.raw_alias,
+                        zoho_item_id = excluded.zoho_item_id,
+                        canonical_name = excluded.canonical_name,
+                        vendor_id = COALESCE(excluded.vendor_id, zoho_item_aliases.vendor_id);
+                    """,
+                    (alias_key, raw_alias.strip(), zoho_item_id, canonical_name, vendor_id),
+                )
+                conn.commit()
+                return True
+
+    def get_zoho_item_alias(
+        self,
+        raw_alias: str,
+        vendor_id: Optional[str] = None,
+    ) -> Optional[Tuple[str, str]]:
+        """Looks up (zoho_item_id, canonical_name) from zoho_item_aliases."""
+        alias_key = re.sub(r"\s+", " ", (raw_alias or "").strip().lower())
+        if not alias_key:
+            return None
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if vendor_id:
+                cursor.execute(
+                    "SELECT zoho_item_id, canonical_name FROM zoho_item_aliases WHERE alias_key = ? AND vendor_id = ?;",
+                    (alias_key, vendor_id),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return (str(row["zoho_item_id"]), str(row["canonical_name"]))
+            cursor.execute(
+                "SELECT zoho_item_id, canonical_name FROM zoho_item_aliases WHERE alias_key = ?;",
+                (alias_key,),
+            )
+            row = cursor.fetchone()
+            if row:
+                return (str(row["zoho_item_id"]), str(row["canonical_name"]))
+            return None
+
+    @traced("vqlake.ssot_store.save_purchase_order")
+    def save_purchase_order(self, po_data: Dict[str, Any]) -> bool:
+        """Inserts or updates a purchase order and its line items transactionally."""
+        line_items = po_data.get("line_items", [])
+        if not line_items:
+            raise ValueError("Purchase order requires at least one line item")
+        with self._file_lock():
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    INSERT INTO purchase_orders (
+                        po_id, vendor_id, vendor_name, zoho_po_id, zoho_po_number,
+                        zoho_order_id, bill_id, bill_number, total_amount_paisa,
+                        status, slack_ts, slack_channel, source, notes
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(po_id) DO UPDATE SET
+                        vendor_id = excluded.vendor_id,
+                        vendor_name = excluded.vendor_name,
+                        zoho_po_id = COALESCE(excluded.zoho_po_id, purchase_orders.zoho_po_id),
+                        zoho_po_number = COALESCE(excluded.zoho_po_number, purchase_orders.zoho_po_number),
+                        zoho_order_id = COALESCE(excluded.zoho_order_id, purchase_orders.zoho_order_id),
+                        bill_id = COALESCE(excluded.bill_id, purchase_orders.bill_id),
+                        bill_number = COALESCE(excluded.bill_number, purchase_orders.bill_number),
+                        total_amount_paisa = excluded.total_amount_paisa,
+                        status = excluded.status,
+                        slack_ts = COALESCE(excluded.slack_ts, purchase_orders.slack_ts),
+                        slack_channel = COALESCE(excluded.slack_channel, purchase_orders.slack_channel),
+                        source = excluded.source,
+                        notes = COALESCE(excluded.notes, purchase_orders.notes),
+                        updated_at = CURRENT_TIMESTAMP;
+                    """,
+                    (
+                        po_data["po_id"],
+                        po_data["vendor_id"],
+                        po_data["vendor_name"],
+                        po_data.get("zoho_po_id"),
+                        po_data.get("zoho_po_number"),
+                        po_data.get("zoho_order_id"),
+                        po_data.get("bill_id"),
+                        po_data.get("bill_number"),
+                        int(po_data["total_amount_paisa"]),
+                        po_data.get("status", "DRAFT"),
+                        po_data.get("slack_ts"),
+                        po_data.get("slack_channel"),
+                        po_data.get("source", "MANUAL"),
+                        po_data.get("notes"),
+                    ),
+                )
+                cursor.execute("DELETE FROM po_line_items WHERE po_id = ?;", (po_data["po_id"],))
+                for li in line_items:
+                    cursor.execute(
+                        """
+                        INSERT INTO po_line_items (
+                            po_id, raw_name, canonical_name, zoho_item_id,
+                            quantity, rate_paisa, amount_paisa, received_quantity
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        (
+                            po_data["po_id"],
+                            li["raw_name"],
+                            li["canonical_name"],
+                            li["zoho_item_id"],
+                            int(li["quantity"]),
+                            int(li["rate_paisa"]),
+                            int(li["amount_paisa"]),
+                            int(li.get("received_quantity", 0)),
+                        ),
+                    )
+                conn.commit()
+                return True
+
+    def get_purchase_order(self, po_id: str) -> Optional[Dict[str, Any]]:
+        """Fetches a purchase order and its line items by po_id."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM purchase_orders WHERE po_id = ?;", (po_id,))
+            row = cursor.fetchone()
+            if not row:
+                return None
+            out = dict(row)
+            cursor.execute("SELECT * FROM po_line_items WHERE po_id = ? ORDER BY id ASC;", (po_id,))
+            out["line_items"] = [dict(r) for r in cursor.fetchall()]
+            return out
+
+    def get_latest_vendor_purchase_order(
+        self,
+        vendor_id: Optional[str] = None,
+        vendor_name: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetches the most recent purchase order for a vendor for auto-fill."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if vendor_id:
+                cursor.execute(
+                    "SELECT po_id FROM purchase_orders WHERE vendor_id = ? ORDER BY rowid DESC LIMIT 1;",
+                    (vendor_id,),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return self.get_purchase_order(row["po_id"])
+            if vendor_name:
+                cursor.execute(
+                    "SELECT po_id FROM purchase_orders WHERE LOWER(vendor_name) = LOWER(?) ORDER BY rowid DESC LIMIT 1;",
+                    (vendor_name.strip(),),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return self.get_purchase_order(row["po_id"])
+            return None
+
+    def update_purchase_order_status(
+        self,
+        po_id: str,
+        status: str,
+        *,
+        zoho_po_id: Optional[str] = None,
+        zoho_po_number: Optional[str] = None,
+        zoho_order_id: Optional[str] = None,
+        bill_id: Optional[str] = None,
+        bill_number: Optional[str] = None,
+        slack_ts: Optional[str] = None,
+        slack_channel: Optional[str] = None,
+        notes: Optional[str] = None,
+    ) -> bool:
+        """Updates purchase order status and optional references under POSIX lock."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    UPDATE purchase_orders SET
+                        status = ?,
+                        zoho_po_id = COALESCE(?, zoho_po_id),
+                        zoho_po_number = COALESCE(?, zoho_po_number),
+                        zoho_order_id = COALESCE(?, zoho_order_id),
+                        bill_id = COALESCE(?, bill_id),
+                        bill_number = COALESCE(?, bill_number),
+                        slack_ts = COALESCE(?, slack_ts),
+                        slack_channel = COALESCE(?, slack_channel),
+                        notes = COALESCE(?, notes),
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE po_id = ?;
+                    """,
+                    (
+                        status,
+                        zoho_po_id,
+                        zoho_po_number,
+                        zoho_order_id,
+                        bill_id,
+                        bill_number,
+                        slack_ts,
+                        slack_channel,
+                        notes,
+                        po_id,
+                    ),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+    def has_utr_recorded(self, utr: str) -> bool:
+        """Returns True if UTR has already been used in bills_and_payments or expenses_ledger."""
+        clean_utr = (utr or "").strip()
+        if not clean_utr:
+            return False
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT 1 FROM bills_and_payments WHERE utr = ? LIMIT 1;",
+                (clean_utr,),
+            )
+            if cursor.fetchone():
+                return True
+            cursor.execute(
+                "SELECT 1 FROM expenses_ledger WHERE utr = ? LIMIT 1;",
+                (clean_utr,),
+            )
+            return cursor.fetchone() is not None
+
+    @traced("vqlake.ssot_store.save_bill_payment")
+    def save_bill_payment(self, bill_data: Dict[str, Any]) -> bool:
+        """Inserts or updates a bill/payment record under POSIX lock."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO bills_and_payments (
+                        bill_id, po_id, vendor_id, vendor_name, bill_number,
+                        zoho_bill_id, zoho_payment_id, amount_paisa, paid_amount_paisa,
+                        utr, payment_mode, ledger_category, matched_bank_tx_id,
+                        status, source_image_sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(bill_id) DO UPDATE SET
+                        po_id = COALESCE(excluded.po_id, bills_and_payments.po_id),
+                        zoho_bill_id = COALESCE(excluded.zoho_bill_id, bills_and_payments.zoho_bill_id),
+                        zoho_payment_id = COALESCE(excluded.zoho_payment_id, bills_and_payments.zoho_payment_id),
+                        paid_amount_paisa = excluded.paid_amount_paisa,
+                        utr = COALESCE(excluded.utr, bills_and_payments.utr),
+                        payment_mode = COALESCE(excluded.payment_mode, bills_and_payments.payment_mode),
+                        ledger_category = excluded.ledger_category,
+                        matched_bank_tx_id = COALESCE(excluded.matched_bank_tx_id, bills_and_payments.matched_bank_tx_id),
+                        status = excluded.status,
+                        source_image_sha256 = COALESCE(excluded.source_image_sha256, bills_and_payments.source_image_sha256),
+                        updated_at = CURRENT_TIMESTAMP;
+                    """,
+                    (
+                        bill_data["bill_id"],
+                        bill_data.get("po_id"),
+                        bill_data["vendor_id"],
+                        bill_data["vendor_name"],
+                        bill_data["bill_number"],
+                        bill_data.get("zoho_bill_id"),
+                        bill_data.get("zoho_payment_id"),
+                        int(bill_data["amount_paisa"]),
+                        int(bill_data.get("paid_amount_paisa", 0)),
+                        bill_data.get("utr"),
+                        bill_data.get("payment_mode"),
+                        bill_data.get("ledger_category", "RAW_MATERIAL_INVENTORY"),
+                        bill_data.get("matched_bank_tx_id"),
+                        bill_data.get("status", "BILL_CREATED"),
+                        bill_data.get("source_image_sha256"),
+                    ),
+                )
+                conn.commit()
+                return True
+
+    def get_bill_payment(self, bill_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieves a bill/payment row by bill_id."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT * FROM bills_and_payments WHERE bill_id = ?;", (bill_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    def get_bill_payment_by_po(self, po_id: str) -> Optional[Dict[str, Any]]:
+        """Retrieves the latest bill/payment row linked to a po_id."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT * FROM bills_and_payments WHERE po_id = ? ORDER BY rowid DESC LIMIT 1;",
+                (po_id,),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+    @traced("vqlake.ssot_store.claim_bank_debit_transaction")
+    def claim_bank_debit_transaction(self, transaction_id: str, ref_id: str) -> bool:
+        """Atomically claims an UNMATCHED DEBIT bank transaction as RECONCILED."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    """
+                    UPDATE bank_transactions
+                    SET status = 'RECONCILED'
+                    WHERE transaction_id = ?
+                      AND status = 'UNMATCHED'
+                      AND transaction_type = 'DEBIT';
+                    """,
+                    (transaction_id,),
+                )
+                conn.commit()
+                return cursor.rowcount > 0
+
+    @traced("vqlake.ssot_store.save_expense_entry")
+    def save_expense_entry(self, expense_data: Dict[str, Any]) -> bool:
+        """Saves an expense entry to expenses_ledger idempotently under POSIX lock."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO expenses_ledger (
+                        expense_id, source, source_hash, vendor_or_merchant,
+                        ledger_category, amount_paisa, utr, expense_date,
+                        description, po_id, bill_id, matched_bank_tx_id, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_hash) DO UPDATE SET
+                        ledger_category = excluded.ledger_category,
+                        matched_bank_tx_id = COALESCE(excluded.matched_bank_tx_id, expenses_ledger.matched_bank_tx_id),
+                        status = excluded.status;
+                    """,
+                    (
+                        expense_data["expense_id"],
+                        expense_data["source"],
+                        expense_data["source_hash"],
+                        expense_data["vendor_or_merchant"],
+                        expense_data["ledger_category"],
+                        int(expense_data["amount_paisa"]),
+                        expense_data.get("utr"),
+                        expense_data["expense_date"],
+                        expense_data.get("description"),
+                        expense_data.get("po_id"),
+                        expense_data.get("bill_id"),
+                        expense_data.get("matched_bank_tx_id"),
+                        expense_data.get("status", "RECORDED"),
+                    ),
+                )
+                conn.commit()
+                return True
+
+    def list_expenses(self, category: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+        """Lists recorded expenses from expenses_ledger."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if category:
+                cursor.execute(
+                    "SELECT * FROM expenses_ledger WHERE ledger_category = ? ORDER BY rowid DESC LIMIT ?;",
+                    (category, limit),
+                )
+            else:
+                cursor.execute(
+                    "SELECT * FROM expenses_ledger ORDER BY rowid DESC LIMIT ?;",
+                    (limit,),
+                )
+            return [dict(r) for r in cursor.fetchall()]
 

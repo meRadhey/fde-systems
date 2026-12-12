@@ -1437,6 +1437,12 @@ def run_daemon_loop(
                     channel=channel,
                     dry_run=dry_run,
                 )
+                try:
+                    from services.vqlake.expense_ingestor import run_po_expense_tick
+
+                    run_po_expense_tick(store=store)
+                except Exception as po_exp_err:
+                    logger.warning("Periodic PO/expense tick failed: %s", po_exp_err)
         except Exception as e:
             logger.error(f"Error in polling tick: {e}")
             evaluate_vacuum_health_gate(
