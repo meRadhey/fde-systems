@@ -40,6 +40,12 @@ from services.life_ops.life_ops_notifier import (
     build_pattern_5_loot_verification,
     get_lifeops_credentials,
 )
+from services.life_ops.slo_budget import (
+    LifeOpsSLOBudgetEnforcer,
+    SLOBudgetExceededError,
+    SLOBudgetReport,
+    load_slo_spec,
+)
 from services.life_ops.life_ops_engine import (
     append_session_telemetry,
     main as life_ops_main,
@@ -110,4 +116,8 @@ __all__.extend([
     "sync_notebook",
     "stamp_runbook_header",
     "NOTEBOOK_ID",
+    "LifeOpsSLOBudgetEnforcer",
+    "SLOBudgetExceededError",
+    "SLOBudgetReport",
+    "load_slo_spec",
 ])

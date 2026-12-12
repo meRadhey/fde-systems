@@ -1323,3 +1323,71 @@ def test_life_ops_pulse_flag_exits_zero_on_overdue_item(tmp_path: Path) -> None:
         assert rc_cli == 1
         rc_pulse = life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path), "--pulse"])
         assert rc_pulse == 0
+
+
+def test_life_ops_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(tmp_path: Path) -> None:
+    """Enforces services/life_ops/slo.json via process_escalations and engine main."""
+    from datetime import datetime, timedelta, timezone
+    from decimal import Decimal
+    from services.life_ops.life_ops_engine import main as life_ops_main, process_escalations
+    from services.life_ops.life_ops_valves import PersistentLedger
+    from services.life_ops.models import EscalationStatus, LifeOpsCategory, LifeOpsItem
+    from services.life_ops.slo_budget import (
+        LifeOpsSLOBudgetEnforcer,
+        SLOBudgetExceededError,
+        load_slo_spec,
+    )
+
+    spec = load_slo_spec()
+    assert spec.service == "life_ops"
+    assert len(spec.slo_targets) == 3
+
+    now = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+    healthy_item = LifeOpsItem(
+        item_id="slo_healthy_01",
+        title="Healthy Policy",
+        category=LifeOpsCategory.INSURANCE,
+        due_date=now + timedelta(days=20),
+        amount=Decimal("5000.00"),
+        late_fee=Decimal("0.00"),
+        total_payable=Decimal("5000.00"),
+        status=EscalationStatus.PENDING,
+    )
+
+    # 1. Pass path -> Exit 0 and compliant report
+    enforcer_ok = LifeOpsSLOBudgetEnforcer(spec=spec)
+    code_ok, _ = process_escalations([healthy_item], current_time=now, slo_enforcer=enforcer_ok)
+    assert code_ok == 0
+    report_ok = enforcer_ok.enforce(fail_on_breach=True)
+    assert report_ok.compliant is True
+    assert report_ok.exit_code == 0
+
+    # 2. Breach path via process_escalations -> Exit 1 fail-closed
+    enforcer_bad = LifeOpsSLOBudgetEnforcer(spec=spec)
+    enforcer_bad.record_fsm_transition(False)
+    code_bad, _ = process_escalations([healthy_item], current_time=now, slo_enforcer=enforcer_bad)
+    assert code_bad == 1
+    try:
+        enforcer_bad.enforce(fail_on_breach=True)
+        raise AssertionError("Expected SLOBudgetExceededError on FSM SLO breach")
+    except SLOBudgetExceededError as exc:
+        assert exc.exit_code == 1
+        assert "policy_fsm_integrity_ratio" in exc.report.breached_slos
+
+    # 3. CLI main emits slo_report and exits 0 on healthy items, 1 on SLO breach
+    items_file = tmp_path / "healthy_items.json"
+    items_file.write_text(json.dumps([healthy_item.model_dump(mode="json")]), encoding="utf-8")
+    ledger_path = tmp_path / "ledger.json"
+    with (
+        patch("services.life_ops.life_ops_engine.PersistentLedger") as mock_ledger_cls,
+        patch("services.life_ops.life_ops_engine.LifeOpsNotifier") as mock_notifier_cls,
+    ):
+        mock_ledger_cls.return_value = PersistentLedger(ledger_path=ledger_path)
+        mock_notifier_cls.return_value.dispatch_blocks.return_value = True
+        assert life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path), "--now", now.isoformat()]) == 0
+
+        breached_enforcer = LifeOpsSLOBudgetEnforcer(spec=spec)
+        breached_enforcer.record_schema_compliance(False)
+        with patch("services.life_ops.life_ops_engine.LifeOpsSLOBudgetEnforcer", return_value=breached_enforcer):
+            assert life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path), "--now", now.isoformat()]) == 1
+            assert life_ops_main(["--items-file", str(items_file), "--repo-root", str(tmp_path), "--now", now.isoformat(), "--pulse"]) == 1

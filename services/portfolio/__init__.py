@@ -48,6 +48,12 @@ from services.portfolio.models import (
     PortfolioSnapshot,
     ValuationMetrics,
 )
+from services.portfolio.slo_budget import (
+    PortfolioSLOBudgetEnforcer,
+    SLOBudgetExceededError,
+    SLOBudgetReport,
+    load_slo_spec,
+)
 from services.portfolio.sync_engine import IndMoneySyncEngine
 from services.portfolio.kite_bridge import (
     fetch_kite_holdings,
@@ -126,4 +132,8 @@ __all__ = [
     "revalue_portfolio",
     "execute_portfolio_valuation",
     "run_portfolio_engine",
+    "PortfolioSLOBudgetEnforcer",
+    "SLOBudgetExceededError",
+    "SLOBudgetReport",
+    "load_slo_spec",
 ]

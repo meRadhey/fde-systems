@@ -10,7 +10,7 @@ from .buylead_filter import BuyLeadFilter
 from .intent_scorer import IntentScorer
 from .lead_sink import SQLiteLeadSink
 from .models import BuyLeadItem, FilterResult, LeadSignalPayload, LeadSinkRecord, ScoringResult
-from .slo_budget import SLOBudgetEnforcer, SLOBudgetReport
+from .slo_budget import SLOBudgetEnforcer, SLOBudgetExceededError, SLOBudgetReport
 
 
 class PipelineResult(BaseModel):
@@ -46,7 +46,7 @@ class BotmartPipeline:
         signal_payload: Optional[LeadSignalPayload | dict[str, Any]] = None,
         trace_context: Optional[TraceContext] = None,
         trace_id: Optional[str] = None,
-        enforce_slo: bool = False,
+        enforce_slo: bool = True,
     ) -> PipelineResult:
         try:
             validated_lead = (
@@ -149,3 +149,26 @@ class BotmartPipeline:
                 persisted=persisted,
                 slo_report=slo_report,
             )
+
+    def execute_with_exit_code(
+        self,
+        buy_lead: BuyLeadItem | dict[str, Any],
+        signal_payload: Optional[LeadSignalPayload | dict[str, Any]] = None,
+        trace_context: Optional[TraceContext] = None,
+        trace_id: Optional[str] = None,
+    ) -> tuple[int, Optional[PipelineResult], SLOBudgetReport]:
+        """Executes pipeline with fail-closed slo.json enforcement and POSIX exit code."""
+        try:
+            result = self.process_lead(
+                buy_lead=buy_lead,
+                signal_payload=signal_payload,
+                trace_context=trace_context,
+                trace_id=trace_id,
+                enforce_slo=True,
+            )
+            return result.slo_report.exit_code, result, result.slo_report
+        except SLOBudgetExceededError as exc:
+            return 1, None, exc.report
+        except ValidationError:
+            report = self.slo_enforcer.evaluate(trace_id=trace_id)
+            return 2, None, report

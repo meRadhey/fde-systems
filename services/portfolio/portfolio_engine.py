@@ -41,6 +41,10 @@ from services.portfolio.models import (
     ValuationMetrics,
     quantize_money,
 )
+from services.portfolio.slo_budget import (
+    PortfolioSLOBudgetEnforcer,
+    verify_snapshot_zero_float,
+)
 from services.portfolio.valuation_engine import (
     build_portfolio_snapshot,
     compute_allocations,
@@ -105,17 +109,19 @@ def execute_portfolio_valuation(
     snapshot: PortfolioSnapshot,
     current_time: Optional[datetime] = None,
     max_concentration_pct: Decimal = Decimal("30.00"),
+    slo_enforcer: Optional[PortfolioSLOBudgetEnforcer] = None,
 ) -> Tuple[int, ValuationMetrics, List[str]]:
-    """Evaluates portfolio snapshot, checks mathematical invariants, and validates double-entry ledger.
+    """Evaluates portfolio snapshot, checks mathematical invariants, and enforces slo.json budgets.
 
     Returns:
         (exit_code, valuation_metrics, violations)
-        Exit 0: All metrics valid; allocations sum to 100%; zero policy breaches.
-        Exit 1: Policy breach (e.g. single-asset concentration > max_concentration_pct).
+        Exit 0: All metrics valid; allocations sum to 100%; zero policy or SLO breaches.
+        Exit 1: Policy breach or slo.json error budget exhaustion.
         Exit 2: Mathematical invariant or schema failure.
     """
     now = current_time or datetime.now(timezone.utc)
     violations: List[str] = []
+    active_slo = slo_enforcer if slo_enforcer is not None else PortfolioSLOBudgetEnforcer()
 
     # Invariant 1: Total networth non-negative
     if snapshot.total_networth <= Decimal("0"):
@@ -129,14 +135,54 @@ def execute_portfolio_valuation(
                 violations.append(f"Policy Breach: Single-asset concentration exceeds {max_concentration_pct}%: {h.symbol} is {conc_pct}%")
 
     # Invariant 3: Allocation percentage sum validation
+    alloc_balanced = True
     if snapshot.allocations:
         total_pct = sum((a.percentage_of_networth for a in snapshot.allocations), Decimal("0"))
         if abs(total_pct - Decimal("100.00")) > Decimal("0.05"):
+            alloc_balanced = False
             violations.append(f"Allocation drift: Allocations sum to {total_pct}%, expected 100.00%")
 
-    metrics = evaluate_portfolio_metrics(snapshot)
+    # SLO 1: Double-entry balance ratio (100% target)
+    equity_diff = abs((snapshot.total_invested + snapshot.total_unrealized_pnl) - snapshot.total_networth)
+    holdings_sum = sum((h.current_value for h in snapshot.holdings), Decimal("0.00"))
+    holdings_diff = (
+        abs(holdings_sum - snapshot.total_assets_value)
+        if snapshot.holdings
+        else Decimal("0.00")
+    )
+    double_entry_ok = (
+        snapshot.total_networth > Decimal("0")
+        and equity_diff <= Decimal("0.05")
+        and holdings_diff <= Decimal("0.05")
+        and alloc_balanced
+    )
+    active_slo.record_double_entry_balance(double_entry_ok)
+    if not double_entry_ok:
+        violations.append(
+            f"Double-entry balance SLO breach: invested+pnl diff={equity_diff}, holdings diff={holdings_diff}"
+        )
 
-    exit_code = 1 if violations else 0
+    # SLO 2: Zero-float compliance (100% target)
+    zero_float_ok = verify_snapshot_zero_float(snapshot)
+    active_slo.record_zero_float_compliance(zero_float_ok)
+    if not zero_float_ok:
+        violations.append("Zero-float compliance SLO breach: non-Decimal numeric detected")
+
+    # SLO 3: Tax-lot / holding non-oversold integrity (100% target)
+    fifo_ok = all(
+        h.units > Decimal("0") and h.current_value >= Decimal("0")
+        for h in snapshot.holdings
+    )
+    active_slo.record_tax_lot_fifo_integrity(fifo_ok)
+    if not fifo_ok:
+        violations.append("Tax-lot FIFO integrity SLO breach: invalid holding quantity/value")
+
+    metrics = evaluate_portfolio_metrics(snapshot)
+    slo_report = active_slo.evaluate()
+    if not slo_report.compliant:
+        violations.append(f"SLO Breach: {', '.join(slo_report.breached_slos)}")
+
+    exit_code = 1 if (violations or not slo_report.compliant) else 0
     return exit_code, metrics, violations
 
 
@@ -183,10 +229,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         sys.stderr.write(f"Error: schema validation failed on snapshot file: {exc}\n")
         return 2
 
+    slo_enforcer = PortfolioSLOBudgetEnforcer()
     exit_code, metrics, violations = execute_portfolio_valuation(
         snapshot=snapshot,
         current_time=now_utc,
+        slo_enforcer=slo_enforcer,
     )
+    slo_report = slo_enforcer.evaluate()
+    if not slo_report.compliant:
+        exit_code = 1
 
     # Telemetry Hook into .citc/session_usage.jsonl
     try:
@@ -213,6 +264,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "allocations_count": len(snapshot.allocations),
         "timestamp_utc": now_utc.isoformat(),
         "violations": violations,
+        "slo_report": slo_report.model_dump(mode="json"),
     }
 
     if args.output_file:

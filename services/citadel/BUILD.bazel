@@ -7,7 +7,9 @@ py_library(
     srcs = [
         "aggregator.py",
         "digest.py",
+        "slo_budget.py",
     ],
+    data = ["slo.json"],
     deps = [
         "//base",
         "//net",

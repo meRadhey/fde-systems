@@ -343,6 +343,76 @@ class TestBotmartPackage(unittest.TestCase):
             lat_enforcer.enforce(fail_on_breach=True)
         self.assertIn("intent_scoring_latency_p95", lat_err.exception.report.breached_slos)
 
+    def test_pipeline_default_slo_pass_exit_0_and_breach_fail_closed_exit_1(self) -> None:
+        enforcer = SLOBudgetEnforcer()
+        pipeline = BotmartPipeline(
+            filter_engine=BuyLeadFilter(slo_enforcer=enforcer),
+            sink=self.sink,
+            slo_enforcer=enforcer,
+        )
+        ok_code, ok_res, ok_report = pipeline.execute_with_exit_code(
+            buy_lead={
+                "lead_id": "GLID_SLO_PASS",
+                "product_name": "mephentermine injection 15ml",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "quantity": 10,
+                "buyer_name": "Apex Pharma Store",
+                "order_value": "15000",
+                "age_minutes": "5.0",
+            }
+        )
+        self.assertEqual(ok_code, 0)
+        self.assertIsNotNone(ok_res)
+        self.assertIsNotNone(ok_report)
+        self.assertTrue(ok_report.compliant)
+        self.assertEqual(ok_report.exit_code, 0)
+
+        # Default process_lead must enforce slo.json fail-closed on stale freshness breach
+        stale_enforcer = SLOBudgetEnforcer()
+        stale_pipeline = BotmartPipeline(
+            filter_engine=BuyLeadFilter(slo_enforcer=stale_enforcer),
+            sink=self.sink,
+            slo_enforcer=stale_enforcer,
+        )
+        with self.assertRaises(SLOBudgetExceededError) as breach_exc:
+            stale_pipeline.process_lead(
+                buy_lead={
+                    "lead_id": "GLID_SLO_STALE",
+                    "product_name": "mephentermine injection 15ml",
+                    "city": "Bengaluru",
+                    "state": "Karnataka",
+                    "quantity": 10,
+                    "age_minutes": "45.0",
+                }
+            )
+        self.assertEqual(breach_exc.exception.exit_code, 1)
+        self.assertEqual(breach_exc.exception.report.exit_code, 1)
+        self.assertIn("sniper_freshness_sla", breach_exc.exception.report.breached_slos)
+
+        # execute_with_exit_code returns Exit 1 fail-closed on latency/freshness breach
+        stale_enforcer_2 = SLOBudgetEnforcer()
+        stale_pipeline_2 = BotmartPipeline(
+            filter_engine=BuyLeadFilter(slo_enforcer=stale_enforcer_2),
+            sink=self.sink,
+            slo_enforcer=stale_enforcer_2,
+        )
+        fail_code, fail_res, fail_report = stale_pipeline_2.execute_with_exit_code(
+            buy_lead={
+                "lead_id": "GLID_SLO_STALE_2",
+                "product_name": "mephentermine injection 15ml",
+                "city": "Bengaluru",
+                "state": "Karnataka",
+                "quantity": 10,
+                "age_minutes": "45.0",
+            }
+        )
+        self.assertEqual(fail_code, 1)
+        self.assertIsNone(fail_res)
+        self.assertIsNotNone(fail_report)
+        self.assertFalse(fail_report.compliant)
+        self.assertEqual(fail_report.exit_code, 1)
+
     def test_buylead_filter_deterministic_edge_cases(self) -> None:
         # Exact 30.0m boundary is eligible; 30.01m is stale
         at_boundary = BuyLeadItem(

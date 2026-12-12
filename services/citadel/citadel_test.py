@@ -134,3 +134,69 @@ def test_digest_main_respects_env_and_fails_closed(monkeypatch) -> None:
         rc = main([])
         assert rc == 1
         mock_send.assert_called_once_with("C_ENV_DIGEST", fake_snap)
+
+
+def test_citadel_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(tmp_path: Path) -> None:
+    from services.citadel.slo_budget import CitadelSLOBudgetEnforcer, load_slo_spec
+
+    spec = load_slo_spec()
+    assert spec.service == "citadel"
+    assert len(spec.slo_targets) == 2
+
+    db_file = tmp_path / "vqlake.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+
+    mem_db = tmp_path / "memory.db"
+    MemoryBank(mem_db)
+
+    # 1. Compliant run (readonly_uri=True and latency <= 250ms) -> Exit 0
+    snap_ok = collect_iron_triangle(
+        service_dbs={"vqlake": db_file},
+        memory_db_path=mem_db,
+        elapsed_ms_override=Decimal("25.0"),
+    )
+    assert snap_ok["exit_code"] == 0
+    assert snap_ok["slo_report"]["compliant"] is True
+    assert snap_ok["slo_report"]["exit_code"] == 0
+
+    # 2. Latency budget breach (> 250ms from slo.json) -> Exit 1 fail-closed
+    snap_slow = collect_iron_triangle(
+        service_dbs={"vqlake": db_file},
+        memory_db_path=mem_db,
+        elapsed_ms_override=Decimal("400.0"),
+    )
+    assert snap_slow["exit_code"] == 1
+    assert snap_slow["slo_report"]["compliant"] is False
+    assert snap_slow["slo_report"]["exit_code"] == 1
+    assert "citadel_digest_latency_p95_ms" in snap_slow["slo_report"]["breached_slos"]
+
+    # 3. Readonly URI compliance breach -> Exit 1 fail-closed
+    with patch(
+        "services.citadel.aggregator.probe_sqlite_readonly",
+        return_value={"status": "OK", "exit_code": 0, "tables": 1, "readonly_uri": False},
+    ):
+        snap_rw = collect_iron_triangle(
+            service_dbs={"vqlake": db_file},
+            memory_db_path=mem_db,
+            elapsed_ms_override=Decimal("10.0"),
+        )
+    assert snap_rw["exit_code"] == 1
+    assert snap_rw["slo_report"]["compliant"] is False
+    assert "citadel_readonly_uri_compliance" in snap_rw["slo_report"]["breached_slos"]
+
+    # 4. Digest CLI main fails closed (Exit 1) when collected snapshot breaches slo.json
+    with (
+        patch("services.citadel.digest.collect_iron_triangle", return_value=snap_slow),
+        patch("services.citadel.digest.send_slack_digest", return_value=True) as mock_send,
+    ):
+        rc_breach = main([])
+        assert rc_breach == 1
+        mock_send.assert_not_called()
+
+    # 5. Digest CLI main fails closed (Exit 1) when digest runtime latency exceeds 250ms
+    enforcer = CitadelSLOBudgetEnforcer(spec=spec)
+    assert enforcer.record_digest_latency(Decimal("300.0")) is False
+    assert enforcer.evaluate().exit_code == 1

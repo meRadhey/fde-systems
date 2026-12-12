@@ -55,6 +55,7 @@ from services.life_ops.life_ops_notifier import (
     build_pattern_4_revival_pulse,
     build_pattern_5_loot_verification,
 )
+from services.life_ops.slo_budget import LifeOpsSLOBudgetEnforcer
 
 IST_OFFSET = timedelta(hours=5, minutes=30)
 IST_TZ = timezone(IST_OFFSET, name="Asia/Kolkata")
@@ -272,13 +273,14 @@ def process_escalations(
     notifier: Optional[LifeOpsNotifier] = None,
     stats: Optional[GamifiedLedgerStats] = None,
     dedup_registry: Optional[Dict[str, str]] = None,
+    slo_enforcer: Optional[LifeOpsSLOBudgetEnforcer] = None,
 ) -> Tuple[int, List[ReminderEvent]]:
     """Evaluates escalation tiers for items and idempotently records reminder signals.
 
     Returns:
         (exit_code, reminder_events)
-        Exit 0: All items processed cleanly; zero overdue items.
-        Exit 1: One or more critical items are EXPIRED/OVERDUE (policy breach).
+        Exit 0: All items processed cleanly; zero overdue items; slo.json compliant.
+        Exit 1: One or more critical items are EXPIRED/OVERDUE or slo.json budget breached.
         Exit 2: Mathematical invariant or schema validation failure.
     """
     now = current_time or datetime.now(timezone.utc)
@@ -289,16 +291,34 @@ def process_escalations(
     has_overdue = False
     active_stats = stats or GamifiedLedgerStats()
     dedup = dedup_registry if dedup_registry is not None else {}
+    active_slo = slo_enforcer if slo_enforcer is not None else LifeOpsSLOBudgetEnforcer()
 
     for item in items:
         # Valve 1: Mathematical & Schema Invariant
         try:
             validate_lifeops_item(item)
+            active_slo.record_schema_compliance(True)
         except Exception:
+            active_slo.record_schema_compliance(False)
             return 2, []
 
         # Valve 4: Calendar-Grounded Escalation FSM
-        status, tier = evaluate_escalation(item, current_time=now)
+        try:
+            status, tier = evaluate_escalation(item, current_time=now)
+            fsm_valid = isinstance(status, EscalationStatus) and (
+                (status == EscalationStatus.PENDING and tier is None)
+                or status in {
+                    EscalationStatus.NOTIFIED,
+                    EscalationStatus.ESCALATED,
+                    EscalationStatus.EXPIRED,
+                    EscalationStatus.SETTLED,
+                }
+            )
+            active_slo.record_fsm_transition(fsm_valid)
+        except Exception:
+            active_slo.record_fsm_transition(False)
+            return 2, []
+
         if status == EscalationStatus.EXPIRED:
             has_overdue = True
             break_streak_on_overdue(active_stats)
@@ -336,7 +356,8 @@ def process_escalations(
                     blocks = build_pattern_1_countdown_quest(item, days_left=days, stats=active_stats)
                     notifier.dispatch_blocks(blocks, text_fallback=f"Countdown Quest: {item.title}")
 
-    exit_code = 1 if has_overdue else 0
+    slo_report = active_slo.evaluate()
+    exit_code = 1 if (has_overdue or not slo_report.compliant) else 0
     return exit_code, events
 
 
@@ -506,7 +527,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         # Handled deterministically
         return 0
 
-    # 7. Escalation Sweep
+    # 7. Escalation Sweep with slo.json budget enforcement
+    slo_enforcer = LifeOpsSLOBudgetEnforcer()
     exit_code, events = process_escalations(
         items=items,
         current_time=now_utc,
@@ -514,7 +536,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         notifier=notifier,
         stats=stats,
         dedup_registry=dedup_registry,
+        slo_enforcer=slo_enforcer,
     )
+    slo_report = slo_enforcer.evaluate()
+    if not slo_report.compliant and exit_code == 0:
+        exit_code = 1
 
     # Save ledger state
     ledger.save(items, stats, dedup_registry)
@@ -557,6 +583,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "timestamp_utc": now_utc.isoformat(),
             "events": [e.model_dump() for e in events],
             "stats": stats.model_dump(),
+            "slo_report": slo_report.model_dump(mode="json"),
         }
         print(json.dumps(report, indent=2, default=str))
     else:
@@ -564,7 +591,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"[LIFE-OPS-ENGINE] {badge} · Exit Code: {exit_code}")
         print(f"  • Items: {len(items)} | Reminder Events Emitted: {len(events)}")
         print(f"  • Habit Streak: {stats.clean_streak_days}d | Level {stats.level} ({stats.total_xp} XP)")
+        if not slo_report.compliant:
+            print(f"  • SLO Breach: {', '.join(slo_report.breached_slos)}")
 
+    if not slo_report.compliant:
+        return 1
     if getattr(args, "pulse", False) and exit_code in (0, 1):
         return 0
     return exit_code

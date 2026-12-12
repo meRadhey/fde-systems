@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Dict, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from util.dapper import SpanRecorder
 
@@ -52,6 +52,12 @@ class SLOBudgetReport(BaseModel):
     breached_slos: list[str]
     evaluations: list[SLOTargetEvaluation]
     trace_id: Optional[str] = None
+    exit_code: int = Field(default=0)
+
+    @model_validator(mode="after")
+    def _sync_exit_code(self) -> "SLOBudgetReport":
+        self.exit_code = 0 if self.compliant else 1
+        return self
 
 
 class SLOBudgetExceededError(RuntimeError):
@@ -59,6 +65,7 @@ class SLOBudgetExceededError(RuntimeError):
 
     def __init__(self, report: SLOBudgetReport) -> None:
         self.report = report
+        self.exit_code = 1
         details = ", ".join(
             f"{ev.name}({ev.achieved_percent}% < {ev.target_percent}%)"
             for ev in report.evaluations
@@ -207,13 +214,15 @@ class SLOBudgetEnforcer:
                 )
             )
 
+        compliant = len(breached) == 0
         return SLOBudgetReport(
             service=self.spec.service,
             version=self.spec.version,
-            compliant=(len(breached) == 0),
+            compliant=compliant,
             breached_slos=breached,
             evaluations=evaluations,
             trace_id=trace_id,
+            exit_code=0 if compliant else 1,
         )
 
     def enforce(

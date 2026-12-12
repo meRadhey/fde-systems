@@ -17,6 +17,7 @@ py_library(
         "logging.py",
         "memory.py",
         "memory_bank.py",
+        "slo_budget.py",
         "sponge.py",
         "trace.py",
     ],
@@ -42,6 +43,12 @@ py_test(
 py_library(
     name = "trace",
     srcs = ["trace.py"],
+    visibility = ["//visibility:public"],
+)
+
+py_library(
+    name = "slo_budget",
+    srcs = ["slo_budget.py"],
     visibility = ["//visibility:public"],
 )
 

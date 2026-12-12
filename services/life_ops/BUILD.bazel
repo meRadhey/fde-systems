@@ -46,6 +46,15 @@ py_library(
 )
 
 py_library(
+    name = "slo_budget",
+    srcs = ["slo_budget.py"],
+    data = ["slo.json"],
+    deps = [
+        "//base",
+    ],
+)
+
+py_library(
     name = "life_ops_engine",
     srcs = ["life_ops_engine.py"],
     deps = [
@@ -54,6 +63,7 @@ py_library(
         ":life_ops_reconciler",
         ":life_ops_valves",
         ":models",
+        ":slo_budget",
         "//base",
     ],
 )
@@ -69,6 +79,7 @@ py_binary(
         ":life_ops_reconciler",
         ":life_ops_valves",
         ":models",
+        ":slo_budget",
         "//base",
     ],
 )
@@ -95,13 +106,17 @@ py_library(
         ":life_ops_valves",
         ":models",
         ":notebook_sync",
+        ":slo_budget",
     ],
 )
 
 py_test(
     name = "life_ops_test",
     srcs = ["life_ops_test.py"],
-    data = ["lifeops_sentinel_manifest.json"],
+    data = [
+        "lifeops_sentinel_manifest.json",
+        "slo.json",
+    ],
     deps = [
         ":life_ops",
         ":life_ops_engine",
@@ -111,6 +126,7 @@ py_test(
         ":life_ops_valves",
         ":models",
         ":notebook_sync",
+        ":slo_budget",
         "//base",
     ],
 )

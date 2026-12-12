@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import os
+import sys
+import time
 from typing import Any, Dict, Optional, Sequence
 
 from net.slack_master import _default_http_post, get_master_tokens
 from services.citadel.aggregator import collect_iron_triangle
+from services.citadel.slo_budget import CitadelSLOBudgetEnforcer
 
 DEFAULT_DIGEST_CHANNEL = "#citadel-digest"
 
@@ -16,13 +20,18 @@ def format_digest_text(snapshot: Dict[str, Any]) -> str:
     """Formats an Iron Triangle snapshot into a concise Slack Pro summary."""
     status = "GREEN (Exit 0)" if snapshot["exit_code"] == 0 else "RED (Exit 1)"
     failed = ", ".join(snapshot["failed_services"]) or "None"
-    return (
+    base_text = (
         f"*[CITADEL CoS DIGEST]* {snapshot['day']} | {snapshot['timestamp_utc']}\n"
         f"• *Status:* {status}\n"
         f"• *NO_DATA / Failed Services:* {failed}\n"
         f"• *Memory Bank Hits:* {snapshot['memory_hits']}\n"
         f"• *Unit Cost:* `${snapshot['cost_usd_str']}` USD"
     )
+    slo_report = snapshot.get("slo_report")
+    if isinstance(slo_report, dict):
+        slo_state = "COMPLIANT (Exit 0)" if slo_report.get("compliant") else "BREACHED (Exit 1)"
+        return f"{base_text}\n• *SLO Budget:* {slo_state}"
+    return base_text
 
 
 def send_slack_digest(
@@ -56,7 +65,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Target Slack channel ID or name (default: CITADEL_DIGEST_CHANNEL or #citadel-digest)",
     )
     args = parser.parse_args(argv)
+    t0 = time.monotonic()
     snapshot = collect_iron_triangle()
+    slo_report_raw = snapshot.get("slo_report")
+    if isinstance(slo_report_raw, dict) and not slo_report_raw.get("compliant", True):
+        breached = ", ".join(slo_report_raw.get("breached_slos") or [])
+        sys.stderr.write(f"[CITADEL-SLO] FAIL-CLOSED BREACH (Exit 1): {breached}\n")
+        return 1
+
+    enforcer = CitadelSLOBudgetEnforcer()
+    elapsed_ms = Decimal(str(round((time.monotonic() - t0) * 1000.0, 3)))
+    enforcer.record_digest_latency(elapsed_ms)
+    slo_report = enforcer.evaluate()
+    if not slo_report.compliant:
+        breached = ", ".join(slo_report.breached_slos)
+        sys.stderr.write(f"[CITADEL-SLO] FAIL-CLOSED LATENCY BREACH (Exit 1): {breached}\n")
+        return 1
+
     ok = send_slack_digest(args.channel, snapshot)
     return 0 if ok else 1
 

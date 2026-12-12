@@ -1257,3 +1257,67 @@ def test_portfolio_headless_cdp_bootstrap() -> None:
         "--remote-debugging-port=9222",
         "--user-data-dir=.citc/cdp_portfolio",
     ]]
+
+
+def test_portfolio_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from services.portfolio.portfolio_engine import (
+        execute_portfolio_valuation,
+        main as portfolio_main,
+    )
+    from services.portfolio.slo_budget import (
+        PortfolioSLOBudgetEnforcer,
+        SLOBudgetExceededError,
+        load_slo_spec,
+    )
+
+    spec = load_slo_spec()
+    assert spec.service == "portfolio"
+    assert len(spec.slo_targets) == 3
+
+    golden_path = FIXTURES_DIR / "golden_portfolio.json"
+    snapshot = PortfolioSnapshot(**json.loads(golden_path.read_text(encoding="utf-8")))
+
+    # 1. Golden portfolio passes all slo.json invariants -> Exit 0
+    enforcer_ok = PortfolioSLOBudgetEnforcer(spec=spec)
+    exit_ok, _, violations_ok = execute_portfolio_valuation(snapshot, slo_enforcer=enforcer_ok)
+    assert exit_ok == 0
+    assert violations_ok == []
+    report_ok = enforcer_ok.enforce(fail_on_breach=True)
+    assert report_ok.compliant is True
+    assert report_ok.exit_code == 0
+
+    # 2. Double-entry imbalance breaches slo.json -> Exit 1 fail-closed
+    imbalanced = snapshot.model_copy(update={"total_networth": Decimal("1900000.00")})
+    enforcer_bad = PortfolioSLOBudgetEnforcer(spec=spec)
+    exit_bad, _, violations_bad = execute_portfolio_valuation(imbalanced, slo_enforcer=enforcer_bad)
+    assert exit_bad == 1
+    assert any("double-entry" in v.lower() or "slo" in v.lower() for v in violations_bad)
+    with pytest.raises(SLOBudgetExceededError) as exc_info:
+        enforcer_bad.enforce(fail_on_breach=True)
+    assert exc_info.value.exit_code == 1
+    assert "double_entry_balance_ratio" in exc_info.value.report.breached_slos
+
+    # 3. CLI main enforces slo.json: Exit 0 on golden, Exit 1 on SLO breach
+    out_ok = tmp_path / "ok_report.json"
+    assert portfolio_main(["--snapshot-file", str(golden_path), "--output-file", str(out_ok), "--repo-root", str(tmp_path)]) == 0
+    out_payload = json.loads(out_ok.read_text(encoding="utf-8"))
+    assert out_payload["slo_report"]["compliant"] is True
+    assert out_payload["slo_report"]["exit_code"] == 0
+
+    imbalanced_file = tmp_path / "imbalanced.json"
+    imbalanced_data = json.loads(golden_path.read_text(encoding="utf-8"))
+    imbalanced_data["total_invested"] = "1600000.00"
+    imbalanced_file.write_text(json.dumps(imbalanced_data), encoding="utf-8")
+    out_bad = tmp_path / "bad_report.json"
+    assert portfolio_main(["--snapshot-file", str(imbalanced_file), "--output-file", str(out_bad), "--repo-root", str(tmp_path)]) == 1
+    bad_payload = json.loads(out_bad.read_text(encoding="utf-8"))
+    assert bad_payload["slo_report"]["compliant"] is False
+    assert bad_payload["slo_report"]["exit_code"] == 1
+
+    # 4. Explicit zero-float / FIFO SLO breach on enforcer forces CLI Exit 1
+    breached_enforcer = PortfolioSLOBudgetEnforcer(spec=spec)
+    breached_enforcer.record_zero_float_compliance(False)
+    with patch("services.portfolio.portfolio_engine.PortfolioSLOBudgetEnforcer", return_value=breached_enforcer):
+        assert portfolio_main(["--snapshot-file", str(golden_path), "--repo-root", str(tmp_path)]) == 1
