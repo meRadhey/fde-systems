@@ -1,15 +1,15 @@
 # 🏛️ LifeOps Sentinel: Master SRE Architecture & 8-Edge Lineage Runbook
 
 > **Service:** `//services/life_ops`  
-> **Archetype:** `Archetype B: Signal/Pattern Engine`  
-> **Classification:** Life-Critical Operational Deadline & Settlement Subsystem  
+> **Archetype:** `B: Signal/Pattern Engine`  
+> **Classification:** Life-Critical Operational Deadline & Settlement Subsystem (`B: Signal/Pattern Engine`)  
 > **Authority:** Google SRE Standard & Monorepo Deterministic Invariant Contract
 
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `f1a189f`  
-> **Synced At:** `2026-12-12 17:18:40 IST` (`2026-12-12T11:48:40Z`)  
+> **Live Master SHA:** `62e10e6`  
+> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
 > **Archetype:** `B: Signal/Pattern Engine`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `a8b9aa2bdb7299fbe9d07071f218d51c945a222fab480f8e81723853f6df2897`  
@@ -28,7 +28,24 @@
 
 ---
 
-## 2. 8-Edge Complete Data Lineage & Hardware Topology Graph
+## 2. SLO Targets, Rollout Spec & Governance Parity
+
+| SLO Name | Metric Target | Goal | Window | Description |
+| :--- | :--- | :---: | :---: | :--- |
+| `policy_fsm_integrity_ratio` | `life_ops_fsm_transition_ratio` | **100.0%** | 30d | 100% of policy and bill renewal items must follow canonical T-30/T-15/T-7 escalation FSM. |
+| `zero_drift_schema_ratio` | `life_ops_pydantic_v2_schema_compliance` | **100.0%** | 30d | All tracked operational records must conform to strict LifeOpsItem schema. |
+| `hermetic_test_pass_ratio` | `life_ops_hermetic_test_ratio` | **100.0%** | 7d | All unit tests must pass hermetically with zero ambient network access. |
+
+- **Deterministic Budget Enforcer:** `services/life_ops/slo_budget.py` (`services.life_ops.slo_budget.LifeOpsSLOBudgetEnforcer`) loads `services/life_ops/slo.json`.
+- **Governance & Rollout Manifests:**
+  - `services/life_ops/AGENTS.md` (5 invariant valves & `cost_receipt`)
+  - `services/life_ops/GEMINI.md` (cognitive runtime contract)
+  - `services/life_ops/CONTEXT.md` (audited operational baseline)
+  - `services/life_ops/slo.json` & `services/life_ops/rollout_spec.json` (`stages: [1, 5, 25, 100]`, `max_retries: 2`, `production.progressive_rollout`)
+
+---
+
+## 2.1. 8-Edge Complete Data Lineage & Hardware Topology Graph
 
 The following directed lineage graph illustrates the end-to-end data flow and hardware fail-safes:
 

@@ -1,0 +1,63 @@
+load("@rules_python//python:defs.bzl", "py_test")
+
+package(default_visibility = ["//visibility:private"])
+
+py_test(
+    name = "control_plane_adversarial_01_test",
+    srcs = ["control_plane_adversarial_01_test.py"],
+    deps = [
+        "//production",
+        "//scripts:validate_cross_service_parity",
+    ],
+)
+
+py_test(
+    name = "control_plane_hygiene_test",
+    srcs = ["control_plane_hygiene_test.py"],
+    deps = [
+        "//base",
+        "//production",
+        "//tools",
+    ],
+)
+
+py_test(
+    name = "cross_service_g3doc_parity_test",
+    srcs = ["cross_service_g3doc_parity_test.py"],
+    deps = [
+        "//base:slo_budget",
+        "//production",
+        "//scripts:validate_cross_service_parity",
+    ],
+)
+
+py_test(
+    name = "github_sync_gate_test",
+    srcs = ["github_sync_gate_test.py"],
+    deps = ["//production"],
+)
+
+py_test(
+    name = "pii_gate_test",
+    srcs = ["pii_gate_test.py"],
+    deps = [
+        "//base",
+        "//production",
+    ],
+)
+
+py_test(
+    name = "piper_doctor_changed_only_test",
+    srcs = ["piper_doctor_changed_only_test.py"],
+)
+
+py_test(
+    name = "piper_submit_replica_test",
+    srcs = ["piper_submit_replica_test.py"],
+)
+
+py_test(
+    name = "tool_proxy_test",
+    srcs = ["tool_proxy_test.py"],
+    deps = ["//production"],
+)

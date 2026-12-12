@@ -8,8 +8,8 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `ac4bb40`  
-> **Synced At:** `2026-12-12 17:29:05 IST` (`2026-12-12T11:59:05Z`)  
+> **Live Master SHA:** `371e8ba`  
+> **Synced At:** `2026-12-12 18:59:55 IST` (`2026-12-12T13:29:55Z`)  
 > **Archetype:** `Piper Control Plane & Multi-Service Orchestrator`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `7ecd1f97a119825ad6ca318f1336277928e8823c21c46204042e3848382bdba8`  
@@ -51,8 +51,12 @@ Core SRE Monorepo Control Plane governing bin/piper, base/, production/, tools/,
 # Run hermetic test suite
 python3 -m unittest discover -s . -p '*control_plane*_test.py' -v
 
+# Validate cross-service rollout_spec / slo.json / AGENTS.md / GEMINI.md / g3doc parity
+python3 scripts/validate_cross_service_parity.py --json
+pytest tests/cross_service_g3doc_parity_test.py --disable-socket -v
+
 # Validate buildifier Starlark formatting
-buildifier --mode=check -r .
+buildifier -mode=check -r .
 ```
 
 ### 4.2. On-Call Escalation

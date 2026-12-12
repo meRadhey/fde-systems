@@ -8,8 +8,8 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `f1a189f`  
-> **Synced At:** `2026-12-12 17:18:40 IST` (`2026-12-12T11:48:40Z`)  
+> **Live Master SHA:** `62e10e6`  
+> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
 > **Archetype:** `C: Transactional Core`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `d35804e782633fe401462d8aca9101fa00fff91cb23750d4b60ec27956874919`  
@@ -24,6 +24,12 @@
 - **Archetype Characteristics:** Ledger consistency, bank/dispute reconciliation, and immutable audit trails.
 - **Single-Writer Boundary:** Governed by POSIX file locks and hermetic isolation.
 - **Hermetic Test Contract:** Tested with `--disable-socket` offline boundary.
+- **Governance & Rollout Manifests:**
+  - `services/portfolio/AGENTS.md` (5 CIO valves & `cost_receipt`)
+  - `services/portfolio/GEMINI.md` (CIO cognitive contract)
+  - `services/portfolio/CONTEXT.md` (audited treasury baseline)
+  - `services/portfolio/slo.json` & `services/portfolio/slo_budget.py` (`services.portfolio.slo_budget.PortfolioSLOBudgetEnforcer`)
+  - `services/portfolio/rollout_spec.json` (`stages: [1, 5, 25, 100]`, `max_retries: 2`, `production.progressive_rollout`)
 
 ---
 ## 2. SLO Targets & Error Budget Policy

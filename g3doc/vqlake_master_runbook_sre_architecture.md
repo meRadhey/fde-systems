@@ -8,8 +8,8 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `ac4bb40`  
-> **Synced At:** `2026-12-12 17:29:05 IST` (`2026-12-12T11:59:05Z`)  
+> **Live Master SHA:** `62e10e6`  
+> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
 > **Archetype:** `B: Signal/Pattern Engine`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `98d0d37ff2d6f7c26ac549c147121f287c332df70741684b535d0321ab49e205`  
@@ -28,6 +28,12 @@
 - **Circuit Breakers (`circuit_breaker.py`):** Outbound circuit breakers (`OutboundCircuitBreaker`) guarding external Slack and Zoho endpoints with fail-closed protection, deterministic `execute_with_fallback` degradation, telemetry counters, and zero ambient socket calls during `--disable-socket` tests.
 - **Schema Forensics & Quarantine (`schema_forensic_gate.py`):** Deterministic schema auditor (`--mode audit`) checking integrity, FKs, and WAL mode, plus automated orphan repair (`--mode repair-orphans`) relinking unique parent orders and quarantining unresolvable rows to `orphaned_line_items_quarantine`.
 - **HELD State Persistence & Watchdog:** Autonomous resolution of HELD orders across missing SKUs, pincodes, and bank accounts.
+- **Governance & Rollout Manifests:**
+  - `services/vqlake/AGENTS.md` (integer paisa ledger constitution & `cost_receipt`)
+  - `services/vqlake/GEMINI.md` (zero-float cognitive contract)
+  - `services/vqlake/CONTEXT.md` (audited SSOT baseline)
+  - `services/vqlake/slo.json` & `services/vqlake/slo_budget.py` (`services.vqlake.slo_budget.VQLakeSLOBudgetEnforcer`)
+  - `services/vqlake/rollout_spec.json` (`stages: [1, 5, 25, 100]`, `max_retries: 2`, `production.progressive_rollout`)
 
 ---
 

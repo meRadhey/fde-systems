@@ -68,6 +68,7 @@ flowchart LR
    - `CheckPackageVisibilityBoundaries`: enforces single-writer service isolation via `util.ast_visitor.scan_services_visibility`
    - `CheckG3docIntegrity`: verifies `g3doc/index.md`, `g3doc/BUILD.bazel` `exports_files`, and `g3doc/OWNERS`
    - `check_service_canonical_parity`: asserts every service under `services/` contains `AGENTS.md`, `GEMINI.md`, `OWNERS`, `BUILD.bazel`, `slo.json`, `CONTEXT.md` (plus `bin/`, `scripts/`, `.agents/` parity)
+   - `CheckDeterministicServiceContract` & `scripts/validate_cross_service_parity.py`: enforces `rollout_spec.json` (`stages=[1, 5, 25, 100]`, `max_retries <= 2`), `slo.json`, `AGENTS.md`, `GEMINI.md`, and `g3doc/*_master_runbook_sre_architecture.md` cross-reference parity (verified by `tests/cross_service_g3doc_parity_test.py`)
    - `check_doc_canonical_drift`: asserts `.agents/skills/piper/SKILL.md` references every service under `services/` without stale test counts
    - `CheckLivingArchitectureInvariants`: validates compiled SVG XML & canonical conduit wires via `util/lineage_compiler.py`
    - `CheckUnguardedLLMCalls`: blocks raw LLM client imports outside `base/agent_dispatcher.py`

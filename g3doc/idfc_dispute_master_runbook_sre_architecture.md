@@ -1,15 +1,15 @@
 # 🏛️ IdfcDispute: Master SRE Architecture & Control-Plane Runbook
 
 > **Package:** `//services/idfc_dispute`  
-> **Archetype:** `B: Signal/Pattern Engine`  
-> **Classification:** Tier-1 Operational Domain Subsystem (B: Signal/Pattern Engine)  
+> **Archetype:** `C: Transactional Core`  
+> **Classification:** Tier-1 Operational Domain Subsystem (C: Transactional Core)  
 > **Authority:** Google SRE Standard & Monorepo Deterministic Invariant Contract
 
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `ac4bb40`  
-> **Synced At:** `2026-12-12 17:29:05 IST` (`2026-12-12T11:59:05Z`)  
+> **Live Master SHA:** `62e10e6`  
+> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
 > **Archetype:** `C: Transactional Core`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `5dd45fd523f6cb6be036a58a14302aa771222e42ea456d99b3eb0d1f3e58fae0`  
@@ -21,9 +21,15 @@
 
 ---
 
-- **Archetype Characteristics:** Event-driven real-time stream analysis, SMS/chat classification, and trigger dispatch.
+- **Archetype Characteristics:** Ledger consistency, bank/dispute reconciliation, and immutable audit trails.
 - **Single-Writer Boundary:** Governed by POSIX file locks and hermetic isolation.
 - **Hermetic Test Contract:** Tested with `--disable-socket` offline boundary.
+- **Governance & Rollout Manifests:**
+  - `services/idfc_dispute/AGENTS.md` (11-valve outbound doctrine & `cost_receipt`)
+  - `services/idfc_dispute/GEMINI.md` (anti-provocation cognitive contract)
+  - `services/idfc_dispute/CONTEXT.md` (immutable evidentiary baseline)
+  - `services/idfc_dispute/slo.json` & `services/idfc_dispute/slo_budget.py` (`services.idfc_dispute.slo_budget.IDFCDisputeSLOBudgetEnforcer`)
+  - `services/idfc_dispute/rollout_spec.json` (`stages: [1, 5, 25, 100]`, `max_retries: 2`, `production.progressive_rollout`)
 
 ---
 ## 2. SLO Targets & Error Budget Policy

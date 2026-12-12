@@ -1,3 +1,5 @@
+load("@rules_python//python:defs.bzl", "py_library")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files([
@@ -8,4 +10,14 @@ exports_files([
     "pre_invocation_guard.py",
     "pre_tool_guard.py",
     "sniper_pre_tool_hook.py",
+    "validate_cross_service_parity.py",
 ])
+
+py_library(
+    name = "validate_cross_service_parity",
+    srcs = ["validate_cross_service_parity.py"],
+    deps = [
+        "//base:slo_budget",
+        "//production",
+    ],
+)

@@ -1,15 +1,15 @@
 # 🏛️ Botmart: Master SRE Architecture & Control-Plane Runbook
 
 > **Package:** `//services/botmart`  
-> **Archetype:** `B: Signal/Pattern Engine`  
-> **Classification:** Tier-1 Operational Domain Subsystem (B: Signal/Pattern Engine)  
+> **Archetype:** `A: Data/Funnel`  
+> **Classification:** Tier-1 Operational Domain Subsystem (A: Data/Funnel)  
 > **Authority:** Google SRE Standard & Monorepo Deterministic Invariant Contract
 
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `f1a189f`  
-> **Synced At:** `2026-12-12 17:18:40 IST` (`2026-12-12T11:48:40Z`)  
+> **Live Master SHA:** `62e10e6`  
+> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
 > **Archetype:** `A: Data/Funnel`  
 > **SLO Version:** `1.0.0`  
 > **Runbook SHA-256:** `4adcb6c47e16138ca8333fa8be02c41451905e35fe79dc140e920db74d8188ae`  
@@ -21,9 +21,15 @@
 
 ---
 
-- **Archetype Characteristics:** Event-driven real-time stream analysis, SMS/chat classification, and trigger dispatch.
-- **Single-Writer Boundary:** Governed by POSIX file locks and hermetic isolation.
+- **Archetype Characteristics:** Inbound acquisition, lead verification, DOM parsing, and lead sniper pipeline.
+- **Single-Writer Boundary:** Governed by POSIX file locks (`base.locks.file_lock`) and hermetic isolation.
 - **Hermetic Test Contract:** Tested with `--disable-socket` offline boundary.
+- **Governance & Rollout Manifests:**
+  - `services/botmart/AGENTS.md` (Pydantic V2 lead ingress constitution & `cost_receipt`)
+  - `services/botmart/GEMINI.md` (cognitive runtime contract)
+  - `services/botmart/CONTEXT.md` (audited domain baseline)
+  - `services/botmart/slo.json` & `services/botmart/slo_budget.py`
+  - `services/botmart/rollout_spec.json` (`stages: [1, 5, 25, 100]`, `max_retries: 2`, `production.progressive_rollout`)
 
 ---
 ## 2. SLO Targets & Error Budget Policy
@@ -52,10 +58,13 @@
 ### 4.1. Hermetic Verification
 ```bash
 # Run hermetic test suite
-python3 -m unittest discover -s . -p '*botmart*_test.py' -v
+pytest services/botmart/botmart_test.py --disable-socket -v
+
+# Progressive rollout canary gate (1% -> 5% -> 25% -> 100%)
+python3 -m production.progressive_rollout --spec services/botmart/rollout_spec.json
 
 # Validate buildifier Starlark formatting
-buildifier --mode=check -r .
+buildifier -mode=check services/botmart/BUILD.bazel
 ```
 
 ### 4.2. On-Call Escalation
