@@ -11,6 +11,7 @@ py_library(
         "http_fetch.py",
         "mcp_gateway.py",
         "slack_master.py",
+        "slack_routing.py",
         "slack_socket_listener.py",
     ],
     visibility = ["//visibility:public"],

@@ -18,6 +18,7 @@ py_library(
     visibility = ["//visibility:public"],
     deps = [
         "//base",
+        "//net",
         "//production",
     ],
 )
@@ -85,4 +86,13 @@ py_test(
     name = "cost_receipt_test",
     srcs = ["cost_receipt_test.py"],
     deps = [":tools"],
+)
+
+py_test(
+    name = "bin_entrypoints_test",
+    srcs = ["bin_entrypoints_test.py"],
+    deps = [
+        ":tools",
+        "//net",
+    ],
 )

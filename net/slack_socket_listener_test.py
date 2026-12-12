@@ -1,15 +1,22 @@
 """Hermetic unit tests for net.slack_socket_listener."""
 
+import json
+import subprocess
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from net.slack_socket_listener import (
     ALLOWED_USER_ID,
-    EXIT_1_SHOUT_CHANNEL,
     DedupCache,
+    SlackRoutingConfigError,
     compute_dedup_key,
     handle_app_mention,
     handle_block_action,
     is_authorized_user,
+    resolve_allowed_user_id,
+    resolve_exit_1_shout_channel,
     route_piper_command,
     run_socket_mode,
 )
@@ -39,7 +46,84 @@ def test_route_piper_command_executes_authorized() -> None:
     rc = route_piper_command("status", ALLOWED_USER_ID, runner=lambda argv: called.append(argv) or 0)
     assert rc == 0
     assert called == [["bin/piper", "status"]]
-    assert EXIT_1_SHOUT_CHANNEL == "C0AK4JKSM6K"
+
+
+def test_resolve_exit_1_shout_channel_from_repo_config_and_keychain(tmp_path: Path, monkeypatch) -> None:
+    for env_key in (
+        "EXIT_1_SHOUT_CHANNEL",
+        "PIPER_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_WATCHDOG_CHANNEL_ID",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"exit_1_shout_channel_id": "C0DYNAMIC99"}),
+        encoding="utf-8",
+    )
+    assert resolve_exit_1_shout_channel(repo_root=tmp_path) == "C0DYNAMIC99"
+
+    # Falls back to .citc/slack_config.json channel_ids map when .agents config absent
+    (agents_dir / "slack_config.json").unlink()
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True)
+    (citc_dir / "slack_config.json").write_text(
+        json.dumps({"channel_ids": {"exit_1_shout": "C0CITC8888"}}),
+        encoding="utf-8",
+    )
+    assert resolve_exit_1_shout_channel(repo_root=tmp_path) == "C0CITC8888"
+
+    # Falls back to Keychain get_secret when no repo config or env var is present
+    (citc_dir / "slack_config.json").unlink()
+    with patch("net.slack_routing.get_secret", side_effect=lambda k: "C0KEYCHAIN7" if k == "EXIT_1_SHOUT_CHANNEL" else ""):
+        assert resolve_exit_1_shout_channel(repo_root=tmp_path) == "C0KEYCHAIN7"
+
+
+def test_resolve_exit_1_shout_channel_fails_closed_on_missing_or_invalid_config(
+    tmp_path: Path, monkeypatch
+) -> None:
+    for env_key in (
+        "EXIT_1_SHOUT_CHANNEL",
+        "PIPER_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_WATCHDOG_CHANNEL_ID",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    # 1. Missing config + empty Keychain -> fail closed
+    with patch("net.slack_routing.get_secret", return_value=""):
+        with pytest.raises(SlackRoutingConfigError, match="Missing"):
+            resolve_exit_1_shout_channel(repo_root=tmp_path, strict=True)
+
+    # 2. Corrupt JSON config -> fail closed
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "slack_config.json").write_text("{corrupt_json", encoding="utf-8")
+    with pytest.raises(SlackRoutingConfigError, match="Invalid Slack routing config"):
+        resolve_exit_1_shout_channel(repo_root=tmp_path, strict=True)
+
+    # 3. Invalid channel format -> fail closed
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"exit_1_shout_channel_id": "invalid channel with spaces"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(SlackRoutingConfigError, match="Invalid Slack channel"):
+        resolve_exit_1_shout_channel(repo_root=tmp_path, strict=True)
+
+
+def test_resolve_allowed_user_id_from_repo_config(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("SLACK_ALLOWED_USER_ID", raising=False)
+    monkeypatch.delenv("PIPER_ALLOWED_USER_ID", raising=False)
+    monkeypatch.delenv("ALLOWED_USER_ID", raising=False)
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"allowed_user_id": "U0CUSTOMUSER"}),
+        encoding="utf-8",
+    )
+    assert resolve_allowed_user_id(repo_root=tmp_path) == "U0CUSTOMUSER"
 
 
 def test_handle_block_action_routes_and_dedups() -> None:
@@ -70,9 +154,10 @@ def test_handle_app_mention_strips_mention_and_blocks_stranger() -> None:
     assert called == [["bin/piper", "tap"]]
 
 
-def test_run_socket_mode_prefers_master_tokens_ssot(monkeypatch) -> None:
+def test_run_socket_mode_prefers_master_tokens_ssot(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
+    monkeypatch.setenv("EXIT_1_SHOUT_CHANNEL", "C0TESTSHOUT")
     master_tokens = {
         "app_token": "dummy-lifeops-app-token",
         "bot_token": "dummy-master-bot-token",
@@ -90,7 +175,7 @@ def test_run_socket_mode_prefers_master_tokens_ssot(monkeypatch) -> None:
         patch("slack_sdk.web.WebClient", fake_web_cls),
         patch("threading.Event", return_value=fake_event_instance),
     ):
-        rc = run_socket_mode()
+        rc = run_socket_mode(repo_root=tmp_path)
     assert rc == 0
     fake_web_cls.assert_called_once_with(token="dummy-master-bot-token")
     fake_sm_cls.assert_called_once_with(app_token="dummy-lifeops-app-token", web_client="web-client")
@@ -98,11 +183,12 @@ def test_run_socket_mode_prefers_master_tokens_ssot(monkeypatch) -> None:
     fake_event_instance.wait.assert_called_once_with()
 
 
-def test_run_socket_mode_falls_back_to_environ(monkeypatch) -> None:
+def test_run_socket_mode_falls_back_to_environ(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("LIFEOPS_SLACK_APP_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_MASTER_BOT_TOKEN", raising=False)
     monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
+    monkeypatch.setenv("EXIT_1_SHOUT_CHANNEL", "C0TESTSHOUT")
     fake_sm_instance = MagicMock()
     fake_sm_instance.socket_mode_request_listeners = []
     fake_sm_cls = MagicMock(return_value=fake_sm_instance)
@@ -116,22 +202,46 @@ def test_run_socket_mode_falls_back_to_environ(monkeypatch) -> None:
         patch("slack_sdk.web.WebClient", fake_web_cls),
         patch("threading.Event", return_value=fake_event_instance),
     ):
-        rc = run_socket_mode()
+        rc = run_socket_mode(repo_root=tmp_path)
     assert rc == 0
     fake_web_cls.assert_called_once_with(token="env-bot")
     fake_sm_cls.assert_called_once_with(app_token="env-app", web_client="web-client")
 
 
-def test_run_socket_mode_returns_1_when_tokens_missing(monkeypatch) -> None:
+def test_run_socket_mode_returns_2_when_routing_or_tokens_missing(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.delenv("LIFEOPS_SLACK_APP_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_MASTER_BOT_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_APP_TOKEN", raising=False)
     monkeypatch.delenv("SLACK_BOT_TOKEN", raising=False)
+    for env_key in (
+        "EXIT_1_SHOUT_CHANNEL",
+        "PIPER_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_EXIT_1_SHOUT_CHANNEL",
+        "SLACK_WATCHDOG_CHANNEL_ID",
+    ):
+        monkeypatch.delenv(env_key, raising=False)
+
+    with patch("net.slack_routing.get_secret", return_value=""):
+        assert run_socket_mode(repo_root=tmp_path) == 2
+
+    monkeypatch.setenv("EXIT_1_SHOUT_CHANNEL", "C0TESTSHOUT")
     with (
         patch("net.slack_socket_listener.get_master_tokens", return_value={"bot_token": "", "user_token": "", "app_token": ""}),
         patch("net.slack_socket_listener.get_secret", return_value=""),
     ):
-        assert run_socket_mode() == 1
+        assert run_socket_mode(repo_root=tmp_path) == 2
+
+
+def test_route_piper_command_returns_2_on_subprocess_timeout() -> None:
+    replies: list[str] = []
+    with patch(
+        "net.slack_socket_listener.subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd=["bin/piper", "doctor"], timeout=30),
+    ):
+        rc = route_piper_command("doctor", ALLOWED_USER_ID, reply_fn=replies.append)
+    assert rc == 2
+    assert len(replies) == 1
+    assert "Exit 2" in replies[0]
 
 
 def test_handle_app_mention_calls_reply_fn_with_subprocess_output() -> None:
@@ -145,7 +255,7 @@ def test_handle_app_mention_calls_reply_fn_with_subprocess_output() -> None:
             reply_fn=replies.append,
         )
     assert rc == 0
-    mock_run.assert_called_once_with(["bin/piper", "doctor"], capture_output=True, text=True, check=False)
+    mock_run.assert_called_once_with(["bin/piper", "doctor"], capture_output=True, text=True, check=False, timeout=30)
     assert replies == ["Exit 0:\n```doctor green```"]
 
 
@@ -163,11 +273,12 @@ def test_handle_block_action_calls_reply_fn_with_stderr_fallback() -> None:
     assert replies == ["Exit 1:\n```boom error```"]
 
 
-def test_run_socket_mode_retries_connect_on_oserror_and_replies_in_thread(monkeypatch) -> None:
+def test_run_socket_mode_retries_connect_on_oserror_and_replies_in_thread(tmp_path: Path, monkeypatch) -> None:
     from urllib.error import URLError
 
     monkeypatch.setenv("SLACK_APP_TOKEN", "env-app")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "env-bot")
+    monkeypatch.setenv("EXIT_1_SHOUT_CHANNEL", "C0TESTSHOUT")
     fake_sm_instance = MagicMock()
     fake_sm_instance.socket_mode_request_listeners = []
     fake_sm_instance.connect.side_effect = [OSError("dns failure"), URLError("wake error"), None]
@@ -184,7 +295,7 @@ def test_run_socket_mode_retries_connect_on_oserror_and_replies_in_thread(monkey
         patch("net.slack_socket_listener.time.sleep") as mock_sleep,
         patch("net.slack_socket_listener.subprocess.run", return_value=fake_proc),
     ):
-        rc = run_socket_mode()
+        rc = run_socket_mode(repo_root=tmp_path)
         assert rc == 0
         assert fake_sm_instance.connect.call_count == 3
         assert mock_sleep.call_count == 2

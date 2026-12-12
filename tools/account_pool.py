@@ -30,8 +30,8 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from base.keychain_vault import get_secret
+from net.slack_routing import SlackRoutingConfigError, resolve_slack_channel_from_sources
 from production.metascuba_alert import (
-    DEFAULT_METASCUBA_CHANNEL,
     MetaScubaAlertReceipt,
     dispatch_metascuba_alert,
 )
@@ -329,6 +329,37 @@ def pool_status(
     )
 
 
+def resolve_account_pool_channel(
+    channel: Optional[str] = None,
+    repo_root: Optional[Path] = None,
+    *,
+    strict: bool = False,
+) -> Optional[str]:
+    """Resolves account pool Slack channel from explicit arg, repo config, env, or Keychain."""
+    try:
+        return resolve_slack_channel_from_sources(
+            explicit_channel=channel,
+            repo_root=repo_root,
+            config_keys=("account_pool_channel_id", "account_pool_channel"),
+            channel_map_keys=("account_pool", "tools"),
+            env_keys=(
+                "ACCOUNT_POOL_SLACK_CHANNEL",
+                "METASCUBA_SLACK_CHANNEL_ID",
+                "METASCUBA_SLACK_CHANNEL",
+                "SLACK_WATCHDOG_CHANNEL_ID",
+                "SLACK_CHANNEL_ID",
+            ),
+            keychain_keys=(
+                "ACCOUNT_POOL_SLACK_CHANNEL",
+                "METASCUBA_SLACK_CHANNEL",
+                "SLACK_WATCHDOG_CHANNEL_ID",
+            ),
+            strict=strict,
+        )
+    except SlackRoutingConfigError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def pool_exhaust(
     state_file: Path,
     account_query: str,
@@ -337,8 +368,26 @@ def pool_exhaust(
     channel: Optional[str] = None,
     session_title: Optional[str] = None,
     cooldown_hours: int = DEFAULT_COOLDOWN_HOURS,
+    repo_root: Optional[Path] = None,
+    require_routing_config: bool = False,
 ) -> AccountPoolReceipt:
     """Marks target account as COOLDOWN for cooldown_hours, selects next READY standby, and alerts MetaScuba."""
+    try:
+        resolved_channel = resolve_account_pool_channel(
+            channel=channel,
+            repo_root=repo_root,
+            strict=require_routing_config,
+        )
+    except ValueError as exc:
+        return AccountPoolReceipt(
+            operation="exhaust",
+            exit_code=2,
+            active_account=None,
+            accounts=[],
+            message=f"INVALID_SLACK_ROUTING_CONFIG: {exc}",
+            timestamp_utc=now_utc.isoformat(),
+        )
+
     valid, pool, err = load_pool_state(state_file)
     if not valid:
         return AccountPoolReceipt(
@@ -389,15 +438,19 @@ def pool_exhaust(
         )
         reason = msg
         try:
-            alert_code, alert_receipt = dispatcher(
-                cl_id="ACCOUNT_POOL_EXHAUST",
-                service="tools",
-                exit_code=1,
-                reason=reason,
-                now_utc=now_utc,
-                channel=channel or DEFAULT_METASCUBA_CHANNEL,
-                session_title=session_title or "[tools] Account Pool Quota Rotation",
-            )
+            alert_kwargs: Dict[str, Any] = {
+                "cl_id": "ACCOUNT_POOL_EXHAUST",
+                "service": "tools",
+                "exit_code": 1,
+                "reason": reason,
+                "now_utc": now_utc,
+                "channel": resolved_channel,
+                "session_title": session_title or "[tools] Account Pool Quota Rotation",
+            }
+            if dispatcher is dispatch_metascuba_alert:
+                alert_kwargs["use_layered_routing"] = resolved_channel is None
+                alert_kwargs["repo_root"] = repo_root
+            alert_code, alert_receipt = dispatcher(**alert_kwargs)
             alert_status = alert_receipt.status
         except Exception as exc:
             alert_status = f"DISPATCH_ERROR: {exc}"
@@ -422,15 +475,19 @@ def pool_exhaust(
     msg = f"⏳ All 4 Accounts Cooling Down — Next Reset: {next_acct_name} at {next_hhmm_ist}"
     reason = msg
     try:
-        alert_code, alert_receipt = dispatcher(
-            cl_id="ACCOUNT_POOL_ALL_EXHAUSTED",
-            service="tools",
-            exit_code=1,
-            reason=reason,
-            now_utc=now_utc,
-            channel=channel or DEFAULT_METASCUBA_CHANNEL,
-            session_title=session_title or "[tools] Account Pool Global Exhaustion",
-        )
+        alert_kwargs = {
+            "cl_id": "ACCOUNT_POOL_ALL_EXHAUSTED",
+            "service": "tools",
+            "exit_code": 1,
+            "reason": reason,
+            "now_utc": now_utc,
+            "channel": resolved_channel,
+            "session_title": session_title or "[tools] Account Pool Global Exhaustion",
+        }
+        if dispatcher is dispatch_metascuba_alert:
+            alert_kwargs["use_layered_routing"] = resolved_channel is None
+            alert_kwargs["repo_root"] = repo_root
+        alert_code, alert_receipt = dispatcher(**alert_kwargs)
         alert_status = alert_receipt.status
     except Exception as exc:
         alert_status = f"DISPATCH_ERROR: {exc}"
@@ -559,6 +616,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     exhaust_p.add_argument("--channel", default=None, help="Slack alert channel")
     exhaust_p.add_argument("--session-title", default=None, help="Canonical session title")
     exhaust_p.add_argument("--hours", type=int, default=DEFAULT_COOLDOWN_HOURS, help="Cooldown hours (default: 5)")
+    exhaust_p.add_argument(
+        "--require-routing-config",
+        action="store_true",
+        help="Fail closed (Exit 2) if Slack routing config or Keychain channel is missing.",
+    )
 
     activate_p = subparsers.add_parser("activate", parents=[parent_parser], help="Activate a READY account")
     activate_p.add_argument("--account", required=True, help="Target account ID or alias (acct_1..4)")
@@ -585,6 +647,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             channel=getattr(args, "channel", None),
             session_title=getattr(args, "session_title", None),
             cooldown_hours=getattr(args, "hours", DEFAULT_COOLDOWN_HOURS),
+            repo_root=repo_root,
+            require_routing_config=bool(getattr(args, "require_routing_config", False)),
         )
     elif args.subcommand == "activate":
         receipt = pool_activate(

@@ -39,8 +39,8 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from base.keychain_vault import get_secret
+from net.slack_routing import SlackRoutingConfigError, resolve_slack_channel_from_sources
 from production.metascuba_alert import (
-    DEFAULT_METASCUBA_CHANNEL,
     MetaScubaAlertReceipt,
     dispatch_metascuba_alert,
 )
@@ -557,6 +557,40 @@ def mirror_to_drive(
         return True, None, f"DRIVE_MIRROR_WARN_OFFLINE: {exc}"
 
 
+_SERVICE_NAME_RE = re.compile(r"^[a-zA-Z0-9_]+$")
+
+
+def resolve_sync_slack_channel(
+    repo_root: Optional[Path] = None,
+    channel: Optional[str] = None,
+    *,
+    strict: bool = False,
+) -> Optional[str]:
+    """Resolves notebook_drive_sync Slack channel from explicit arg, repo config, env, or Keychain."""
+    try:
+        return resolve_slack_channel_from_sources(
+            explicit_channel=channel,
+            repo_root=repo_root,
+            config_keys=("notebook_drive_sync_channel_id", "notebook_drive_sync_channel"),
+            channel_map_keys=("notebook_drive_sync", "tools"),
+            env_keys=(
+                "NOTEBOOK_SYNC_SLACK_CHANNEL",
+                "METASCUBA_SLACK_CHANNEL_ID",
+                "METASCUBA_SLACK_CHANNEL",
+                "SLACK_WATCHDOG_CHANNEL_ID",
+                "SLACK_CHANNEL_ID",
+            ),
+            keychain_keys=(
+                "NOTEBOOK_SYNC_SLACK_CHANNEL",
+                "METASCUBA_SLACK_CHANNEL",
+                "SLACK_WATCHDOG_CHANNEL_ID",
+            ),
+            strict=strict,
+        )
+    except SlackRoutingConfigError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 def sync_service_runbook(
     service_name: str,
     repo_root: Optional[Path] = None,
@@ -566,6 +600,8 @@ def sync_service_runbook(
     primary_drive_email: Optional[str] = None,
     alert_sender: Optional[Callable[..., Tuple[int, MetaScubaAlertReceipt]]] = None,
     daemon_checker: Optional[Callable[[], bool]] = None,
+    channel: Optional[str] = None,
+    require_routing_config: bool = False,
 ) -> SyncReceipt:
     """Universal synchronization entry point for a single service or control_plane."""
     t0_ns = time.monotonic_ns()
@@ -573,25 +609,73 @@ def sync_service_runbook(
     cur_time = now_utc or datetime.now(timezone.utc)
     ts_iso = cur_time.isoformat()
 
+    if not _SERVICE_NAME_RE.match(service_name or ""):
+        dur_ms = (time.monotonic_ns() - t0_ns) / 1_000_000.0
+        return SyncReceipt(
+            target_name=str(service_name),
+            local_path="",
+            drive_path=None,
+            sha256="",
+            master_sha=get_master_sha(root),
+            exit_code=2,
+            status="FAIL_CLOSED",
+            message=f"INVALID_SERVICE_NAME: {service_name!r}",
+            timestamp_utc=ts_iso,
+            duration_ms=round(dur_ms, 2),
+        )
+
+    try:
+        resolved_channel = resolve_sync_slack_channel(
+            repo_root=root,
+            channel=channel,
+            strict=require_routing_config,
+        )
+    except ValueError as exc:
+        dur_ms = (time.monotonic_ns() - t0_ns) / 1_000_000.0
+        return SyncReceipt(
+            target_name=service_name,
+            local_path=str(root / "g3doc" / f"{service_name}_master_runbook_sre_architecture.md"),
+            drive_path=None,
+            sha256="",
+            master_sha=get_master_sha(root),
+            exit_code=2,
+            status="FAIL_CLOSED",
+            message=f"INVALID_SLACK_ROUTING_CONFIG: {exc}",
+            timestamp_utc=ts_iso,
+            duration_ms=round(dur_ms, 2),
+        )
+
     dispatcher = alert_sender or dispatch_metascuba_alert
     check_daemon = daemon_checker or is_gdrive_daemon_running
+
+    def _emit_alert(cl_id: str, exit_code: int, reason: str, session_title: str) -> None:
+        alert_kwargs: Dict[str, Any] = {
+            "cl_id": cl_id,
+            "service": "tools",
+            "exit_code": exit_code,
+            "reason": reason,
+            "now_utc": cur_time,
+            "channel": resolved_channel,
+            "session_title": session_title,
+        }
+        if dispatcher is dispatch_metascuba_alert:
+            alert_kwargs["use_layered_routing"] = resolved_channel is None
+            alert_kwargs["repo_root"] = root
+        dispatcher(**alert_kwargs)
 
     # Pre-flight check: If require_drive is active on macOS and Google Drive.app exists, verify daemon is running
     app_exists = Path("/Applications/Google Drive.app").exists() if sys.platform == "darwin" else False
     if require_drive and app_exists and not check_daemon():
         msg = "Google Drive.app daemon is not running; files will not upload to cloud"
         try:
-            dispatcher(
+            _emit_alert(
                 cl_id="GDRIVE_DAEMON_STOPPED",
-                service="tools",
                 exit_code=2,
                 reason=f"💥 Drive Daemon Offline: {msg}",
-                now_utc=cur_time,
-                channel=DEFAULT_METASCUBA_CHANNEL,
                 session_title="[tools] NotebookLM Drive Hub: Daemon Stopped",
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"[notebook_drive_sync] Alert dispatch warning: {exc}\n")
 
         dur_ms = (time.monotonic_ns() - t0_ns) / 1_000_000.0
         return SyncReceipt(
@@ -645,38 +729,31 @@ def sync_service_runbook(
     )
 
     # MetaScuba alerting on SHA-256 update or offline failure
-    dispatcher = alert_sender or dispatch_metascuba_alert
     filename = f"{service_name}_master_runbook_sre_architecture.md"
     if drive_ok and final_drive_path:
         # Check if SHA changed or new file created
         if existing_drive_sha != file_sha:
             alert_msg = f'🔄 Drive Hub Synced: {filename} (sha256={file_sha[:12]}) — Click "Sync with Google Drive" in NotebookLM'
             try:
-                dispatcher(
+                _emit_alert(
                     cl_id="DRIVE_HUB_SYNCED",
-                    service="tools",
                     exit_code=0,
                     reason=alert_msg,
-                    now_utc=cur_time,
-                    channel=DEFAULT_METASCUBA_CHANNEL,
                     session_title="[tools] NotebookLM Drive Hub Sync",
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                sys.stderr.write(f"[notebook_drive_sync] Alert dispatch warning: {exc}\n")
     elif not drive_ok and require_drive:
         alert_msg = f'💥 Drive Hub Offline Fail-Closed: {service_name} primary Drive mount inaccessible: {status_msg}'
         try:
-            dispatcher(
+            _emit_alert(
                 cl_id="DRIVE_HUB_OFFLINE",
-                service="tools",
                 exit_code=2,
                 reason=alert_msg,
-                now_utc=cur_time,
-                channel=DEFAULT_METASCUBA_CHANNEL,
                 session_title="[tools] NotebookLM Drive Hub Offline",
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            sys.stderr.write(f"[notebook_drive_sync] Alert dispatch warning: {exc}\n")
 
     dur_ms = (time.monotonic_ns() - t0_ns) / 1_000_000.0
     master_sha = get_master_sha(root)
@@ -791,6 +868,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="Check for drift without writing (Exit 1 on drift, Exit 0 on clean).",
     )
     parser.add_argument("--repo-root", type=str, default=None, help="Root directory of the monorepo.")
+    parser.add_argument("--channel", type=str, default=None, help="Explicit Slack alert channel.")
+    parser.add_argument(
+        "--require-routing-config",
+        action="store_true",
+        help="Fail closed (Exit 2) if Slack routing config or Keychain channel is missing.",
+    )
     parser.add_argument("--json", action="store_true", help="Output machine-readable JSON receipt.")
 
     args = parser.parse_args(argv)
@@ -800,7 +883,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     # Resolve target list
     if args.service:
-        targets = [args.service.strip()]
+        clean_service = args.service.strip()
+        if not _SERVICE_NAME_RE.match(clean_service):
+            err_msg = f"INVALID_SERVICE_NAME: {clean_service!r}"
+            if args.json:
+                print(json.dumps({"exit_code": 2, "status": "FAIL_CLOSED", "message": err_msg}, indent=2))
+            else:
+                print(f"SYNC_FAILED: {err_msg}", file=sys.stderr)
+            return 2
+        targets = [clean_service]
     elif args.all or not args.service:
         targets = list_all_targets(repo_root)
 
@@ -832,6 +923,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             drive_root=drive_root,
             require_drive=args.require_drive,
             primary_drive_email=args.primary_drive_email,
+            channel=args.channel,
+            require_routing_config=args.require_routing_config,
         )
         receipts.append(receipt)
         if receipt.exit_code != 0 and overall_exit == 0:

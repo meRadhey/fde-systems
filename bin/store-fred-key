@@ -19,28 +19,37 @@ def main() -> int:
         return 1
 
     user = os.environ.get("USER") or getpass.getuser()
-    proc = subprocess.run(
-        [
-            "security",
-            "add-generic-password",
-            "-U",
-            "-a",
-            user,
-            "-s",
-            "FRED_API_KEY",
-            "-w",
-            raw_key,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
+    try:
+        proc = subprocess.run(
+            [
+                "security",
+                "add-generic-password",
+                "-U",
+                "-a",
+                user,
+                "-s",
+                "FRED_API_KEY",
+                "-w",
+                raw_key,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
         print(
-            f"[FRED-KEYCHAIN] ERROR: Keychain storage failed (exit={proc.returncode}).",
+            f"[FRED-KEYCHAIN] FATAL: Keychain command error ({exc}).",
             file=sys.stderr,
         )
-        return 1
+        return 2
+
+    if proc.returncode != 0:
+        print(
+            f"[FRED-KEYCHAIN] FATAL: Keychain storage failed (exit={proc.returncode}).",
+            file=sys.stderr,
+        )
+        return 2
 
     print(f"[FRED-KEYCHAIN] Stored FRED_API_KEY in macOS Keychain for user {user}.")
     return 0

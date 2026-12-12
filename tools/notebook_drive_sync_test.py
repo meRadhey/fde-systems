@@ -244,7 +244,7 @@ class TestNotebookDriveSync(unittest.TestCase):
                 cl_id=kwargs.get("cl_id", "TEST_CL"),
                 service="tools",
                 exit_code=kwargs.get("exit_code", 0),
-                channel=kwargs.get("channel", "#metascuba-sre-alerts"),
+                channel=kwargs.get("channel") or "C0SYNCTEST",
                 bot_name="MetaScuba",
                 timestamp_utc=kwargs["now_utc"].isoformat(),
                 status="SENT",
@@ -297,7 +297,7 @@ class TestNotebookDriveSync(unittest.TestCase):
                 cl_id=kwargs.get("cl_id", "TEST_CL"),
                 service="tools",
                 exit_code=kwargs.get("exit_code", 0),
-                channel=kwargs.get("channel", "#metascuba-sre-alerts"),
+                channel=kwargs.get("channel") or "C0SYNCTEST",
                 bot_name="MetaScuba",
                 timestamp_utc=kwargs["now_utc"].isoformat(),
                 status="SENT",
@@ -339,6 +339,84 @@ class TestNotebookDriveSync(unittest.TestCase):
 
         self.assertTrue(is_gdrive_daemon_running(proc_runner=dummy_runner_success))
         self.assertFalse(is_gdrive_daemon_running(proc_runner=dummy_runner_fail))
+
+    def test_slack_routing_config_resolution_and_fail_closed_exit_2(self) -> None:
+        """Verifies dynamic Slack routing config resolution and Exit 2 on corrupt/missing-required config."""
+        from unittest.mock import patch
+        from tools.notebook_drive_sync import resolve_sync_slack_channel
+
+        agents_dir = self.repo / ".agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        (agents_dir / "slack_config.json").write_text(
+            json.dumps({"channel_ids": {"notebook_drive_sync": "C0SYNCHUB1"}}),
+            encoding="utf-8",
+        )
+        alerts: list[dict] = []
+
+        def mock_alert_sender(**kwargs):
+            alerts.append(kwargs)
+            return 0, MetaScubaAlertReceipt(
+                cl_id=kwargs.get("cl_id", "TEST_CL"),
+                service="tools",
+                exit_code=kwargs.get("exit_code", 0),
+                channel=kwargs.get("channel") or "C0SYNCHUB1",
+                bot_name="MetaScuba",
+                timestamp_utc=kwargs["now_utc"].isoformat(),
+                status="SENT",
+                dedup_key="test_key",
+                reason=kwargs.get("reason", ""),
+                http_status=200,
+            )
+
+        t0 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+        receipt_ok = sync_service_runbook(
+            "vqlake",
+            repo_root=self.repo,
+            drive_root=self.drive_dir,
+            now_utc=t0,
+            require_drive=True,
+            primary_drive_email="hub@google.com",
+            alert_sender=mock_alert_sender,
+        )
+        self.assertEqual(receipt_ok.exit_code, 0)
+        self.assertEqual(alerts[-1]["channel"], "C0SYNCHUB1")
+
+        # Corrupt JSON routing config fails closed with Exit 2
+        (agents_dir / "slack_config.json").write_text("{broken_json", encoding="utf-8")
+        receipt_corrupt = sync_service_runbook(
+            "vqlake",
+            repo_root=self.repo,
+            drive_root=self.drive_dir,
+            now_utc=t0,
+            alert_sender=mock_alert_sender,
+        )
+        self.assertEqual(receipt_corrupt.exit_code, 2)
+        self.assertEqual(receipt_corrupt.status, "FAIL_CLOSED")
+        self.assertIn("INVALID_SLACK_ROUTING_CONFIG", receipt_corrupt.message)
+
+        # Missing routing config when require_routing_config=True fails closed with Exit 2
+        (agents_dir / "slack_config.json").unlink()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("net.slack_routing.get_secret", return_value=""),
+        ):
+            with self.assertRaises(ValueError):
+                resolve_sync_slack_channel(repo_root=self.repo, strict=True)
+            rc_missing = main([
+                "--service", "vqlake",
+                "--repo-root", str(self.repo),
+                "--require-routing-config",
+                "--json",
+            ])
+            self.assertEqual(rc_missing, 2)
+
+        # Invalid service name fails closed with Exit 2
+        rc_invalid_svc = main([
+            "--service", "../escape",
+            "--repo-root", str(self.repo),
+            "--json",
+        ])
+        self.assertEqual(rc_invalid_svc, 2)
 
 
 if __name__ == "__main__":

@@ -8,14 +8,86 @@ import subprocess
 import sys
 import time
 from collections import OrderedDict
+from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.error import URLError
 
 from base.keychain_vault import get_secret
 from net.slack_master import get_master_tokens
+from net.slack_routing import (
+    SlackRoutingConfigError,
+    load_repo_slack_config,
+    resolve_slack_channel_from_sources,
+    validate_slack_user_id,
+)
 
-ALLOWED_USER_ID = "U0AE2LJRVME"
-EXIT_1_SHOUT_CHANNEL = "C0AK4JKSM6K"
+_DEFAULT_ALLOWED_USER_ID = "U0AE2LJRVME"
+_SHOUT_CONFIG_KEYS = ("exit_1_shout_channel_id", "exit_1_shout_channel")
+_SHOUT_MAP_KEYS = ("exit_1_shout", "exit_1_shout_channel")
+_SHOUT_ENV_KEYS = (
+    "EXIT_1_SHOUT_CHANNEL",
+    "PIPER_EXIT_1_SHOUT_CHANNEL",
+    "SLACK_EXIT_1_SHOUT_CHANNEL",
+    "SLACK_WATCHDOG_CHANNEL_ID",
+)
+_SHOUT_KEYCHAIN_KEYS = (
+    "EXIT_1_SHOUT_CHANNEL",
+    "SLACK_EXIT_1_SHOUT_CHANNEL",
+    "PIPER_EXIT_1_SHOUT_CHANNEL",
+    "SLACK_WATCHDOG_CHANNEL_ID",
+)
+_USER_ENV_KEYS = ("SLACK_ALLOWED_USER_ID", "PIPER_ALLOWED_USER_ID", "ALLOWED_USER_ID")
+_USER_KEYCHAIN_KEYS = ("SLACK_ALLOWED_USER_ID", "PIPER_ALLOWED_USER_ID", "ALLOWED_USER_ID")
+
+
+def resolve_exit_1_shout_channel(
+    repo_root: Optional[Path] = None,
+    *,
+    strict: bool = True,
+) -> Optional[str]:
+    """Resolves Exit-1 shout channel from repo config, env, or macOS Keychain."""
+    return resolve_slack_channel_from_sources(
+        repo_root=repo_root,
+        config_keys=_SHOUT_CONFIG_KEYS,
+        channel_map_keys=_SHOUT_MAP_KEYS,
+        env_keys=_SHOUT_ENV_KEYS,
+        keychain_keys=_SHOUT_KEYCHAIN_KEYS,
+        strict=strict,
+    )
+
+
+def resolve_allowed_user_id(
+    repo_root: Optional[Path] = None,
+    *,
+    strict: bool = False,
+) -> str:
+    """Resolves authorized operator Slack user ID from repo config, env, or Keychain."""
+    try:
+        cfg = load_repo_slack_config(repo_root)
+    except SlackRoutingConfigError:
+        if strict:
+            raise
+        cfg = {}
+
+    if "allowed_user_id" in cfg and cfg["allowed_user_id"] is not None:
+        return validate_slack_user_id(cfg["allowed_user_id"], source="config.allowed_user_id")
+
+    for env_key in _USER_ENV_KEYS:
+        if env_key in os.environ and os.environ[env_key] != "":
+            return validate_slack_user_id(os.environ[env_key], source=f"env.{env_key}")
+
+    for kc_key in _USER_KEYCHAIN_KEYS:
+        secret = get_secret(kc_key)
+        if secret:
+            return validate_slack_user_id(secret, source=f"keychain.{kc_key}")
+
+    if strict:
+        raise SlackRoutingConfigError("Missing ALLOWED_USER_ID in repo config, env, or Keychain")
+    return _DEFAULT_ALLOWED_USER_ID
+
+
+ALLOWED_USER_ID = resolve_allowed_user_id(strict=False)
+EXIT_1_SHOUT_CHANNEL = resolve_exit_1_shout_channel(strict=False)
 
 
 class DedupCache:
@@ -44,8 +116,13 @@ def compute_dedup_key(event_id: str, user_id: str, command: str) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def is_authorized_user(user_id: str) -> bool:
+def is_authorized_user(user_id: str, repo_root: Optional[Path] = None) -> bool:
     """Enforces single-operator Slack User ID allowlist."""
+    if repo_root is not None:
+        return user_id == resolve_allowed_user_id(repo_root=repo_root, strict=False)
+    for env_key in _USER_ENV_KEYS:
+        if env_key in os.environ and os.environ[env_key] != "":
+            return user_id == validate_slack_user_id(os.environ[env_key], source=f"env.{env_key}")
     return user_id == ALLOWED_USER_ID
 
 
@@ -67,7 +144,12 @@ def route_piper_command(
         if reply_fn is not None:
             reply_fn(f"Exit {rc}:\n``````")
         return rc
-    proc = subprocess.run(argv, capture_output=True, text=True, check=False)
+    try:
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        if reply_fn is not None:
+            reply_fn(f"Exit 2:\n```{exc}```")
+        return 2
     if reply_fn is not None:
         output = (proc.stdout or proc.stderr or "").strip()[:1500]
         reply_fn(f"Exit {proc.returncode}:\n```{output}```")
@@ -116,8 +198,14 @@ def handle_app_mention(
     return route_piper_command(text, user_id, runner=runner, reply_fn=reply_fn)
 
 
-def run_socket_mode() -> int:
+def run_socket_mode(repo_root: Optional[Path] = None) -> int:
     """Starts the blocking Slack Socket Mode listener daemon."""
+    try:
+        resolve_exit_1_shout_channel(repo_root=repo_root, strict=True)
+    except SlackRoutingConfigError as exc:
+        print(f"[slack_socket_listener] FATAL routing config error: {exc}", file=sys.stderr)
+        return 2
+
     from slack_sdk.socket_mode import SocketModeClient
     from slack_sdk.socket_mode.request import SocketModeRequest
     from slack_sdk.socket_mode.response import SocketModeResponse
@@ -137,7 +225,8 @@ def run_socket_mode() -> int:
         or get_secret("SLACK_BOT_TOKEN")
     )
     if not app_token or not bot_token:
-        return 1
+        print("[slack_socket_listener] FATAL: Missing Slack Socket Mode app/bot token.", file=sys.stderr)
+        return 2
 
     web_client = WebClient(token=bot_token)
     client = SocketModeClient(app_token=app_token, web_client=web_client)

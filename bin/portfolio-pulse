@@ -2,18 +2,72 @@
 # Copyright 2026 Google FDE Systems Authors. All rights reserved.
 """bin/portfolio-pulse · Canonical Morning Wealth Pulse CLI & Launchd Runner."""
 
-import sys
+from __future__ import annotations
+
+import argparse
 from pathlib import Path
+import sys
+from typing import Optional
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
+from net.slack_routing import SlackRoutingConfigError, resolve_slack_channel_from_sources
 from services.portfolio.sync_engine import IndMoneySyncEngine
 
 
-def main():
-    print("[PORTFOLIO-PULSE] Triggering Autonomous 4-Pillar Sync -> #tuli-portfolio-pulse Pipeline...")
-    result = IndMoneySyncEngine().run_autonomous_pulse_pipeline()
+def resolve_portfolio_channel(
+    repo_root: Path,
+    *,
+    explicit_channel: Optional[str] = None,
+    strict: bool = False,
+) -> Optional[str]:
+    """Resolves portfolio Slack channel from explicit arg, repo config, env, or macOS Keychain."""
+    return resolve_slack_channel_from_sources(
+        explicit_channel=explicit_channel,
+        repo_root=repo_root,
+        config_keys=("portfolio_channel_id", "portfolio_channel"),
+        channel_map_keys=("portfolio", "portfolio-pulse"),
+        env_keys=("PORTFOLIO_SLACK_CHANNEL_ID", "PORTFOLIO_SLACK_CHANNEL", "SLACK_WATCHDOG_CHANNEL_ID"),
+        keychain_keys=("PORTFOLIO_SLACK_CHANNEL_ID", "PORTFOLIO_SLACK_CHANNEL", "SLACK_WATCHDOG_CHANNEL_ID"),
+        strict=strict,
+    )
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="portfolio-pulse")
+    parser.add_argument("--repo-root", default=str(REPO_ROOT), help="Repository root for Slack routing config")
+    parser.add_argument("--channel", default=None, help="Explicit Slack channel ID or #name")
+    parser.add_argument(
+        "--require-routing-config",
+        action="store_true",
+        help="Fail closed (Exit 2) if Slack routing config or Keychain channel is missing",
+    )
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
+    root = Path(args.repo_root).resolve()
+    try:
+        channel_label = resolve_portfolio_channel(
+            root,
+            explicit_channel=args.channel,
+            strict=args.require_routing_config,
+        )
+    except SlackRoutingConfigError as exc:
+        print(f"[PORTFOLIO-PULSE] FATAL routing config error: {exc}", file=sys.stderr)
+        return 2
+
+    target_label = channel_label or "keychain/dynamic-slack"
+    print(f"[PORTFOLIO-PULSE] Triggering Autonomous 4-Pillar Sync -> {target_label} Pipeline...")
+    try:
+        result = IndMoneySyncEngine().run_autonomous_pulse_pipeline()
+    except Exception as exc:
+        print(f"[PORTFOLIO-PULSE] FATAL: {exc}", file=sys.stderr)
+        return 2
+
     ok = bool(result.get("slack_ok"))
     msg = str(result.get("slack_msg", ""))
     regime = result.get("regime")
@@ -22,13 +76,13 @@ def main():
         print(
             f"[PORTFOLIO-PULSE] SUCCESS (pillars_synced={pillars_synced}, regime={regime}): {msg}"
         )
-        sys.exit(0)
-    else:
-        pillars_err = result.get("pillars_error")
-        err_detail = f"{msg} (pillars_error={pillars_err})" if pillars_err else msg
-        print(f"[PORTFOLIO-PULSE] ERROR: {err_detail}", file=sys.stderr)
-        sys.exit(1)
+        return 0
+
+    pillars_err = result.get("pillars_error")
+    err_detail = f"{msg} (pillars_error={pillars_err})" if pillars_err else msg
+    print(f"[PORTFOLIO-PULSE] ERROR: {err_detail}", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -21,6 +21,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from unittest.mock import patch
+
 from production.metascuba_alert import MetaScubaAlertReceipt
 from tools.account_pool import (
     AccountProfile,
@@ -30,6 +32,7 @@ from tools.account_pool import (
     pool_activate,
     pool_exhaust,
     pool_status,
+    resolve_account_pool_channel,
     save_pool_state,
 )
 
@@ -49,7 +52,7 @@ class TestAccountPool(unittest.TestCase):
             cl_id=kwargs.get("cl_id", "TEST_CL"),
             service=kwargs.get("service", "tools"),
             exit_code=kwargs.get("exit_code", 1),
-            channel=kwargs.get("channel", "#metascuba-sre-alerts"),
+            channel=kwargs.get("channel") or "C0TESTCHANNEL",
             bot_name="MetaScuba",
             timestamp_utc=kwargs["now_utc"].isoformat(),
             status="SENT",
@@ -176,6 +179,57 @@ class TestAccountPool(unittest.TestCase):
         # 3. activate acct_2 -> Exit 0
         code_act = main(["activate", "--account", "acct_2", "--state-file", str(self.state_file), "--now", t0_str, "--json"])
         self.assertEqual(code_act, 0)
+
+    def test_resolve_account_pool_channel_from_config_and_fail_closed_exit_2(self) -> None:
+        """Resolves channel from .agents/slack_config.json and fails closed (Exit 2) on invalid/corrupt config."""
+        repo_dir = Path(self.tmp_dir.name) / "repo"
+        agents_dir = repo_dir / ".agents"
+        agents_dir.mkdir(parents=True)
+        (agents_dir / "slack_config.json").write_text(
+            json.dumps({"channel_ids": {"account_pool": "C0POOL9999"}}),
+            encoding="utf-8",
+        )
+        t0 = datetime(2026, 11, 29, 12, 0, 0, tzinfo=timezone.utc)
+        res_ok = pool_exhaust(
+            state_file=self.state_file,
+            account_query="acct_1",
+            now_utc=t0,
+            alert_sender=self.mock_alert_sender,
+            repo_root=repo_dir,
+        )
+        self.assertEqual(res_ok.exit_code, 1)
+        self.assertEqual(self.alerts_sent[-1]["channel"], "C0POOL9999")
+
+        # Corrupt JSON routing config -> fail-closed Exit 2
+        (agents_dir / "slack_config.json").write_text("{bad_json", encoding="utf-8")
+        res_corrupt = pool_exhaust(
+            state_file=self.state_file,
+            account_query="acct_2",
+            now_utc=t0,
+            alert_sender=self.mock_alert_sender,
+            repo_root=repo_dir,
+        )
+        self.assertEqual(res_corrupt.exit_code, 2)
+        self.assertIn("INVALID_SLACK_ROUTING_CONFIG", res_corrupt.message)
+
+        # Missing routing config when require_routing_config=True -> fail-closed Exit 2
+        (agents_dir / "slack_config.json").unlink()
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("net.slack_routing.get_secret", return_value=""),
+        ):
+            with self.assertRaises(ValueError):
+                resolve_account_pool_channel(repo_root=repo_dir, strict=True)
+            code_fail = main([
+                "exhaust",
+                "--account", "acct_3",
+                "--state-file", str(self.state_file),
+                "--repo-root", str(repo_dir),
+                "--require-routing-config",
+                "--now", "2026-11-29T12:00:00+00:00",
+                "--json",
+            ])
+            self.assertEqual(code_fail, 2)
 
 
 if __name__ == "__main__":

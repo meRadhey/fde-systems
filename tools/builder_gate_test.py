@@ -34,3 +34,17 @@ def test_changed_files_handles_git_failure() -> None:
     failed = subprocess.CompletedProcess(args=[], returncode=1, stdout="")
     with mock.patch("subprocess.run", return_value=failed):
         assert builder_gate._changed_files() == []
+
+
+def test_run_returns_exit_2_on_subprocess_fatal_error() -> None:
+    with mock.patch(
+        "subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd=["python3", "PRESUBMIT.py"], timeout=120),
+    ):
+        assert builder_gate._run(["python3", "PRESUBMIT.py"]) == 2
+
+    with (
+        mock.patch.object(builder_gate, "_changed_files", return_value=[]),
+        mock.patch.object(builder_gate, "_run", return_value=2),
+    ):
+        assert builder_gate.main() == 2

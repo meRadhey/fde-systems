@@ -2,55 +2,103 @@
 # Copyright 2026 Google FDE Systems Authors. All rights reserved.
 """bin/store-portfolio-slack-token · Securely stores Portfolio Slack credentials in macOS Keychain."""
 
+from __future__ import annotations
+
+import argparse
 import getpass
 import os
+from pathlib import Path
 import subprocess
 import sys
+from typing import Optional
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from net.slack_routing import SlackRoutingConfigError, validate_slack_channel
 
 
-def main() -> int:
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="store-portfolio-slack-token")
+    parser.add_argument(
+        "--kind",
+        choices=("auto", "token", "webhook", "channel"),
+        default="auto",
+        help="Secret kind to store in macOS Keychain",
+    )
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else 2
+
     if sys.stdin.isatty():
-        raw_secret = getpass.getpass(
-            "Enter PORTFOLIO_SLACK_BOT_TOKEN or Webhook URL: "
-        ).strip()
+        prompt = (
+            "Enter PORTFOLIO_SLACK_CHANNEL_ID: "
+            if args.kind == "channel"
+            else "Enter PORTFOLIO_SLACK_BOT_TOKEN or Webhook URL: "
+        )
+        raw_secret = getpass.getpass(prompt).strip()
     else:
         raw_secret = sys.stdin.readline().strip()
 
     if not raw_secret:
         print(
-            "[PORTFOLIO-KEYCHAIN] ERROR: Slack token/webhook cannot be empty.",
+            "[PORTFOLIO-KEYCHAIN] ERROR: Slack token/webhook/channel cannot be empty.",
             file=sys.stderr,
         )
         return 1
 
-    service_name = (
-        "PORTFOLIO_SLACK_WEBHOOK_URL"
-        if raw_secret.startswith("https://")
-        else "PORTFOLIO_SLACK_BOT_TOKEN"
-    )
+    if args.kind == "channel":
+        try:
+            raw_secret = validate_slack_channel(raw_secret, source="stdin")
+        except SlackRoutingConfigError as exc:
+            print(f"[PORTFOLIO-KEYCHAIN] ERROR: {exc}", file=sys.stderr)
+            return 1
+        service_name = "PORTFOLIO_SLACK_CHANNEL_ID"
+    elif args.kind == "webhook" or (args.kind == "auto" and raw_secret.startswith("https://")):
+        if not raw_secret.startswith("https://"):
+            print(
+                "[PORTFOLIO-KEYCHAIN] ERROR: Webhook URL must start with https://.",
+                file=sys.stderr,
+            )
+            return 1
+        service_name = "PORTFOLIO_SLACK_WEBHOOK_URL"
+    else:
+        service_name = "PORTFOLIO_SLACK_BOT_TOKEN"
+
     user = os.environ.get("USER") or getpass.getuser()
-    proc = subprocess.run(
-        [
-            "security",
-            "add-generic-password",
-            "-U",
-            "-a",
-            user,
-            "-s",
-            service_name,
-            "-w",
-            raw_secret,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if proc.returncode != 0:
+    try:
+        proc = subprocess.run(
+            [
+                "security",
+                "add-generic-password",
+                "-U",
+                "-a",
+                user,
+                "-s",
+                service_name,
+                "-w",
+                raw_secret,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
         print(
-            f"[PORTFOLIO-KEYCHAIN] ERROR: Keychain storage failed (exit={proc.returncode}).",
+            f"[PORTFOLIO-KEYCHAIN] FATAL: Keychain command error ({exc}).",
             file=sys.stderr,
         )
-        return 1
+        return 2
+
+    if proc.returncode != 0:
+        print(
+            f"[PORTFOLIO-KEYCHAIN] FATAL: Keychain storage failed (exit={proc.returncode}).",
+            file=sys.stderr,
+        )
+        return 2
 
     print(
         f"[PORTFOLIO-KEYCHAIN] Stored {service_name} in macOS Keychain for user {user}."

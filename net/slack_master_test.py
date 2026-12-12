@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 import pytest
 
 from net import slack_master
-from net.slack_master import ORCHESTRATOR_NAME, SlackMasterClient, SlackMasterError, get_master_tokens
+from net.slack_master import (
+    ORCHESTRATOR_NAME,
+    SlackMasterClient,
+    SlackMasterError,
+    get_master_tokens,
+    resolve_channel_from_config,
+)
+from net.slack_routing import SlackRoutingConfigError, resolve_slack_api_base
 
 
 def test_get_master_tokens_returns_centralized_ssot(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,3 +84,36 @@ def test_missing_token_raises_slack_master_error() -> None:
     client = SlackMasterClient(bot_token="", user_token="", http_post=lambda *_a: {"ok": True})
     with pytest.raises(SlackMasterError, match="SLACK_MASTER_BOT_TOKEN"):
         client.post_message("C12345", "hello")
+
+
+def test_resolve_channel_and_api_base_from_config_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SLACK_API_BASE", raising=False)
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps(
+            {
+                "slack_api_base": "https://slack.example.internal/api/",
+                "channel_ids": {"botmart": "C0BOTMART1"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert resolve_slack_api_base(repo_root=tmp_path) == "https://slack.example.internal/api"
+    assert resolve_channel_from_config("botmart", repo_root=tmp_path) == "C0BOTMART1"
+
+    # Non-HTTPS API endpoint must fail closed
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"slack_api_base": "http://insecure.slack.local/api"}),
+        encoding="utf-8",
+    )
+    with pytest.raises(SlackRoutingConfigError, match="Invalid Slack API base"):
+        resolve_slack_api_base(repo_root=tmp_path)
+
+    # Missing routing config for key fails closed
+    (agents_dir / "slack_config.json").unlink()
+    monkeypatch.setattr("net.slack_routing.get_secret", lambda _k: "")
+    with pytest.raises(SlackMasterError, match="Missing Slack channel routing"):
+        resolve_channel_from_config("botmart", repo_root=tmp_path)
