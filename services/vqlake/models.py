@@ -1,14 +1,34 @@
-from decimal import Decimal
-from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field, field_validator, model_validator
+from decimal import Decimal, InvalidOperation
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def _coerce_decimal_strict(value: Any) -> Decimal:
+    """Explicit coercion boundary for monetary Decimal fields (rejects bool/invalid types)."""
+    if isinstance(value, bool):
+        raise ValueError("Boolean value is not valid for Decimal monetary field")
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, (int, str)) or type(value).__name__ == "float":
+        try:
+            return Decimal(str(value).strip())
+        except (InvalidOperation, ValueError) as exc:
+            raise ValueError(f"Invalid Decimal value: {value!r}") from exc
+    raise ValueError(f"Unsupported type for Decimal monetary field: {type(value).__name__}")
+
 
 class LedgerEntry(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     account_id: str = Field(..., min_length=1)
     entry_type: str = Field(..., pattern="^(DEBIT|CREDIT)$")
     amount_paisa: int = Field(..., gt=0)
     currency: str = Field(default="INR")
 
+
 class TransactionPayload(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     transaction_id: str = Field(..., min_length=1)
     description: str = Field(..., min_length=1)
     entries: List[LedgerEntry] = Field(..., min_length=2)
@@ -22,7 +42,10 @@ class TransactionPayload(BaseModel):
             raise ValueError(f"Double-entry imbalance: total debits ({total_debit}) != total credits ({total_credit})")
         return v
 
+
 class OutboxEvent(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     event_id: str = Field(..., min_length=1)
     aggregate_type: str = Field(..., min_length=1)
     aggregate_id: str = Field(..., min_length=1)
@@ -31,17 +54,46 @@ class OutboxEvent(BaseModel):
     retry_count: int = Field(default=0, ge=0)
     error_message: Optional[str] = None
 
+
+class SyncOutboxRecord(BaseModel):
+    """Three-way sync outbox state across SQLite SSOT -> Slack -> Zoho Books."""
+
+    model_config = ConfigDict(strict=True)
+
+    outbox_id: str = Field(..., min_length=1)
+    order_id: str = Field(..., min_length=1)
+    target_system: str = Field(..., pattern="^(SQLITE|SLACK|ZOHO_BOOKS)$")
+    payload_json: str = Field(..., min_length=2)
+    status: str = Field(default="PENDING", pattern="^(PENDING|SYNCED|HELD|FAILED|DLQ)$")
+    retry_count: int = Field(default=0, ge=0)
+    error_message: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
+
+
 class ZohoInvoiceItem(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     item_id: str = Field(..., min_length=1)
     name: str = Field(..., min_length=1)
     description: Optional[str] = None
     quantity: int = Field(..., gt=0)
-    rate: Decimal = Field(..., gt=0)
-    amount: Decimal = Field(..., gt=0)
+    rate: Decimal = Field(..., ge=0)
+    amount: Decimal = Field(..., ge=0)
     discount: Optional[Decimal] = Decimal("0.00")
     discount_amount: Optional[Decimal] = Decimal("0.00")
 
+    @field_validator("rate", "amount", "discount", "discount_amount", mode="before")
+    @classmethod
+    def coerce_decimal_fields(cls, v: Any) -> Optional[Decimal]:
+        if v is None:
+            return None
+        return _coerce_decimal_strict(v)
+
+
 class ZohoInvoice(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     invoice_id: str = Field(..., min_length=1)
     invoice_number: str = Field(..., min_length=1)
     customer_name: str = Field(..., min_length=1)
@@ -53,25 +105,35 @@ class ZohoInvoice(BaseModel):
     is_discount_before_tax: Optional[bool] = True
     line_items: List[ZohoInvoiceItem] = Field(..., min_length=1)
 
+    @field_validator("total", "balance", "discount", mode="before")
+    @classmethod
+    def coerce_decimal_fields(cls, v: Any) -> Optional[Decimal]:
+        if v is None:
+            return None
+        return _coerce_decimal_strict(v)
+
 
 class OrderLineItemRecord(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     name: str = Field(..., min_length=1)
     quantity: int = Field(..., gt=0)
-    rate_paisa: int = Field(..., gt=0)
-    amount_paisa: int = Field(..., gt=0)
+    rate_paisa: int = Field(..., ge=0)
+    amount_paisa: int = Field(..., ge=0)
 
-    @field_validator("amount_paisa")
-    @classmethod
-    def validate_line_math(cls, v: int, info) -> int:
-        data = info.data
-        if "quantity" in data and "rate_paisa" in data:
-            expected = data["quantity"] * data["rate_paisa"]
-            if v != expected:
-                raise ValueError(f"Line item math mismatch: {data['quantity']} * {data['rate_paisa']} != {v}")
-        return v
+    @model_validator(mode="after")
+    def validate_line_math(self) -> "OrderLineItemRecord":
+        expected = self.quantity * self.rate_paisa
+        if self.amount_paisa != expected:
+            raise ValueError(
+                f"Line item math mismatch: {self.quantity} * {self.rate_paisa} != {self.amount_paisa}"
+            )
+        return self
 
 
 class CustomerProfile(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     phone: str = Field(..., pattern=r"^[6-9]\d{9}$")
     customer_name: str = Field(..., min_length=1)
     aliases: List[str] = Field(default_factory=list)
@@ -88,6 +150,8 @@ class CustomerProfile(BaseModel):
 
 
 class WhatsAppOrderRecord(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     order_id: str = Field(..., min_length=1)
     sender: str = Field(default="Operator")
     timestamp_str: str = Field(default="")
@@ -98,8 +162,9 @@ class WhatsAppOrderRecord(BaseModel):
     email: Optional[str] = None
     address: str = Field(..., min_length=1)
     pincode: Optional[str] = None
-    goods_amount_paisa: int = Field(..., gt=0)
+    goods_amount_paisa: int = Field(..., ge=0)
     courier_amount_paisa: int = Field(default=0, ge=0)
+    previous_pending_paisa: int = Field(default=0, ge=0)
     discount_amount_paisa: int = Field(default=0, ge=0)
     total_amount_paisa: int = Field(..., gt=0)
     payment_mode: str = Field(..., pattern="^(PREPAID|COD)$")
@@ -114,7 +179,10 @@ class WhatsAppOrderRecord(BaseModel):
     zoho_invoice_id: Optional[str] = None
     zoho_invoice_number: Optional[str] = None
     reconciliation_id: Optional[str] = None
-    courier_partner: str = Field(default="UNKNOWN", pattern="^(UNKNOWN|DTDC|TRACKON)$")
+    courier_partner: str = Field(
+        default="UNKNOWN",
+        pattern="^(UNKNOWN|DTDC|DTDC_AIR|TRACKON|PORTER|SHIPMOZO|DELHIVERY)$",
+    )
     awb_number: Optional[str] = None
     shipment_status: str = Field(
         default="PENDING_DISPATCH",
@@ -126,22 +194,24 @@ class WhatsAppOrderRecord(BaseModel):
         default="NOT_APPLICABLE",
         pattern="^(NOT_APPLICABLE|PENDING|PARTIAL_REMITTED|REMITTED|RTO_RETURNED|LOST)$",
     )
-
-    @field_validator("total_amount_paisa")
-    @classmethod
-    def validate_total_math(cls, v: int, info) -> int:
-        data = info.data
-        if "goods_amount_paisa" in data and "courier_amount_paisa" in data:
-            discount = data.get("discount_amount_paisa", 0)
-            expected = data["goods_amount_paisa"] + data["courier_amount_paisa"] - discount
-            if v != expected:
-                raise ValueError(f"Order total math mismatch: goods ({data['goods_amount_paisa']}) + courier ({data['courier_amount_paisa']}) - discount ({discount}) != {v}")
-        return v
-
-
+    landmark: Optional[str] = None
+    delivery_instructions: Optional[str] = None
+    sync_outbox: str = Field(default="PENDING", pattern="^(PENDING|SYNCED|HELD|FAILED|DLQ)$")
 
     @model_validator(mode="after")
-    def validate_payment_bounds(self) -> "WhatsAppOrderRecord":
+    def validate_total_math_and_payment_bounds(self) -> "WhatsAppOrderRecord":
+        expected = (
+            self.goods_amount_paisa
+            + self.courier_amount_paisa
+            + self.previous_pending_paisa
+            - self.discount_amount_paisa
+        )
+        if self.total_amount_paisa != expected:
+            raise ValueError(
+                f"Order total math mismatch: goods ({self.goods_amount_paisa}) + "
+                f"courier ({self.courier_amount_paisa}) + previous_pending ({self.previous_pending_paisa}) - "
+                f"discount ({self.discount_amount_paisa}) != {self.total_amount_paisa}"
+            )
         if not (0 <= self.advance_amount_paisa <= self.total_amount_paisa):
             raise ValueError(
                 f"advance_amount_paisa ({self.advance_amount_paisa}) must be between 0 and total_amount_paisa ({self.total_amount_paisa})"
@@ -158,6 +228,8 @@ class WhatsAppOrderRecord(BaseModel):
 
 
 class BankTransaction(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     transaction_id: str = Field(..., min_length=1)
     bank_account: str = Field(..., min_length=1)
     date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
@@ -166,9 +238,12 @@ class BankTransaction(BaseModel):
     reference_number: Optional[str] = None
     description: Optional[str] = None
     status: str = Field(default="UNMATCHED", pattern="^(UNMATCHED|MATCHED|RECONCILED)$")
+    occurred_at: Optional[str] = None
 
 
 class ReconciliationMatch(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     order_id: str = Field(..., min_length=1)
     transaction_id: str = Field(..., min_length=1)
     customer_name: str = Field(..., min_length=1)
@@ -180,6 +255,8 @@ class ReconciliationMatch(BaseModel):
 
 
 class ReconciliationReport(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     total_orders_audited: int = Field(default=0, ge=0)
     confirmed_matches: List[ReconciliationMatch] = Field(default_factory=list)
     ambiguous_matches: List[ReconciliationMatch] = Field(default_factory=list)
@@ -189,6 +266,8 @@ class ReconciliationReport(BaseModel):
 
 
 class UPIPaymentSlip(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     upi_app: str = Field(default="Unknown")
     amount_paisa: int = Field(default=0, ge=0)
     utr: Optional[str] = None
@@ -200,6 +279,8 @@ class UPIPaymentSlip(BaseModel):
 
 
 class CreditVerificationResult(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     credit_confirmed: bool = Field(default=False)
     matched_transaction_id: Optional[str] = None
     bank_account: Optional[str] = None
@@ -210,6 +291,8 @@ class CreditVerificationResult(BaseModel):
 
 
 class ParcelDispatchPhoto(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     photo_sha256: str = Field(..., min_length=1)
     group_name: str = Field(default="VISHAL COURIER")
     capture_stage: str = Field(..., pattern="^(PRE_BOOKING_LABEL|POST_BOOKING_STICKER)$")
@@ -226,6 +309,8 @@ class ParcelDispatchPhoto(BaseModel):
 
 
 class CourierSheetEntry(BaseModel):
+    model_config = ConfigDict(strict=True)
+
     awb_number: str = Field(..., min_length=1)
     dispatch_date: Optional[str] = None
     courier_partner: Optional[str] = None
@@ -239,4 +324,3 @@ class CourierSheetEntry(BaseModel):
     source_sha256: str = Field(..., min_length=1)
     matched_order_id: Optional[str] = None
     ingested_at: str = Field(...)
-

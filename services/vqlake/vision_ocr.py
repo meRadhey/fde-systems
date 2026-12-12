@@ -9,6 +9,7 @@ Non-blocking invariant: Never halts order creation if screenshot is absent or un
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import json
 import logging
@@ -18,7 +19,7 @@ import re
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 logger = logging.getLogger("vqlake.vision_ocr")
 
@@ -120,6 +121,7 @@ class UPIPaymentExtractor:
     ]
 
     UPI_APP_SIGNATURES = {
+        "PayZapp": ["payzapp", "hdfc payzapp", "zapp"],
         "Google Pay": ["google pay", "gpay", "cicagod"],
         "PhonePe": ["phonepe", "ybl", "ibl"],
         "Paytm": ["paytm", "paytm payments bank"],
@@ -137,7 +139,10 @@ class UPIPaymentExtractor:
         """Determines if OCR text represents a valid UPI payment receipt screenshot."""
         full_text = " ".join(lines).lower()
         has_success = any(w in full_text for w in ["successful", "paid", "completed", "transferred", "payment of", "received", "credited"])
-        has_upi_marker = any(w in full_text for w in ["upi", "utr", "google pay", "phonepe", "paytm", "cred", "ref no", "txn id"])
+        has_upi_marker = any(
+            w in full_text
+            for w in ["upi", "utr", "google pay", "phonepe", "paytm", "cred", "payzapp", "zapp", "ref no", "txn id"]
+        )
         return has_success and has_upi_marker
 
     @classmethod
@@ -197,11 +202,18 @@ class UPIPaymentExtractor:
 
         # 4. Extract Timestamp
         time_str = None
-        date_pattern = re.compile(r"\b([0-9]{1,2}\s+[A-Za-z]{3}(?:\s+[0-9]{4})?[\,\s]+[0-9]{1,2}:[0-9]{2}(?:\s*[AaPp][Mm])?)\b")
-        for line in lines:
-            m = date_pattern.search(line)
-            if m:
-                time_str = m.group(1).strip()
+        date_patterns = [
+            re.compile(r"\b([0-9]{1,2}\s+[A-Za-z]{3}(?:\s+[0-9]{4})?[\,\s]+[0-9]{1,2}:[0-9]{2}(?:\s*[AaPp][Mm])?)\b"),
+            re.compile(r"\b([0-9]{4}-[0-9]{2}-[0-9]{2}[T\s][0-9]{2}:[0-9]{2}(?::[0-9]{2})?Z?)\b"),
+            re.compile(r"\b([0-9]{1,2}/[0-9]{1,2}/[0-9]{4}[\,\s]+[0-9]{1,2}:[0-9]{2}(?:\s*[AaPp][Mm])?)\b"),
+        ]
+        for date_pattern in date_patterns:
+            for line in lines:
+                m = date_pattern.search(line)
+                if m:
+                    time_str = m.group(1).strip()
+                    break
+            if time_str:
                 break
 
         return UPIPaymentSlip(
@@ -340,6 +352,157 @@ class RealtimeBankCreditAuditor:
             rejection_reason="PENDING_SETTLEMENT",
             notes=f"Credit pending settlement in bank feed for UTR: {mask_utr(slip.utr) if slip.utr else 'N/A'} (Amount: ₹{Decimal(slip.amount_paisa) / Decimal(100):.2f})",
         )
+
+    @classmethod
+    def verify_multi_slip_credit(
+        cls,
+        slips: Sequence[UPIPaymentSlip],
+        store: SSOTStore,
+        order_id: Optional[str] = None,
+        expected_paisa: Optional[int] = None,
+        window_minutes: int = 30,
+    ) -> CreditVerificationResult:
+        """Verifies a group of UPI payment slips within a 30-min window against SSOT bank credits.
+
+        Fails closed on UTR replay, intra-group duplicate UTR, >30m window spread, or amount mismatch.
+        """
+        if not slips:
+            return CreditVerificationResult(
+                credit_confirmed=False,
+                rejection_reason="NO_PAYMENT_SLIP",
+                notes="No payment slips provided",
+            )
+
+        seen_utrs: set[str] = set()
+        parsed_times: List[datetime] = []
+        total_paisa = 0
+        matched_tx_ids: List[str] = []
+        matched_bank: Optional[str] = None
+        matched_date: Optional[str] = None
+
+        for slip in slips:
+            if slip.utr:
+                if slip.utr in seen_utrs:
+                    return CreditVerificationResult(
+                        credit_confirmed=False,
+                        amount_paisa=total_paisa,
+                        rejection_reason="DUPLICATE_UTR_IN_GROUP",
+                        notes=f"Duplicate UTR {mask_utr(slip.utr)} within slip group",
+                    )
+                seen_utrs.add(slip.utr)
+
+            parsed_ts = parse_slip_timestamp(slip.timestamp_str)
+            if parsed_ts is not None:
+                parsed_times.append(parsed_ts)
+
+            single_res = cls.verify_credit(slip, store=store, order_id=order_id)
+            if single_res.rejection_reason in ("UTR_ALREADY_CLAIMED", "AMBIGUOUS_AMOUNT_COLLISION"):
+                return single_res
+            if single_res.credit_confirmed and single_res.matched_transaction_id:
+                matched_tx_ids.append(single_res.matched_transaction_id)
+                matched_bank = matched_bank or single_res.bank_account
+                matched_date = matched_date or single_res.credit_date
+
+            total_paisa += slip.amount_paisa
+
+        if len(parsed_times) >= 2:
+            span = max(parsed_times) - min(parsed_times)
+            if span > timedelta(minutes=window_minutes):
+                return CreditVerificationResult(
+                    credit_confirmed=False,
+                    amount_paisa=total_paisa,
+                    rejection_reason="OUTSIDE_30M_WINDOW",
+                    notes=f"Multi-slip span ({int(span.total_seconds() // 60)}m) exceeds {window_minutes}m window",
+                )
+
+        if expected_paisa is not None and total_paisa != expected_paisa:
+            return CreditVerificationResult(
+                credit_confirmed=False,
+                amount_paisa=total_paisa,
+                rejection_reason="AMOUNT_MISMATCH",
+                notes=f"Multi-slip sum {total_paisa} != expected {expected_paisa}",
+            )
+
+        if len(matched_tx_ids) == len(slips):
+            return CreditVerificationResult(
+                credit_confirmed=True,
+                matched_transaction_id=",".join(matched_tx_ids),
+                bank_account=matched_bank,
+                credit_date=matched_date,
+                amount_paisa=total_paisa,
+                notes=f"Confirmed {len(slips)}-slip UPI group within {window_minutes}m window (₹{Decimal(total_paisa) / Decimal(100):.2f})",
+            )
+
+        return CreditVerificationResult(
+            credit_confirmed=False,
+            amount_paisa=total_paisa,
+            rejection_reason="PENDING_SETTLEMENT",
+            notes=f"Multi-slip group total ₹{Decimal(total_paisa) / Decimal(100):.2f} awaiting settlement",
+        )
+
+
+def parse_slip_timestamp(ts_str: Optional[str]) -> Optional[datetime]:
+    """Parses UPI slip / bank ISO timestamp strings deterministically."""
+    if not ts_str:
+        return None
+    raw = ts_str.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        pass
+
+    clean = re.sub(r"\s+", " ", ts_str.replace(",", " ")).strip()
+    for fmt in (
+        "%d %b %Y %I:%M %p",
+        "%d %b %Y %H:%M",
+        "%d %B %Y %I:%M %p",
+        "%d/%m/%Y %I:%M %p",
+        "%d/%m/%Y %H:%M",
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+    ):
+        try:
+            return datetime.strptime(clean, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
+def group_slips_within_window(
+    slips: Sequence[UPIPaymentSlip],
+    window_minutes: int = 30,
+) -> List[List[UPIPaymentSlip]]:
+    """Clusters UPI payment slips into consecutive groups within `window_minutes`."""
+    if not slips:
+        return []
+    keyed = [(parse_slip_timestamp(s.timestamp_str), idx, s) for idx, s in enumerate(slips)]
+    keyed.sort(key=lambda item: (item[0] or datetime.min.replace(tzinfo=timezone.utc), item[1]))
+
+    groups: List[List[UPIPaymentSlip]] = []
+    cur_group: List[UPIPaymentSlip] = []
+    anchor_dt: Optional[datetime] = None
+
+    for dt, _, slip in keyed:
+        if not cur_group:
+            cur_group = [slip]
+            anchor_dt = dt
+            continue
+        if dt is not None and anchor_dt is not None and (dt - anchor_dt) <= timedelta(minutes=window_minutes):
+            cur_group.append(slip)
+        elif dt is None and anchor_dt is None:
+            cur_group.append(slip)
+        else:
+            groups.append(cur_group)
+            cur_group = [slip]
+            anchor_dt = dt
+    if cur_group:
+        groups.append(cur_group)
+    return groups
 
 
 def inspect_payment_screenshot(

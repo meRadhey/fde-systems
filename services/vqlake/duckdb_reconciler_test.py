@@ -314,5 +314,169 @@ class TestDuckDBReconciler(unittest.TestCase):
         finally:
             slack_circuit_breaker.reset()
 
+    def test_zapp_to_payzapp_matching_within_duckdb(self) -> None:
+        item = OrderLineItemRecord(name="Deca", quantity=1, rate_paisa=230000, amount_paisa=230000)
+        order = WhatsAppOrderRecord(
+            order_id="ord_zapp_01",
+            customer_name="Karan Mehta",
+            phone="9876543210",
+            raw_text="Order Karan deca-2300 Total 2300 Zapp",
+            normalized_text="Order\nKaran Mehta",
+            address="Delhi 110017",
+            pincode="110017",
+            goods_amount_paisa=230000,
+            total_amount_paisa=230000,
+            payment_mode="PREPAID",
+            paid_to="Zapp",
+            status="INVOICE_BUILT",
+            line_items=[item],
+        )
+        self.store.save_order(order)
+        self.store.save_bank_transaction(BankTransaction(
+            transaction_id="TX_PAYZAPP_ZAPP_01",
+            bank_account="PayZapp",
+            date="2026-11-26",
+            amount_paisa=230000,
+            transaction_type="CREDIT",
+            description="UPI INWARD",
+            occurred_at="2026-11-26T10:15:00Z",
+        ))
+        report = self.reconciler.audit_reconciliation()
+        self.assertEqual(len(report.confirmed_matches), 1)
+        self.assertEqual(report.confirmed_matches[0].order_id, "ord_zapp_01")
+        self.assertEqual(report.confirmed_matches[0].transaction_id, "TX_PAYZAPP_ZAPP_01")
+
+    def test_multi_slip_upi_30m_window_sums(self) -> None:
+        """Tests 2000+100=2100, 2000+1850=3850, and 2000+2000+1350=5350 within 30m window."""
+        cases = [
+            ("ord_ms_2100", "Customer A", "9876543211", 210000, [
+                ("TX_MS_1A", 200000, "2026-11-26T10:00:00Z"),
+                ("TX_MS_1B", 10000, "2026-11-26T10:25:00Z"),
+            ]),
+            ("ord_ms_3850", "Customer B", "9876543212", 385000, [
+                ("TX_MS_2A", 200000, "2026-11-26T12:00:00Z"),
+                ("TX_MS_2B", 185000, "2026-11-26T12:20:00Z"),
+            ]),
+            ("ord_ms_5350", "Customer C", "9876543213", 535000, [
+                ("TX_MS_3A", 200000, "2026-11-26T14:00:00Z"),
+                ("TX_MS_3B", 200000, "2026-11-26T14:10:00Z"),
+                ("TX_MS_3C", 135000, "2026-11-26T14:28:00Z"),
+            ]),
+        ]
+        for oid, cname, phone, tot_paisa, txs in cases:
+            with self.subTest(order_id=oid):
+                store = SSOTStore(db_path=Path(self.tmpdir.name) / f"{oid}.db")
+                rec = DuckDBReconciler(store)
+                store.save_order(WhatsAppOrderRecord(
+                    order_id=oid,
+                    customer_name=cname,
+                    phone=phone,
+                    raw_text=f"Order {cname}",
+                    normalized_text=f"Order\n{cname}",
+                    address="Delhi 110020",
+                    pincode="110020",
+                    goods_amount_paisa=tot_paisa,
+                    total_amount_paisa=tot_paisa,
+                    payment_mode="PREPAID",
+                    paid_to="Zapp",
+                    status="INVOICE_BUILT",
+                    line_items=[OrderLineItemRecord(name="Goods", quantity=1, rate_paisa=tot_paisa, amount_paisa=tot_paisa)],
+                ))
+                for tx_id, amt, ts_iso in txs:
+                    store.save_bank_transaction(BankTransaction(
+                        transaction_id=tx_id,
+                        bank_account="PayZapp",
+                        date="2026-11-26",
+                        amount_paisa=amt,
+                        transaction_type="CREDIT",
+                        description="UPI SPLIT CREDIT",
+                        occurred_at=ts_iso,
+                    ))
+
+                report = rec.audit_reconciliation()
+                self.assertEqual(len(report.confirmed_matches), len(txs))
+                self.assertEqual(report.total_reconciled_paisa, tot_paisa)
+
+                with patch.object(rec, "_post_slack_thread_reply", return_value=True):
+                    exec_res = rec.execute_reconciliation(report, notify_slack=False)
+                self.assertEqual(len(exec_res), len(txs))
+                updated = store.get_order(oid)
+                self.assertEqual(updated.status, "RECONCILED")
+                self.assertEqual(updated.paid_amount_paisa, tot_paisa)
+
+    def test_negative_multi_slip_outside_30m_window_not_grouped(self) -> None:
+        """Credits > 30 minutes apart without phone/name/UTR must NOT be grouped."""
+        self.store.save_order(WhatsAppOrderRecord(
+            order_id="ord_ms_expired",
+            customer_name="Late Customer",
+            phone="9876543214",
+            raw_text="Order Late",
+            normalized_text="Order\nLate",
+            address="Delhi 110020",
+            pincode="110020",
+            goods_amount_paisa=210000,
+            total_amount_paisa=210000,
+            payment_mode="PREPAID",
+            paid_to="PayZapp",
+            status="INVOICE_BUILT",
+            line_items=[OrderLineItemRecord(name="Goods", quantity=1, rate_paisa=210000, amount_paisa=210000)],
+        ))
+        self.store.save_bank_transaction(BankTransaction(
+            transaction_id="TX_LATE_A",
+            bank_account="PayZapp",
+            date="2026-11-26",
+            amount_paisa=200000,
+            transaction_type="CREDIT",
+            description="UPI SPLIT",
+            occurred_at="2026-11-26T10:00:00Z",
+        ))
+        self.store.save_bank_transaction(BankTransaction(
+            transaction_id="TX_LATE_B",
+            bank_account="PayZapp",
+            date="2026-11-26",
+            amount_paisa=10000,
+            transaction_type="CREDIT",
+            description="UPI SPLIT",
+            occurred_at="2026-11-26T10:45:00Z",
+        ))
+        report = self.reconciler.audit_reconciliation()
+        self.assertEqual(len(report.confirmed_matches), 0)
+        self.assertIn("ord_ms_expired", report.unmatched_orders)
+
+    def test_negative_utr_replay_rejected_in_multi_slip_ocr_group(self) -> None:
+        from services.vqlake.models import UPIPaymentSlip
+        from services.vqlake.vision_ocr import RealtimeBankCreditAuditor
+
+        self.store.save_order(WhatsAppOrderRecord(
+            order_id="ord_claimed_orig",
+            customer_name="Orig",
+            phone="9876543215",
+            raw_text="Order Orig",
+            normalized_text="Order\nOrig",
+            address="Delhi 110020",
+            pincode="110020",
+            goods_amount_paisa=200000,
+            total_amount_paisa=200000,
+            payment_mode="PREPAID",
+            line_items=[OrderLineItemRecord(name="Goods", quantity=1, rate_paisa=200000, amount_paisa=200000)],
+        ))
+        self.store.save_bank_transaction(BankTransaction(
+            transaction_id="TX_CLAIMED_01",
+            bank_account="PayZapp",
+            date="2026-11-26",
+            amount_paisa=200000,
+            reference_number="UPI/555566667777",
+            status="UNMATCHED",
+        ))
+        self.assertTrue(self.store.claim_bank_transaction("TX_CLAIMED_01", "ord_claimed_orig"))
+
+        slips = [
+            UPIPaymentSlip(upi_app="PayZapp", amount_paisa=200000, utr="555566667777", timestamp_str="26 Nov 2026, 10:00 AM"),
+            UPIPaymentSlip(upi_app="PayZapp", amount_paisa=10000, utr="555566667788", timestamp_str="26 Nov 2026, 10:15 AM"),
+        ]
+        res = RealtimeBankCreditAuditor.verify_multi_slip_credit(slips, store=self.store, order_id="ord_new_replay")
+        self.assertFalse(res.credit_confirmed)
+        self.assertEqual(res.rejection_reason, "UTR_ALREADY_CLAIMED")
+
 if __name__ == "__main__":
     unittest.main()

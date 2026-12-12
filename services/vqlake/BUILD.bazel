@@ -421,3 +421,25 @@ py_test(
         ":ssot_store",
     ],
 )
+
+py_test(
+    name = "models_v2_test",
+    srcs = ["models_v2_test.py"],
+    deps = [
+        ":models",
+        ":ssot_store",
+    ],
+)
+
+py_test(
+    name = "whatsapp_normalizer_eval_test",
+    srcs = ["whatsapp_normalizer_eval_test.py"],
+    deps = [
+        ":models",
+        ":sku_resolver",
+        ":ssot_store",
+        ":vision_ocr",
+        ":whatsapp_daemon",
+        ":zoho_invoice_engine",
+    ],
+)

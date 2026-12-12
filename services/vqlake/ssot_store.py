@@ -29,8 +29,10 @@ from services.vqlake.models import (
     OrderLineItemRecord,
     ParcelDispatchPhoto,
     ReconciliationMatch,
+    SyncOutboxRecord,
     WhatsAppOrderRecord,
 )
+import uuid
 
 logger = logging.getLogger("vqlake.ssot_store")
 
@@ -102,8 +104,9 @@ class SSOTStore:
                         email TEXT,
                         address TEXT NOT NULL,
                         pincode TEXT,
-                        goods_amount_paisa INTEGER NOT NULL CHECK(goods_amount_paisa > 0),
+                        goods_amount_paisa INTEGER NOT NULL CHECK(goods_amount_paisa >= 0),
                         courier_amount_paisa INTEGER NOT NULL DEFAULT 0 CHECK(courier_amount_paisa >= 0),
+                        previous_pending_paisa INTEGER NOT NULL DEFAULT 0 CHECK(previous_pending_paisa >= 0),
                         discount_amount_paisa INTEGER NOT NULL DEFAULT 0 CHECK(discount_amount_paisa >= 0),
                         total_amount_paisa INTEGER NOT NULL CHECK(total_amount_paisa > 0),
                         payment_mode TEXT NOT NULL CHECK(payment_mode IN ('PREPAID', 'COD')),
@@ -111,6 +114,9 @@ class SSOTStore:
                         paid_amount_paisa INTEGER NOT NULL DEFAULT 0 CHECK(paid_amount_paisa >= 0),
                         paid_to TEXT,
                         courier_type TEXT,
+                        landmark TEXT,
+                        delivery_instructions TEXT,
+                        sync_outbox TEXT NOT NULL DEFAULT 'PENDING',
                         status TEXT NOT NULL DEFAULT 'INGESTED' CHECK(status IN ('INGESTED', 'POSTED_SLACK', 'HELD', 'INVOICE_BUILT', 'RECONCILED', 'FAILED')),
                         slack_ts TEXT,
                         slack_channel TEXT,
@@ -128,8 +134,8 @@ class SSOTStore:
                         order_id TEXT NOT NULL,
                         name TEXT NOT NULL,
                         quantity INTEGER NOT NULL CHECK(quantity > 0),
-                        rate_paisa INTEGER NOT NULL CHECK(rate_paisa > 0),
-                        amount_paisa INTEGER NOT NULL CHECK(amount_paisa > 0),
+                        rate_paisa INTEGER NOT NULL CHECK(rate_paisa >= 0),
+                        amount_paisa INTEGER NOT NULL CHECK(amount_paisa >= 0),
                         FOREIGN KEY(order_id) REFERENCES orders(order_id) ON DELETE CASCADE
                     );
                 """)
@@ -145,6 +151,7 @@ class SSOTStore:
                         description TEXT,
                         status TEXT NOT NULL DEFAULT 'UNMATCHED' CHECK(status IN ('UNMATCHED', 'MATCHED', 'RECONCILED')),
                         matched_order_id TEXT,
+                        occurred_at TEXT,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                         FOREIGN KEY(matched_order_id) REFERENCES orders(order_id)
                     );
@@ -249,6 +256,99 @@ class SSOTStore:
                     conn.execute("ALTER TABLE orders ADD COLUMN cod_remittance_status TEXT NOT NULL DEFAULT 'NOT_APPLICABLE';")
                 except sqlite3.OperationalError:
                     pass
+                order_cols = {str(c["name"]) for c in conn.execute("PRAGMA table_info(orders);").fetchall()}
+                for col_name, col_ddl in (
+                    ("previous_pending_paisa", "INTEGER NOT NULL DEFAULT 0"),
+                    ("landmark", "TEXT"),
+                    ("delivery_instructions", "TEXT"),
+                    ("sync_outbox", "TEXT NOT NULL DEFAULT 'PENDING'"),
+                ):
+                    if col_name not in order_cols:
+                        conn.execute(f"ALTER TABLE orders ADD COLUMN {col_name} {col_ddl};")
+
+                bank_cols = {str(c["name"]) for c in conn.execute("PRAGMA table_info(bank_transactions);").fetchall()}
+                if "occurred_at" not in bank_cols:
+                    conn.execute("ALTER TABLE bank_transactions ADD COLUMN occurred_at TEXT;")
+
+                # Idempotent legacy constraint migration (allows HELD status, 0-paisa goods/items)
+                ord_ddl_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='orders';"
+                ).fetchone()
+                ord_ddl = str(ord_ddl_row["sql"] or "") if ord_ddl_row else ""
+                if ord_ddl and ("'HELD'" not in ord_ddl or "goods_amount_paisa > 0" in ord_ddl):
+                    cols_info = conn.execute("PRAGMA table_info(orders);").fetchall()
+                    existing_cols = [str(c["name"]) for c in cols_info]
+                    new_col_defs = []
+                    for c in cols_info:
+                        cname = str(c["name"])
+                        ctype = str(c["type"] or "TEXT")
+                        dflt = f" DEFAULT {c['dflt_value']}" if c["dflt_value"] is not None else ""
+                        notnull = " NOT NULL" if c["notnull"] else ""
+                        if cname == "order_id":
+                            new_col_defs.append("order_id TEXT PRIMARY KEY")
+                        elif cname == "goods_amount_paisa":
+                            new_col_defs.append("goods_amount_paisa INTEGER NOT NULL CHECK(goods_amount_paisa >= 0)")
+                        elif cname == "status":
+                            new_col_defs.append(
+                                "status TEXT NOT NULL DEFAULT 'INGESTED' CHECK(status IN ('INGESTED', 'POSTED_SLACK', 'HELD', 'INVOICE_BUILT', 'RECONCILED', 'FAILED'))"
+                            )
+                        else:
+                            new_col_defs.append(f"{cname} {ctype}{notnull}{dflt}")
+                    cols_csv = ", ".join(existing_cols)
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    conn.execute(f"CREATE TABLE orders_v2_mig ({', '.join(new_col_defs)});")
+                    conn.execute(f"INSERT INTO orders_v2_mig ({cols_csv}) SELECT {cols_csv} FROM orders;")
+                    conn.execute("ALTER TABLE orders RENAME TO orders_legacy_mig;")
+                    conn.execute("ALTER TABLE orders_v2_mig RENAME TO orders;")
+                    conn.execute("DROP TABLE orders_legacy_mig;")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_phone ON orders(phone);")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_slack_ts ON orders(slack_ts);")
+                    conn.execute("PRAGMA foreign_keys = ON;")
+
+                li_ddl_row = conn.execute(
+                    "SELECT sql FROM sqlite_master WHERE type='table' AND name='order_line_items';"
+                ).fetchone()
+                li_ddl = str(li_ddl_row["sql"] or "") if li_ddl_row else ""
+                if li_ddl and ("rate_paisa > 0" in li_ddl or "amount_paisa > 0" in li_ddl):
+                    conn.execute("PRAGMA foreign_keys = OFF;")
+                    conn.execute("""
+                        CREATE TABLE order_line_items_v2_mig (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            order_id TEXT NOT NULL,
+                            name TEXT NOT NULL,
+                            quantity INTEGER NOT NULL CHECK(quantity > 0),
+                            rate_paisa INTEGER NOT NULL CHECK(rate_paisa >= 0),
+                            amount_paisa INTEGER NOT NULL CHECK(amount_paisa >= 0),
+                            FOREIGN KEY(order_id) REFERENCES orders(order_id) ON DELETE CASCADE
+                        );
+                    """)
+                    conn.execute("""
+                        INSERT INTO order_line_items_v2_mig (id, order_id, name, quantity, rate_paisa, amount_paisa)
+                        SELECT id, order_id, name, quantity, rate_paisa, amount_paisa FROM order_line_items;
+                    """)
+                    conn.execute("ALTER TABLE order_line_items RENAME TO order_line_items_legacy_mig;")
+                    conn.execute("ALTER TABLE order_line_items_v2_mig RENAME TO order_line_items;")
+                    conn.execute("DROP TABLE order_line_items_legacy_mig;")
+                    conn.execute("CREATE INDEX IF NOT EXISTS idx_order_line_items_order_id ON order_line_items(order_id);")
+                    conn.execute("PRAGMA foreign_keys = ON;")
+
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS sync_outbox (
+                        outbox_id TEXT PRIMARY KEY,
+                        order_id TEXT NOT NULL,
+                        target_system TEXT NOT NULL CHECK(target_system IN ('SQLITE', 'SLACK', 'ZOHO_BOOKS')),
+                        payload_json TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'SYNCED', 'HELD', 'FAILED', 'DLQ')),
+                        retry_count INTEGER NOT NULL DEFAULT 0 CHECK(retry_count >= 0),
+                        error_message TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        FOREIGN KEY(order_id) REFERENCES orders(order_id) ON DELETE CASCADE
+                    );
+                """)
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_outbox_order ON sync_outbox(order_id);")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_sync_outbox_status ON sync_outbox(status);")
 
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_orders_awb ON orders(awb_number);")
 
@@ -438,18 +538,26 @@ class SSOTStore:
                     INSERT INTO orders (
                         order_id, sender, timestamp_str, raw_text, normalized_text,
                         customer_name, phone, email, address, pincode,
-                        goods_amount_paisa, courier_amount_paisa, discount_amount_paisa, total_amount_paisa,
+                        goods_amount_paisa, courier_amount_paisa, previous_pending_paisa,
+                        discount_amount_paisa, total_amount_paisa,
                         payment_mode, advance_amount_paisa, paid_amount_paisa, paid_to, courier_type,
                         courier_partner, awb_number, shipment_status, cod_remitted_paisa, cod_lost_paisa,
-                        cod_remittance_status, status, slack_ts, slack_channel, zoho_invoice_id, zoho_invoice_number,
+                        cod_remittance_status, landmark, delivery_instructions, sync_outbox,
+                        status, slack_ts, slack_channel, zoho_invoice_id, zoho_invoice_number,
                         reconciliation_id, updated_at
                     ) VALUES (
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP
                     )
                     ON CONFLICT(order_id) DO UPDATE SET
                         normalized_text = excluded.normalized_text,
+                        address = excluded.address,
+                        pincode = COALESCE(excluded.pincode, orders.pincode),
+                        previous_pending_paisa = excluded.previous_pending_paisa,
                         discount_amount_paisa = excluded.discount_amount_paisa,
                         paid_amount_paisa = MAX(orders.paid_amount_paisa, excluded.paid_amount_paisa),
+                        landmark = COALESCE(excluded.landmark, orders.landmark),
+                        delivery_instructions = COALESCE(excluded.delivery_instructions, orders.delivery_instructions),
+                        sync_outbox = excluded.sync_outbox,
                         status = excluded.status,
                         courier_partner = CASE WHEN excluded.courier_partner != 'UNKNOWN' THEN excluded.courier_partner ELSE orders.courier_partner END,
                         awb_number = COALESCE(excluded.awb_number, orders.awb_number),
@@ -467,11 +575,14 @@ class SSOTStore:
                     order.order_id, order.sender, order.timestamp_str, order.raw_text,
                     order.normalized_text, order.customer_name, order.phone, order.email,
                     order.address, order.pincode, order.goods_amount_paisa,
-                    order.courier_amount_paisa, order.discount_amount_paisa, order.total_amount_paisa,
+                    order.courier_amount_paisa, getattr(order, "previous_pending_paisa", 0),
+                    order.discount_amount_paisa, order.total_amount_paisa,
                     order.payment_mode, order.advance_amount_paisa, order.paid_amount_paisa, order.paid_to,
                     order.courier_type, getattr(order, "courier_partner", "UNKNOWN"), getattr(order, "awb_number", None),
                     getattr(order, "shipment_status", "PENDING_DISPATCH"), getattr(order, "cod_remitted_paisa", 0),
                     getattr(order, "cod_lost_paisa", 0), getattr(order, "cod_remittance_status", "NOT_APPLICABLE"),
+                    getattr(order, "landmark", None), getattr(order, "delivery_instructions", None),
+                    getattr(order, "sync_outbox", "PENDING"),
                     order.status, order.slack_ts, order.slack_channel,
                     order.zoho_invoice_id, order.zoho_invoice_number, order.reconciliation_id
                 ))
@@ -515,6 +626,9 @@ class SSOTStore:
             ]
 
             data = dict(row)
+            data.pop("created_at", None)
+            data.pop("updated_at", None)
+            data.pop("rto_returned_paisa", None)
             data["line_items"] = items
             return WhatsAppOrderRecord(**data)
 
@@ -527,6 +641,7 @@ class SSOTStore:
         zoho_invoice_id: Optional[str] = None,
         zoho_invoice_number: Optional[str] = None,
         reconciliation_id: Optional[str] = None,
+        sync_outbox: Optional[str] = None,
     ) -> bool:
         """Updates lifecycle status and external foreign keys."""
         with self._file_lock():
@@ -540,9 +655,10 @@ class SSOTStore:
                         zoho_invoice_id = COALESCE(?, zoho_invoice_id),
                         zoho_invoice_number = COALESCE(?, zoho_invoice_number),
                         reconciliation_id = COALESCE(?, reconciliation_id),
+                        sync_outbox = COALESCE(?, sync_outbox),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE order_id = ?;
-                """, (status, slack_ts, slack_channel, zoho_invoice_id, zoho_invoice_number, reconciliation_id, order_id))
+                """, (status, slack_ts, slack_channel, zoho_invoice_id, zoho_invoice_number, reconciliation_id, sync_outbox, order_id))
                 conn.commit()
                 return cursor.rowcount > 0
 
@@ -565,13 +681,14 @@ class SSOTStore:
                 conn.execute("""
                     INSERT INTO bank_transactions (
                         transaction_id, bank_account, date, amount_paisa,
-                        transaction_type, reference_number, description, status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        transaction_type, reference_number, description, status, occurred_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(transaction_id) DO UPDATE SET
-                        status = excluded.status;
+                        status = excluded.status,
+                        occurred_at = COALESCE(excluded.occurred_at, bank_transactions.occurred_at);
                 """, (
                     tx.transaction_id, tx.bank_account, tx.date, tx.amount_paisa,
-                    tx.transaction_type, tx.reference_number, tx.description, tx.status
+                    tx.transaction_type, tx.reference_number, tx.description, tx.status, tx.occurred_at
                 ))
                 conn.commit()
                 return True
@@ -594,6 +711,7 @@ class SSOTStore:
                     reference_number=r["reference_number"],
                     description=r["description"],
                     status=r["status"],
+                    occurred_at=r["occurred_at"] if "occurred_at" in r.keys() else None,
                 )
                 for r in cursor.fetchall()
             ]
@@ -1660,4 +1778,105 @@ class SSOTStore:
                     (limit,),
                 )
             return [dict(r) for r in cursor.fetchall()]
+
+    def enqueue_sync_outbox(
+        self,
+        order_id: str,
+        target_system: str,
+        payload_json: str,
+        status: str = "PENDING",
+        error_message: Optional[str] = None,
+        outbox_id: Optional[str] = None,
+    ) -> str:
+        """Persists a 3-way sync outbox record atomically under POSIX file lock."""
+        oid = outbox_id or f"obx_{uuid.uuid4().hex[:12]}"
+        rec = SyncOutboxRecord(
+            outbox_id=oid,
+            order_id=order_id,
+            target_system=target_system,
+            payload_json=payload_json,
+            status=status,
+            error_message=error_message,
+        )
+        with self._file_lock():
+            with self._get_connection() as conn:
+                conn.execute("""
+                    INSERT INTO sync_outbox (
+                        outbox_id, order_id, target_system, payload_json, status, retry_count, error_message, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(outbox_id) DO UPDATE SET
+                        payload_json = excluded.payload_json,
+                        status = excluded.status,
+                        retry_count = excluded.retry_count,
+                        error_message = excluded.error_message,
+                        updated_at = CURRENT_TIMESTAMP;
+                """, (
+                    rec.outbox_id,
+                    rec.order_id,
+                    rec.target_system,
+                    rec.payload_json,
+                    rec.status,
+                    rec.retry_count,
+                    rec.error_message,
+                ))
+                conn.commit()
+        return oid
+
+    def update_sync_outbox_status(
+        self,
+        outbox_id: str,
+        status: str,
+        error_message: Optional[str] = None,
+        increment_retry: bool = False,
+    ) -> bool:
+        """Updates sync_outbox status and retry count."""
+        with self._file_lock():
+            with self._get_connection() as conn:
+                cursor = conn.cursor()
+                if increment_retry:
+                    cursor.execute("""
+                        UPDATE sync_outbox SET
+                            status = ?,
+                            retry_count = retry_count + 1,
+                            error_message = COALESCE(?, error_message),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE outbox_id = ?;
+                    """, (status, error_message, outbox_id))
+                else:
+                    cursor.execute("""
+                        UPDATE sync_outbox SET
+                            status = ?,
+                            error_message = COALESCE(?, error_message),
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE outbox_id = ?;
+                    """, (status, error_message, outbox_id))
+                conn.commit()
+                return cursor.rowcount > 0
+
+    def list_sync_outbox(
+        self,
+        order_id: Optional[str] = None,
+        status: Optional[str] = None,
+    ) -> List[SyncOutboxRecord]:
+        """Lists 3-way sync outbox entries."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            if order_id and status:
+                cursor.execute(
+                    "SELECT * FROM sync_outbox WHERE order_id = ? AND status = ? ORDER BY created_at ASC;",
+                    (order_id, status),
+                )
+            elif order_id:
+                cursor.execute(
+                    "SELECT * FROM sync_outbox WHERE order_id = ? ORDER BY created_at ASC;",
+                    (order_id,),
+                )
+            elif status:
+                cursor.execute(
+                    "SELECT * FROM sync_outbox WHERE status = ? ORDER BY created_at ASC;",
+                    (status,),
+                )
+            else:
+                cursor.execute("SELECT * FROM sync_outbox ORDER BY created_at ASC;")
+            return [SyncOutboxRecord(**dict(r)) for r in cursor.fetchall()]
 

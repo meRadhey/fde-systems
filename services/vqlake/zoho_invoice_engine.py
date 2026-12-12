@@ -512,18 +512,23 @@ class ZohoInvoiceEngine:
             },
         ]
 
-    @traced("vqlake.zoho_invoice_engine.process_order")
-    def process_order(self, order: WhatsAppOrderRecord) -> Dict[str, Any]:
-        """Processes a POSTED_SLACK order: resolves SKUs, creates Draft Invoice, or posts HELD."""
-        t0 = time.monotonic_ns()
+    @classmethod
+    def build_zoho_invoice_payload(
+        cls,
+        order: WhatsAppOrderRecord,
+        catalog_path: Optional[Path] = None,
+        organization_id: str = DEFAULT_ORG_ID,
+    ) -> tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+        """Builds a 1:1 Zoho Books POST /invoices payload or returns fail-closed hold diagnostics."""
         if not order.line_items:
-            return {"status": "SKIPPED", "reason": "no_line_items"}
+            return None, {"status": "SKIPPED", "exit_code": 1, "reason": "no_line_items"}
 
+        cat_file = catalog_path or DEFAULT_ZOHO_CATALOG_PATH
         resolved_lines: List[Dict[str, Any]] = []
         unmapped: List[str] = []
 
         for li in order.line_items:
-            item_id, canonical = SKUResolver.resolve_zoho_item(li.name, catalog_path=self.catalog_path)
+            item_id, canonical = SKUResolver.resolve_zoho_item(li.name, catalog_path=cat_file)
             if not item_id:
                 unmapped.append(li.name)
             else:
@@ -535,20 +540,18 @@ class ZohoInvoiceEngine:
                     "rate": _paisa_to_rupee_str(li.rate_paisa),
                 })
 
-        channel = order.slack_channel or DEFAULT_CHANNEL
-
         if unmapped:
-            blocks = self.build_held_blocks(order.order_id, unmapped)
-            text = f":warning: Zoho HELD — {order.order_id}. Unmapped item(s): {', '.join(unmapped)}"
-            held_key = f"{order.order_id}:unmapped:{','.join(sorted(unmapped))}"
-            self._post_held_once(channel, order.slack_ts, text, held_key, blocks=blocks)
-            self.store.update_order_status(order.order_id, status="HELD")
-            return {"status": "HELD", "order_id": order.order_id, "unmapped_items": unmapped}
+            return None, {
+                "status": "HELD",
+                "exit_code": 1,
+                "order_id": order.order_id,
+                "unmapped_items": unmapped,
+            }
 
-        # Fail-closed deterministic address, phone, and pincode gate
         pin_info = PincodeResolver.resolve(pincode=order.pincode, text=order.address)
         resolved_pin = str(pin_info.get("pincode") or "").strip()
         resolved_state = str(pin_info.get("state") or "").strip()
+        resolved_state_code = str(pin_info.get("state_code") or "").strip()
         missing_fields = []
         if not (order.address or "").strip():
             missing_fields.append("address")
@@ -558,14 +561,12 @@ class ZohoInvoiceEngine:
             missing_fields.append("pincode")
 
         if missing_fields:
-            text = f":warning: Zoho HELD — {order.order_id}. Missing required field(s): {', '.join(missing_fields)}"
-            held_key = f"{order.order_id}:missing:{','.join(sorted(missing_fields))}"
-            self._post_held_once(channel, order.slack_ts, text, held_key)
-            self.store.update_order_status(order.order_id, status="HELD")
-            return {"status": "HELD", "order_id": order.order_id, "missing_fields": missing_fields}
-
-        if not self.zoho_invoice_creator:
-            return {"status": "SKIPPED", "reason": "no_zoho_creator_configured"}
+            return None, {
+                "status": "HELD",
+                "exit_code": 1,
+                "order_id": order.order_id,
+                "missing_fields": missing_fields,
+            }
 
         billing_addr = build_canonical_zoho_address(
             address=order.address,
@@ -581,14 +582,30 @@ class ZohoInvoiceEngine:
             state=resolved_state,
             email=order.email,
         )
+        note_parts = []
+        partner = getattr(order, "courier_partner", "UNKNOWN")
+        if partner and partner != "UNKNOWN":
+            note_parts.append(f"Courier: {partner}")
+        elif order.courier_type:
+            note_parts.append(f"Courier: {order.courier_type}")
+        if getattr(order, "landmark", None):
+            note_parts.append(f"Landmark: {order.landmark}")
+        if getattr(order, "delivery_instructions", None):
+            note_parts.append(f"Instructions: {order.delivery_instructions}")
+
         payload: Dict[str, Any] = {
-            "organization_id": self.organization_id,
+            "endpoint": f"https://www.zohoapis.in/books/v3/invoices?organization_id={organization_id}",
+            "contact_endpoint": f"https://www.zohoapis.in/books/v3/contacts?organization_id={organization_id}",
+            "organization_id": organization_id,
             "order_id": order.order_id,
             "customer_name": order.customer_name,
             "phone": order.phone,
             "email": order.email,
             "address": order.address,
             "pincode": resolved_pin,
+            "place_of_supply": resolved_state_code,
+            "tax_type": pin_info.get("tax_type", "IGST"),
+            "courier_partner": partner,
             "billing_address": billing_addr,
             "shipping_address": dict(billing_addr),
             "contact_payload": contact_payload,
@@ -598,18 +615,87 @@ class ZohoInvoiceEngine:
             "allow_partial_payments": True,
             "reference_number": order.order_id,
         }
-        inv = self.zoho_invoice_creator(payload)
+        if order.discount_amount_paisa > 0:
+            payload["discount"] = _paisa_to_rupee_str(order.discount_amount_paisa)
+        prev_pending = getattr(order, "previous_pending_paisa", 0)
+        if prev_pending > 0:
+            payload["adjustment"] = _paisa_to_rupee_str(prev_pending)
+            payload["adjustment_description"] = "Previous Pending Balance"
+        if note_parts:
+            payload["notes"] = " | ".join(note_parts)
+
+        return payload, {"status": "READY", "exit_code": 0}
+
+    @traced("vqlake.zoho_invoice_engine.process_order")
+    def process_order(self, order: WhatsAppOrderRecord) -> Dict[str, Any]:
+        """Processes a POSTED_SLACK order: resolves SKUs, creates Draft Invoice, or posts HELD."""
+        t0 = time.monotonic_ns()
+        payload, meta = self.build_zoho_invoice_payload(
+            order,
+            catalog_path=self.catalog_path,
+            organization_id=self.organization_id,
+        )
+        if payload is None:
+            channel = order.slack_channel or DEFAULT_CHANNEL
+            if meta.get("unmapped_items"):
+                unmapped = meta["unmapped_items"]
+                blocks = self.build_held_blocks(order.order_id, unmapped)
+                text = f":warning: Zoho HELD — {order.order_id}. Unmapped item(s): {', '.join(unmapped)}"
+                held_key = f"{order.order_id}:unmapped:{','.join(sorted(unmapped))}"
+                self._post_held_once(channel, order.slack_ts, text, held_key, blocks=blocks)
+                self.store.update_order_status(order.order_id, status="HELD", sync_outbox="HELD")
+                self.store.enqueue_sync_outbox(
+                    order_id=order.order_id,
+                    target_system="ZOHO_BOOKS",
+                    payload_json=json.dumps(meta),
+                    status="HELD",
+                )
+                return meta
+            if meta.get("missing_fields"):
+                missing_fields = meta["missing_fields"]
+                text = f":warning: Zoho HELD — {order.order_id}. Missing required field(s): {', '.join(missing_fields)}"
+                held_key = f"{order.order_id}:missing:{','.join(sorted(missing_fields))}"
+                self._post_held_once(channel, order.slack_ts, text, held_key)
+                self.store.update_order_status(order.order_id, status="HELD", sync_outbox="HELD")
+                self.store.enqueue_sync_outbox(
+                    order_id=order.order_id,
+                    target_system="ZOHO_BOOKS",
+                    payload_json=json.dumps(meta),
+                    status="HELD",
+                )
+                return meta
+            return meta
+
+        if not self.zoho_invoice_creator:
+            return {"status": "SKIPPED", "exit_code": 0, "reason": "no_zoho_creator_configured", "zoho_payload": payload}
+
+        channel = order.slack_channel or DEFAULT_CHANNEL
+        outbox_id = self.store.enqueue_sync_outbox(
+            order_id=order.order_id,
+            target_system="ZOHO_BOOKS",
+            payload_json=json.dumps(payload),
+            status="PENDING",
+        )
+        try:
+            inv = self.zoho_invoice_creator(payload)
+        except Exception as exc:
+            self.store.update_sync_outbox_status(outbox_id, status="FAILED", error_message=str(exc), increment_retry=True)
+            return {"status": "FAILED", "exit_code": 1, "order_id": order.order_id, "error": str(exc)}
+
         inv_id = str(inv.get("invoice_id") or "")
         inv_num = str(inv.get("invoice_number") or "")
 
         if not inv_id or not inv_num:
-            return {"status": "FAILED", "order_id": order.order_id, "error": "empty_zoho_response"}
+            self.store.update_sync_outbox_status(outbox_id, status="FAILED", error_message="empty_zoho_response", increment_retry=True)
+            return {"status": "FAILED", "exit_code": 1, "order_id": order.order_id, "error": "empty_zoho_response"}
 
+        self.store.update_sync_outbox_status(outbox_id, status="SYNCED")
         self.store.update_order_status(
             order.order_id,
             status="INVOICE_BUILT",
             zoho_invoice_id=inv_id,
             zoho_invoice_number=inv_num,
+            sync_outbox="SYNCED",
         )
 
         if order.slack_ts:
@@ -618,9 +704,11 @@ class ZohoInvoiceEngine:
 
         return {
             "status": "INVOICE_BUILT",
+            "exit_code": 0,
             "order_id": order.order_id,
             "invoice_id": inv_id,
             "invoice_number": inv_num,
+            "zoho_payload": payload,
         }
 
     def process_backlog(self, limit: int = 50) -> List[Dict[str, Any]]:

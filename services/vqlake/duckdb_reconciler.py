@@ -9,8 +9,9 @@ Phase 2: Execution gate marking confirmed matches and generating closed-loop Sla
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import itertools
 import json
 import logging
 import os
@@ -42,6 +43,34 @@ logger = logging.getLogger("vqlake.duckdb_reconciler")
 def _paisa_to_rupees(paisa: int) -> Decimal:
     """Converts integer paisa to an exact 2-decimal rupee Decimal."""
     return (Decimal(paisa) / Decimal(100)).quantize(Decimal("0.01"))
+
+
+def _canonical_bank_name(name: Optional[str]) -> str:
+    """Normalizes bank/app aliases (e.g. 'Zapp' -> 'payzapp') for deterministic matching."""
+    raw = (name or "PayZapp").strip().lower()
+    if raw in ("zapp", "payzapp", "pay zapp", "hdfc payzapp"):
+        return "payzapp"
+    if raw in ("hdfc", "hdfc od", "hdfc bank"):
+        return "hdfc od"
+    if raw in ("axis", "axis bank"):
+        return "axis bank"
+    return raw
+
+
+def _parse_tx_timestamp(ts_str: Optional[str]) -> Optional[datetime]:
+    """Parses ISO8601 bank transaction timestamp strings deterministically."""
+    if not ts_str:
+        return None
+    raw = ts_str.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except ValueError:
+        return None
 
 
 class DuckDBReconciler:
@@ -76,7 +105,7 @@ class DuckDBReconciler:
                         "phone": o.phone,
                         "payment_mode": o.payment_mode,
                         "expected_paisa": remaining_paisa,
-                        "paid_to": (o.paid_to or "PayZapp").strip().lower(),
+                        "paid_to": _canonical_bank_name(o.paid_to),
                         "slack_ts": o.slack_ts,
                         "zoho_invoice_number": o.zoho_invoice_number or "",
                     })
@@ -84,11 +113,13 @@ class DuckDBReconciler:
         unmatched_bank = [
             {
                 "transaction_id": t.transaction_id,
-                "bank_account": t.bank_account.strip().lower(),
+                "bank_account": _canonical_bank_name(t.bank_account),
+                "raw_bank_account": t.bank_account.strip(),
                 "date": t.date,
                 "amount_paisa": t.amount_paisa,
                 "reference_number": t.reference_number or "",
                 "description": (t.description or "").lower(),
+                "occurred_at": getattr(t, "occurred_at", None),
             }
             for t in bank_txs
             if t.status == "UNMATCHED" and t.transaction_type == "CREDIT"
@@ -268,6 +299,63 @@ class DuckDBReconciler:
                         confidence_score=0.50,
                         notes=f"Ambiguous: {tx_candidates} bank entries match amount ₹{_paisa_to_rupees(tx_amount_paisa):.2f}",
                     ))
+
+        # Phase 1B: 30-minute window multi-slip UPI grouping for remaining unmatched orders
+        window_delta = timedelta(minutes=30)
+        remaining_orders = [o for o in eligible_orders if o["order_id"] not in matched_order_ids]
+        remaining_txs = [
+            t for t in unmatched_bank
+            if t["transaction_id"] not in matched_tx_ids and _parse_tx_timestamp(t.get("occurred_at")) is not None
+        ]
+        for o in remaining_orders:
+            expected_p = o["expected_paisa"]
+            paid_to = o["paid_to"]
+            # Avoid grouping if another unmatched order shares the exact same expected_paisa (ambiguous)
+            same_amt_orders = sum(1 for other in remaining_orders if other["expected_paisa"] == expected_p)
+            if same_amt_orders > 1:
+                continue
+
+            cands = [
+                t for t in remaining_txs
+                if t["transaction_id"] not in matched_tx_ids
+                and t["amount_paisa"] < expected_p
+                and (
+                    not paid_to
+                    or paid_to in t["bank_account"]
+                    or t["bank_account"] in paid_to
+                )
+            ]
+            if len(cands) < 2:
+                continue
+
+            valid_combos: List[Tuple[Dict[str, Any], ...]] = []
+            for r in range(2, min(5, len(cands) + 1)):
+                for combo in itertools.combinations(cands, r):
+                    if sum(item["amount_paisa"] for item in combo) != expected_p:
+                        continue
+                    times = [_parse_tx_timestamp(item["occurred_at"]) for item in combo]
+                    if all(ts is not None for ts in times):
+                        if max(times) - min(times) <= window_delta:  # type: ignore[operator]
+                            valid_combos.append(combo)
+
+            if len(valid_combos) == 1:
+                chosen = valid_combos[0]
+                for item in chosen:
+                    confirmed_matches.append(ReconciliationMatch(
+                        order_id=o["order_id"],
+                        transaction_id=item["transaction_id"],
+                        customer_name=o["customer_name"],
+                        amount_paisa=item["amount_paisa"],
+                        bank_account=item["raw_bank_account"],
+                        match_type="CONFIRMED_MATCH",
+                        confidence_score=0.98,
+                        notes=(
+                            f"30m multi-slip UPI group ({len(chosen)} slips summing to "
+                            f"₹{_paisa_to_rupees(expected_p):.2f})"
+                        ),
+                    ))
+                    matched_tx_ids.add(item["transaction_id"])
+                matched_order_ids.add(o["order_id"])
 
         all_order_ids = {o["order_id"] for o in eligible_orders}
         all_tx_ids = {t["transaction_id"] for t in unmatched_bank}

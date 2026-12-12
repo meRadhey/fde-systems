@@ -31,8 +31,17 @@ CANONICAL_SKU_MAP: Dict[str, str] = {
     # Termiva / Courier
     "termiva": "Termiva — VARENYAM HEALTHCARE",
     "termiva 15mg": "Termiva — VARENYAM HEALTHCARE",
+    "termin": "Termiva — VARENYAM HEALTHCARE",
+    "termin complimentary": "Termiva — VARENYAM HEALTHCARE",
     "courier": "Shipping & Handling / Courier Charge",
     "courier charge": "Shipping & Handling / Courier Charge",
+
+    # Deca / Test C / Troikka
+    "deca": "Deca 250mg — Russian Anabolic",
+    "deca 250mg": "Deca 250mg — Russian Anabolic",
+    "test c": "Test C 250 — Goldbond Labs",
+    "test c 250": "Test C 250 — Goldbond Labs",
+    "troikka": "Troikka — TROIKAA PHARMACEUTICAL",
 
     # Naprophen / Napro series
     "napro 25pc": "Naprophen 250mg",
@@ -75,18 +84,22 @@ class SKUResolver:
         if not raw_name:
             return None
 
-        # Clean noise: punctuation, extra whitespace
+        # Clean noise: punctuation, complimentary tags, extra whitespace
         cleaned = re.sub(r"[\t\r\n\-\_\(\)]", " ", raw_name.lower())
+        cleaned = re.sub(r"\b(?:complimentary|complementary|free)\b", " ", cleaned)
         cleaned = re.sub(r"\s+", " ", cleaned).strip()
+        if not cleaned:
+            return None
 
         # 1. Exact match in canonical table
         if cleaned in CANONICAL_SKU_MAP:
             return CANONICAL_SKU_MAP[cleaned]
 
-        # 2. Token match: Check if key is a prefix or substantial substring
-        for alias, canonical in CANONICAL_SKU_MAP.items():
-            if alias in cleaned or cleaned in alias:
-                return canonical
+        # 2. Token match: Check if key is a word-bounded alias or substantial substring
+        if len(cleaned) >= 3:
+            for alias, canonical in CANONICAL_SKU_MAP.items():
+                if re.search(rf"\b{re.escape(alias)}\b", cleaned) or cleaned in alias:
+                    return canonical
 
         return None
 
