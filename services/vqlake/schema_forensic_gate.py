@@ -37,6 +37,10 @@ from base.audit import AuditLogger
 from base.locks import file_lock
 from base.trace import traced
 from production.rollback_controller import evaluate_rollback_gate
+from services.vqlake.slo_budget import (
+    VQLakeSLOBudgetEnforcer,
+    dispatch_vqlake_slo_alert,
+)
 from services.vqlake.ssot_store import DEFAULT_DB_PATH
 
 DEFAULT_LIVE_DB_PATH: Path = Path.home() / ".vqlake" / "vqlake_orders.db"
@@ -51,14 +55,42 @@ class ForensicAuditResult:
     rollback_gate_permitted: bool
     audit_chain_ok: bool
     details: Dict[str, Any]
+    slo_compliant: bool = True
 
 
 @traced("vqlake.schema_forensic_gate.run_audit")
-def run_audit(db_path: Path | str, now_utc: Optional[datetime] = None) -> Tuple[int, ForensicAuditResult]:
-    """Runs read-only forensic checks. Exits 0 if clean, 1 if recoverable drift/orphans exist, 2 if corruption."""
+def run_audit(
+    db_path: Path | str,
+    now_utc: Optional[datetime] = None,
+    *,
+    slo_enforcer: Optional[VQLakeSLOBudgetEnforcer] = None,
+    slo_path: Optional[Path] = None,
+    slack_alert: bool = False,
+    slack_mode: str = "dry_run",
+    slack_channel: Optional[str] = None,
+    slack_client: Optional[Any] = None,
+    http_post: Optional[Any] = None,
+    repo_root: Optional[Path] = None,
+) -> Tuple[int, ForensicAuditResult]:
+    """Runs read-only forensic checks + slo.json budget validation. Exits 0 if clean, 1 on drift/SLO breach, 2 if corruption."""
     start_ns = time.monotonic_ns()
     if now_utc is None:
         now_utc = datetime.now(timezone.utc)
+
+    try:
+        active_slo = slo_enforcer if slo_enforcer is not None else VQLakeSLOBudgetEnforcer(slo_path=slo_path)
+    except Exception as exc:
+        err_result = ForensicAuditResult(
+            False,
+            False,
+            "UNKNOWN",
+            0,
+            False,
+            False,
+            {"error": f"slo_spec_error: {exc}"},
+            slo_compliant=False,
+        )
+        return (1, err_result)
 
     db_file = Path(db_path)
     if not db_file.exists():
@@ -91,6 +123,43 @@ def run_audit(db_path: Path | str, now_utc: Optional[datetime] = None) -> Tuple[
         cursor = conn.cursor()
         cursor.execute("SELECT COUNT(*) as cnt FROM order_line_items WHERE order_id NOT IN (SELECT order_id FROM orders);")
         orphan_count = cursor.fetchone()["cnt"]
+
+        # 4b. Collect read-only DB signals for services/vqlake/slo.json
+        tables = {
+            row["name"]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table';").fetchall()
+        }
+        if "ledger_entries" in tables:
+            tx_rows = conn.execute(
+                """
+                SELECT
+                    transaction_id,
+                    SUM(CASE WHEN entry_type = 'DEBIT' THEN amount_paisa ELSE 0 END) AS total_debit,
+                    SUM(CASE WHEN entry_type = 'CREDIT' THEN amount_paisa ELSE 0 END) AS total_credit
+                FROM ledger_entries
+                GROUP BY transaction_id;
+                """
+            ).fetchall()
+            for tx_row in tx_rows:
+                active_slo.record_double_entry_equality(
+                    int(tx_row["total_debit"] or 0) == int(tx_row["total_credit"] or 0)
+                )
+        if "orders" in tables:
+            order_rows = conn.execute(
+                """
+                SELECT goods_amount_paisa, total_amount_paisa, status, zoho_invoice_id, zoho_invoice_number
+                FROM orders;
+                """
+            ).fetchall()
+            for order_row in order_rows:
+                active_slo.record_zero_float_compliance(
+                    isinstance(order_row["goods_amount_paisa"], int)
+                    and isinstance(order_row["total_amount_paisa"], int)
+                )
+                if order_row["status"] in ("INVOICE_BUILT", "RECONCILED"):
+                    active_slo.record_zoho_reconciliation(
+                        bool(order_row["zoho_invoice_id"] or order_row["zoho_invoice_number"])
+                    )
     finally:
         conn.close()
 
@@ -124,6 +193,21 @@ def run_audit(db_path: Path | str, now_utc: Optional[datetime] = None) -> Tuple[
     report = evaluate_rollback_gate(rollback_spec)
     rollback_permitted = (str(report.decision) in ("PROMOTION_PERMITTED", "RELEASE_PERMITTED"))
 
+    slo_report = active_slo.evaluate()
+    slo_alert_receipt: Optional[Dict[str, Any]] = None
+    if not slo_report.compliant and (slack_alert or slack_mode != "dry_run"):
+        slo_alert_receipt = dispatch_vqlake_slo_alert(
+            title="VQLake Schema Forensic Gate SLO Breach (Exit 1)",
+            report=slo_report,
+            severity="DANGER",
+            now_utc=now_utc,
+            mode=slack_mode,
+            repo_root=repo_root,
+            channel=slack_channel,
+            slack_client=slack_client,
+            http_post=http_post,
+        )
+
     details = {
         "integrity": [dict(r) if isinstance(r, sqlite3.Row) else r for r in integrity],
         "foreign_key_violations": len(fk_check),
@@ -132,7 +216,10 @@ def run_audit(db_path: Path | str, now_utc: Optional[datetime] = None) -> Tuple[
         "rollback_decision": str(report.decision),
         "rollback_reasons": report.details,
         "audit_chain_ok": audit_chain_ok,
+        "slo_report": slo_report.model_dump(mode="json"),
     }
+    if slo_alert_receipt is not None:
+        details["slo_alert"] = slo_alert_receipt
 
     result = ForensicAuditResult(
         integrity_ok=integrity_ok,
@@ -142,11 +229,12 @@ def run_audit(db_path: Path | str, now_utc: Optional[datetime] = None) -> Tuple[
         rollback_gate_permitted=rollback_permitted,
         audit_chain_ok=audit_chain_ok,
         details=details,
+        slo_compliant=slo_report.compliant,
     )
 
     if not integrity_ok or not rollback_permitted:
         return (2, result)
-    if not foreign_keys_ok or orphan_count > 0:
+    if not foreign_keys_ok or orphan_count > 0 or not slo_report.compliant:
         return (1, result)
     return (0, result)
 
@@ -283,12 +371,27 @@ def main() -> int:
     )
     parser.add_argument("--mode", choices=["audit", "repair-orphans"], required=True, help="Execution mode")
     parser.add_argument("--now", help="Explicit ISO-8601 UTC timestamp")
+    parser.add_argument("--slo-path", default=None, help="Explicit path to slo.json")
+    parser.add_argument("--slack-alert", action="store_true", help="Dispatch Slack alert on SLO breach")
+    parser.add_argument(
+        "--slack-mode",
+        choices=["dry_run", "live"],
+        default="dry_run" if os.getenv("PYTEST_CURRENT_TEST") else "live",
+        help="Slack dispatch mode on SLO breach",
+    )
     args = parser.parse_args()
 
     now_utc = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
+    slo_path = Path(args.slo_path) if args.slo_path else None
 
     if args.mode == "audit":
-        exit_code, result = run_audit(args.db_path, now_utc=now_utc)
+        audit_kwargs: Dict[str, Any] = {"now_utc": now_utc}
+        if slo_path is not None:
+            audit_kwargs["slo_path"] = slo_path
+        if args.slack_alert:
+            audit_kwargs["slack_alert"] = True
+            audit_kwargs["slack_mode"] = args.slack_mode
+        exit_code, result = run_audit(args.db_path, **audit_kwargs)
         print(json.dumps(asdict(result), indent=2))
         return exit_code
     elif args.mode == "repair-orphans":

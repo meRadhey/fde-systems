@@ -20,6 +20,10 @@ except ImportError:
         return decorator
 
 from services.idfc_dispute.slack_alerter import dispatch_slack_alert
+from services.idfc_dispute.slo_budget import (
+    IDFCDisputeSLOBudgetEnforcer,
+    SLOBudgetReport,
+)
 
 
 GENESIS_CLOSURE_DATE = date(2026, 8, 31)
@@ -66,6 +70,7 @@ class SLAWatchdog:
         self.facts_path = _resolve_ro("case_facts.json")
         self.fsm_state_path = _resolve_ro("dispute_fsm_state.json")
         self.schedule_path = _resolve_ro("fight_schedule.json")
+        self.slo_path = _resolve_ro("slo.json")
         self.case_facts = self._load_json(self.facts_path)
         self.fsm_state = self._load_json(self.fsm_state_path)
         self.fight_schedule = self._load_json(self.schedule_path)
@@ -253,7 +258,16 @@ class SLAWatchdog:
         }
 
     @traced("idfc_dispute.sla_watchdog.audit_and_alert")
-    def audit_and_alert(self, now_utc: datetime, mode: str = "dry_run") -> Dict[str, Any]:
+    def audit_and_alert(
+        self,
+        now_utc: datetime,
+        mode: str = "dry_run",
+        *,
+        slo_enforcer: Optional[IDFCDisputeSLOBudgetEnforcer] = None,
+        channel: Optional[str] = None,
+        slack_client: Optional[Any] = None,
+        http_post: Optional[Any] = None,
+    ) -> Dict[str, Any]:
         """Runs SLA evaluation and pushes proactive Slack Block-Kit alert."""
         if mode not in VALID_DISPATCH_MODES:
             raise ValueError(f"Invalid dispatch mode '{mode}'; expected one of {sorted(VALID_DISPATCH_MODES)}")
@@ -263,8 +277,10 @@ class SLAWatchdog:
         cc = metrics["citizen_charter"]
         hold = metrics["bank_case_hold"]
         conflict = metrics["daemon_conflict"]["conflict_detected"]
+        slo_report = slo_enforcer.evaluate() if slo_enforcer is not None else None
+        slo_breached = slo_report is not None and not slo_report.compliant
 
-        if not hold["hold_active"] or conflict:
+        if not hold["hold_active"] or conflict or slo_breached:
             severity = "DANGER"
         elif cc["status"] == "CRITICAL_BREACH":
             severity = "WARNING"
@@ -302,14 +318,152 @@ class SLAWatchdog:
             },
         ]
 
-        return dispatch_slack_alert(
+        receipt = dispatch_slack_alert(
             title=f"IDFC Dispute SLA Audit: Day {days} Timeline Alert",
             blocks=blocks,
             severity=severity,
             now_utc=utc_dt,
             mode=mode,
             repo_root=self.repo_root,
+            channel=channel,
+            slack_client=slack_client,
+            http_post=http_post,
         )
+        if slo_report is not None:
+            receipt["slo_report"] = slo_report.model_dump(mode="json")
+            receipt["exit_code"] = slo_report.exit_code
+        return receipt
+
+    @traced("idfc_dispute.sla_watchdog.notify_slo_breach")
+    def notify_slo_breach(
+        self,
+        report: SLOBudgetReport,
+        now_utc: Optional[datetime] = None,
+        mode: str = "dry_run",
+        channel: Optional[str] = None,
+        slack_client: Optional[Any] = None,
+        http_post: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Dispatches fail-closed Slack alert when services/idfc_dispute/slo.json is breached."""
+        if mode not in VALID_DISPATCH_MODES:
+            raise ValueError(f"Invalid dispatch mode '{mode}'; expected one of {sorted(VALID_DISPATCH_MODES)}")
+        utc_dt = _normalize_utc(now_utc or datetime.now(timezone.utc))
+        breach_lines = [
+            f"• {ev.name}: {ev.achieved_percent}% < {ev.target_percent}% (bad={ev.bad_events}/{ev.total_events})"
+            for ev in report.evaluations
+            if not ev.within_budget
+        ]
+        blocks = [
+            {
+                "type": "header",
+                "text": {
+                    "type": "plain_text",
+                    "text": "🚨 IDFC Dispute SLO Budget Breach (Exit 1)",
+                    "emoji": True,
+                },
+            },
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Breached SLO Targets:*\n"
+                    + ("\n".join(breach_lines) if breach_lines else ", ".join(report.breached_slos)),
+                },
+            },
+        ]
+        return dispatch_slack_alert(
+            title="IDFC Dispute SLO Budget Breach (Exit 1)",
+            blocks=blocks,
+            severity="DANGER",
+            now_utc=utc_dt,
+            mode=mode,
+            repo_root=self.repo_root,
+            channel=channel,
+            slack_client=slack_client,
+            http_post=http_post,
+        )
+
+    @traced("idfc_dispute.sla_watchdog.evaluate_slo_budget")
+    def evaluate_slo_budget(
+        self,
+        slo_enforcer: Optional[IDFCDisputeSLOBudgetEnforcer] = None,
+        *,
+        slo_path: Optional[Path] = None,
+        ledger_lineage_ok: Optional[bool] = None,
+        math_identity_ok: Optional[bool] = None,
+        forensic_gate_ok: Optional[bool] = None,
+        now_utc: Optional[datetime] = None,
+        alert_on_breach: bool = True,
+        mode: str = "dry_run",
+        channel: Optional[str] = None,
+        slack_client: Optional[Any] = None,
+        http_post: Optional[Any] = None,
+    ) -> Dict[str, Any]:
+        """Evaluates services/idfc_dispute/slo.json fail-closed (Exit 1 + Slack alert on breach)."""
+        if mode not in VALID_DISPATCH_MODES:
+            raise ValueError(f"Invalid dispatch mode '{mode}'; expected one of {sorted(VALID_DISPATCH_MODES)}")
+        utc_dt = _normalize_utc(now_utc or datetime.now(timezone.utc))
+
+        try:
+            if slo_enforcer is not None:
+                active_slo = slo_enforcer
+            else:
+                target_path = slo_path if slo_path is not None else (self.slo_path if self.slo_path.is_file() else None)
+                active_slo = IDFCDisputeSLOBudgetEnforcer(slo_path=target_path)
+        except Exception as exc:
+            alert_res = None
+            if alert_on_breach:
+                alert_res = dispatch_slack_alert(
+                    title="IDFC Dispute SLO Spec Error (Exit 1)",
+                    blocks=[{
+                        "type": "section",
+                        "text": {"type": "mrkdwn", "text": f"*SLO Spec Load Failure:* `{exc}`"},
+                    }],
+                    severity="DANGER",
+                    now_utc=utc_dt,
+                    mode=mode,
+                    repo_root=self.repo_root,
+                    channel=channel,
+                    slack_client=slack_client,
+                    http_post=http_post,
+                )
+            return {
+                "exit_code": 1,
+                "compliant": False,
+                "error": str(exc),
+                "slo_report": None,
+                "alert": alert_res,
+            }
+
+        if ledger_lineage_ok is not None:
+            active_slo.record_ledger_lineage_integrity(ledger_lineage_ok)
+        if math_identity_ok is not None:
+            active_slo.record_mathematical_identity(math_identity_ok)
+        elif slo_enforcer is None and self.case_facts:
+            residual = self.case_facts.get("residual_demand_paise")
+            if residual is not None:
+                active_slo.record_mathematical_identity(int(residual) == 2616800)
+        if forensic_gate_ok is not None:
+            active_slo.record_forensic_gate_pass(forensic_gate_ok)
+
+        report = active_slo.evaluate()
+        alert_res: Optional[Dict[str, Any]] = None
+        if not report.compliant and alert_on_breach:
+            alert_res = self.notify_slo_breach(
+                report,
+                now_utc=utc_dt,
+                mode=mode,
+                channel=channel,
+                slack_client=slack_client,
+                http_post=http_post,
+            )
+
+        return {
+            "exit_code": report.exit_code,
+            "compliant": report.compliant,
+            "slo_report": report.model_dump(mode="json"),
+            "alert": alert_res,
+        }
 
     @traced("idfc_dispute.sla_watchdog.notify_draft_failure")
     def notify_draft_failure(
@@ -392,7 +546,12 @@ class SLAWatchdog:
 
 
 if __name__ == "__main__":
+    import sys
+
     now = datetime.now(timezone.utc)
     dog = SLAWatchdog()
     res = dog.audit_and_alert(now, mode="dry_run")
+    slo_res = dog.evaluate_slo_budget(now_utc=now, mode="dry_run")
+    res["slo_budget"] = slo_res
     print(json.dumps(res, indent=2))
+    sys.exit(int(slo_res["exit_code"]))

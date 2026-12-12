@@ -334,6 +334,104 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def test_idfc_dispute_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from datetime import datetime, timezone
+    import json
+    from unittest.mock import patch
+
+    from services.idfc_dispute.forensic_gate import evaluate_forensic_gate
+    from services.idfc_dispute.sla_watchdog import SLAWatchdog
+    from services.idfc_dispute.slo_budget import IDFCDisputeSLOBudgetEnforcer, load_slo_spec
+
+    spec = load_slo_spec()
+    assert spec.service == "idfc_dispute"
+    assert len(spec.slo_targets) == 3
+
+    # Setup dynamic repo Slack config (no hardcoded tokens)
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"channel_ids": {"idfc_dispute": "C_IDFC_WATCHDOG"}}),
+        encoding="utf-8",
+    )
+
+    now = datetime(2026, 11, 28, 10, 0, 0, tzinfo=timezone.utc)
+
+    # 1. Compliant Watchdog SLO check -> Exit 0
+    dog = SLAWatchdog(repo_root=tmp_path)
+    enforcer_ok = IDFCDisputeSLOBudgetEnforcer(spec=spec)
+    enforcer_ok.record_ledger_lineage_integrity(True)
+    enforcer_ok.record_mathematical_identity(True)
+    enforcer_ok.record_forensic_gate_pass(True)
+    ok_res = dog.evaluate_slo_budget(slo_enforcer=enforcer_ok, now_utc=now, mode="dry_run")
+    assert ok_res["exit_code"] == 0
+    assert ok_res["compliant"] is True
+    assert ok_res["slo_report"]["exit_code"] == 0
+
+    # 2. Compliant Forensic Gate run -> Exit 0
+    fg_ok = evaluate_forensic_gate(now_utc=now)
+    assert fg_ok.exit_code == 0
+    assert fg_ok.decision == "ALLOW"
+    assert fg_ok.slo_report is not None
+    assert fg_ok.slo_report["compliant"] is True
+
+    # 3. SLO Breach in Watchdog -> Exit 1 fail-closed + dynamic Slack alert via net.slack_master
+    sent_calls = []
+
+    def fake_post(url: str, payload: dict, headers: dict) -> dict:
+        sent_calls.append((url, payload, headers))
+        return {"ok": True, "ts": "1797000000.000100"}
+
+    monkeypatch.setattr(
+        "net.slack_master.get_master_tokens",
+        lambda: {"bot_token": "test-bot-token-hermetic", "user_token": "", "app_token": ""},
+    )
+
+    enforcer_bad = IDFCDisputeSLOBudgetEnforcer(spec=spec)
+    enforcer_bad.record_mathematical_identity(False)
+    breach_res = dog.evaluate_slo_budget(
+        slo_enforcer=enforcer_bad,
+        now_utc=now,
+        mode="live",
+        http_post=fake_post,
+    )
+    assert breach_res["exit_code"] == 1
+    assert breach_res["compliant"] is False
+    assert "mathematical_identity_invariant" in breach_res["slo_report"]["breached_slos"]
+    assert len(sent_calls) == 1
+    assert sent_calls[0][1]["channel"] == "C_IDFC_WATCHDOG"
+    assert sent_calls[0][2]["Authorization"] == "Bearer test-bot-token-hermetic"
+
+    # 4. SLO Breach in Forensic Gate -> Exit 1 fail-closed + Slack alert via net.slack_master
+    with patch(
+        "net.slack_master.get_master_tokens",
+        return_value={"bot_token": "test-bot-token-hermetic", "user_token": "", "app_token": ""},
+    ):
+        breached_fg_enforcer = IDFCDisputeSLOBudgetEnforcer(spec=spec)
+        breached_fg_enforcer.record_forensic_gate_pass(False)
+        fg_bad = evaluate_forensic_gate(
+            now_utc=now,
+            slo_enforcer=breached_fg_enforcer,
+            slack_alert=True,
+            slack_mode="live",
+            slack_channel="C_IDFC_WATCHDOG",
+            http_post=fake_post,
+        )
+    assert fg_bad.exit_code == 1
+    assert fg_bad.decision == "DENY"
+    assert fg_bad.slo_report is not None
+    assert fg_bad.slo_report["compliant"] is False
+    assert len(sent_calls) == 2
+
+    # 5. Missing explicit slo.json path fails closed (Exit 1)
+    missing_slo = tmp_path / "missing_slo.json"
+    fg_missing = evaluate_forensic_gate(now_utc=now, slo_path=missing_slo)
+    assert fg_missing.exit_code == 1
+    assert fg_missing.decision == "DENY"
+
+
 def test_idfc_dispute_headless_cdp_bootstrap() -> None:
     from services.idfc_dispute.cdp_bootstrap import ensure_headless_cdp
 

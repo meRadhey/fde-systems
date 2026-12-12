@@ -147,6 +147,137 @@ if __name__ == "__main__":
     unittest.main()
 
 
+def test_vqlake_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(
+    tmp_path, monkeypatch
+) -> None:
+    import sqlite3
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from base.slo_budget import SLOBudgetExceededError
+    from services.vqlake.circuit_breaker import (
+        OutboundCircuitBreaker,
+        run_slo_budget_gate,
+    )
+    from services.vqlake.schema_forensic_gate import run_audit
+    from services.vqlake.slo_budget import VQLakeSLOBudgetEnforcer, load_slo_spec
+    from services.vqlake.ssot_store import SSOTStore
+
+    spec = load_slo_spec()
+    assert spec.service == "vqlake"
+    assert len(spec.slo_targets) == 3
+
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"channel_ids": {"vqlake": "C_VQLAKE_WATCHDOG"}}),
+        encoding="utf-8",
+    )
+
+    # 1. Compliant SLO enforcer via circuit breaker & gate -> Exit 0
+    enforcer_ok = VQLakeSLOBudgetEnforcer(spec=spec)
+    enforcer_ok.record_double_entry_equality(True)
+    enforcer_ok.record_zero_float_compliance(True)
+    enforcer_ok.record_zoho_reconciliation(True)
+    code_ok, report_ok, _ = run_slo_budget_gate(
+        slo_enforcer=enforcer_ok, repo_root=tmp_path, mode="dry_run"
+    )
+    assert code_ok == 0
+    assert report_ok.compliant is True
+    assert report_ok.exit_code == 0
+
+    # 2. Clean SQLite DB in schema_forensic_gate.run_audit -> Exit 0
+    db_path = tmp_path / "vqlake_clean.db"
+    SSOTStore(db_path=db_path)
+    audit_code_ok, audit_res_ok = run_audit(db_path, repo_root=tmp_path)
+    assert audit_code_ok == 0
+    assert audit_res_ok.slo_compliant is True
+    assert audit_res_ok.details["slo_report"]["compliant"] is True
+
+    # 3. Circuit breaker SLO breach -> Exit 1 fail-closed + dynamic Slack alert via net.slack_master
+    sent_calls = []
+
+    def fake_post(url: str, payload: dict, headers: dict) -> dict:
+        sent_calls.append((url, payload, headers))
+        return {"ok": True, "ts": "1797000001.000200"}
+
+    monkeypatch.setattr(
+        "net.slack_master.get_master_tokens",
+        lambda: {"bot_token": "test-vqlake-bot-token", "user_token": "", "app_token": ""},
+    )
+
+    enforcer_bad = VQLakeSLOBudgetEnforcer(spec=spec)
+    enforcer_bad.record_double_entry_equality(False)
+    cb = OutboundCircuitBreaker("vqlake_slo_cb", slo_enforcer=enforcer_bad)
+
+    try:
+        cb.execute(lambda: "should_not_run")
+        raise AssertionError("Expected SLOBudgetExceededError on breached SLO")
+    except SLOBudgetExceededError as exc:
+        assert exc.exit_code == 1
+
+    code_bad, report_bad, alert_bad = run_slo_budget_gate(
+        slo_enforcer=enforcer_bad,
+        circuit_breaker=cb,
+        repo_root=tmp_path,
+        mode="live",
+        http_post=fake_post,
+    )
+    assert code_bad == 1
+    assert report_bad.compliant is False
+    assert "double_entry_ledger_integrity" in report_bad.breached_slos
+    assert cb.state == "OPEN"
+    assert len(sent_calls) == 1
+    assert sent_calls[0][1]["channel"] == "C_VQLAKE_WATCHDOG"
+    assert sent_calls[0][2]["Authorization"] == "Bearer test-vqlake-bot-token"
+    assert alert_bad["status"] == "DISPATCHED"
+
+    # 4. Schema forensic gate fails closed (Exit 1) on double-entry drift or SLO breach + Slack alert
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        CREATE TABLE ledger_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id TEXT NOT NULL,
+            account_id TEXT NOT NULL,
+            entry_type TEXT NOT NULL,
+            amount_paisa INTEGER NOT NULL
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO ledger_entries (transaction_id, account_id, entry_type, amount_paisa) VALUES ('tx-bad', 'bank', 'DEBIT', 5000);"
+    )
+    conn.execute(
+        "INSERT INTO ledger_entries (transaction_id, account_id, entry_type, amount_paisa) VALUES ('tx-bad', 'sales', 'CREDIT', 4000);"
+    )
+    conn.commit()
+    conn.close()
+
+    with patch(
+        "net.slack_master.get_master_tokens",
+        return_value={"bot_token": "test-vqlake-bot-token", "user_token": "", "app_token": ""},
+    ):
+        audit_code_bad, audit_res_bad = run_audit(
+            db_path,
+            repo_root=tmp_path,
+            slack_alert=True,
+            slack_mode="live",
+            http_post=fake_post,
+        )
+    assert audit_code_bad == 1
+    assert audit_res_bad.slo_compliant is False
+    assert "double_entry_ledger_integrity" in audit_res_bad.details["slo_report"]["breached_slos"]
+    assert len(sent_calls) == 2
+
+    # 5. Missing explicit slo_path fails closed (Exit 1)
+    code_missing, _, _ = run_slo_budget_gate(
+        slo_path=Path(tmp_path) / "nonexistent_slo.json",
+        repo_root=tmp_path,
+        mode="dry_run",
+    )
+    assert code_missing == 1
+
 
 def test_vqlake_headless_cdp_bootstrap() -> None:
     from services.vqlake.cdp_bootstrap import ensure_headless_cdp

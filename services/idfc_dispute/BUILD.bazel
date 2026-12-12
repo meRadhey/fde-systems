@@ -48,10 +48,21 @@ py_library(
 )
 
 py_library(
+    name = "slo_budget",
+    srcs = ["slo_budget.py"],
+    data = ["slo.json"],
+    deps = [
+        "//base:slo_budget",
+    ],
+)
+
+py_library(
     name = "slack_alerter",
     srcs = ["slack_alerter.py"],
     deps = [
         "//base:trace",
+        "//net",
+        "//production",
         "//production:tool_proxy",
     ],
 )
@@ -79,9 +90,11 @@ py_library(
         "case_facts.json",
         "dispute_fsm_state.json",
         "fight_schedule.json",
+        "slo.json",
     ],
     deps = [
         ":slack_alerter",
+        ":slo_budget",
         "//base:trace",
     ],
 )
@@ -120,6 +133,7 @@ py_library(
         ":legal_draft_compiler",
         ":lineage_graph",
         ":slack_alerter",
+        ":slo_budget",
         "//base:trace",
     ],
 )
@@ -165,13 +179,17 @@ py_test(
     srcs = ["idfc_dispute_test.py"],
     data = [
         "dispute_fsm_state.json",
+        "slo.json",
     ],
     deps = [
         ":dispatch_parser",
         ":dispute_fsm",
         ":dossier_schema",
         ":draft_generator",
+        ":forensic_gate",
         ":ledger_reconciliation",
+        ":sla_watchdog",
+        ":slo_budget",
         ":sovereign_voice_validator",
         ":statutory_engine",
         "//util:currency",

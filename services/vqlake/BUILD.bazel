@@ -8,6 +8,34 @@ py_library(
 )
 
 py_library(
+    name = "slo_budget",
+    srcs = ["slo_budget.py"],
+    data = ["slo.json"],
+    deps = [
+        "//base:slo_budget",
+        "//net",
+        "//production",
+    ],
+)
+
+py_library(
+    name = "circuit_breaker",
+    srcs = ["circuit_breaker.py"],
+    deps = [
+        ":slo_budget",
+        "//base:slo_budget",
+    ],
+)
+
+py_test(
+    name = "circuit_breaker_test",
+    srcs = ["circuit_breaker_test.py"],
+    deps = [
+        ":circuit_breaker",
+    ],
+)
+
+py_library(
     name = "ledger_engine",
     srcs = ["ledger_engine.py"],
     deps = [
@@ -189,11 +217,17 @@ py_test(
     srcs = ["vqlake_test.py"],
     data = [
         "fixtures/golden_zoho_invoices.json",
+        "slo.json",
     ],
     deps = [
+        ":circuit_breaker",
         ":ledger_engine",
         ":models",
+        ":schema_forensic_gate",
+        ":slo_budget",
+        ":ssot_store",
         ":zoho_reconciler",
+        "//base:slo_budget",
         "//util:currency",
     ],
 )
@@ -201,7 +235,11 @@ py_test(
 py_library(
     name = "schema_forensic_gate",
     srcs = ["schema_forensic_gate.py"],
+    data = [
+        "slo.json",
+    ],
     deps = [
+        ":slo_budget",
         ":ssot_store",
         "//base:audit",
         "//base:locks",

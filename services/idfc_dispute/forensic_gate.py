@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from base.trace import traced
 from services.idfc_dispute.slack_alerter import dispatch_slack_alert
+from services.idfc_dispute.slo_budget import IDFCDisputeSLOBudgetEnforcer
 
 
 @dataclass
@@ -44,6 +45,7 @@ class ForensicGateReport:
     valves: List[ForensicValveResult]
     violations: List[str]
     checked_at_iso: str
+    slo_report: Optional[Dict[str, Any]] = None
 
 
 def _verify_hash_chain(records: List[Dict[str, Any]]) -> Tuple[bool, List[str]]:
@@ -70,6 +72,13 @@ def evaluate_forensic_gate(
     manifest_path: Optional[Path] = None,
     ledger_path: Optional[Path] = None,
     facts_path: Optional[Path] = None,
+    slo_enforcer: Optional[IDFCDisputeSLOBudgetEnforcer] = None,
+    slo_path: Optional[Path] = None,
+    slack_alert: bool = False,
+    slack_mode: str = "dry_run",
+    slack_channel: Optional[str] = None,
+    slack_client: Optional[Any] = None,
+    http_post: Optional[Any] = None,
 ) -> ForensicGateReport:
     if repo_root is None:
         repo_root = Path(__file__).resolve().parent.parent.parent
@@ -91,6 +100,49 @@ def evaluate_forensic_gate(
     f_path = facts_path or _resolve_ro('case_facts.json')
     g_path = _resolve_ro('gotchas.json')
     s_path = _resolve_ro('fight_schedule.json')
+
+    try:
+        if slo_enforcer is not None:
+            active_slo = slo_enforcer
+        elif slo_path is not None:
+            active_slo = IDFCDisputeSLOBudgetEnforcer(slo_path=slo_path)
+        else:
+            resolved_slo = _resolve_ro('slo.json')
+            active_slo = IDFCDisputeSLOBudgetEnforcer(
+                slo_path=resolved_slo if resolved_slo.is_file() else None
+            )
+    except Exception as exc:
+        slo_err = f'SLO Spec load failure: {exc}'
+        v_slo = ForensicValveResult(
+            valve_name='Valve 0: SLO Budget Specification',
+            exit_code=1,
+            status='FAILED',
+            details=slo_err,
+            violations=[slo_err],
+        )
+        if slack_alert:
+            dispatch_slack_alert(
+                title='IDFC Dispute Forensic Gate SLO Spec Breach (Exit 1)',
+                blocks=[{
+                    'type': 'section',
+                    'text': {'type': 'mrkdwn', 'text': f'*SLO Spec Error:*\n• {slo_err}'},
+                }],
+                severity='DANGER',
+                now_utc=now_utc,
+                mode=slack_mode,
+                repo_root=repo_root,
+                channel=slack_channel,
+                slack_client=slack_client,
+                http_post=http_post,
+            )
+        return ForensicGateReport(
+            decision='DENY',
+            exit_code=1,
+            valves=[v_slo],
+            violations=[slo_err],
+            checked_at_iso=now_utc.isoformat(),
+            slo_report=None,
+        )
 
     valves: List[ForensicValveResult] = []
     all_violations: List[str] = []
@@ -307,13 +359,50 @@ def evaluate_forensic_gate(
     ))
     all_violations.extend(v4_violations)
 
-    overall_code = 0 if all(v.exit_code == 0 for v in valves) else 1
+    ledger_lineage_ok = (v1_code == 0) and not any(
+        v.startswith('Lineage Graph:') or v.startswith('Outbox sweep breach:')
+        for v in v4_violations
+    )
+    active_slo.record_ledger_lineage_integrity(ledger_lineage_ok)
+    active_slo.record_mathematical_identity(v2_code == 0)
+    active_slo.record_forensic_gate_pass(all(v.exit_code == 0 for v in valves))
+
+    slo_report = active_slo.evaluate()
+    if not slo_report.compliant:
+        all_violations.append(
+            f"SLO Budget Breach (Exit 1): {', '.join(slo_report.breached_slos)}"
+        )
+
+    overall_code = 0 if (all(v.exit_code == 0 for v in valves) and slo_report.compliant) else 1
+    if overall_code != 0 and slack_alert:
+        dispatch_slack_alert(
+            title='Forensic Gate FAILED (Exit 1)',
+            blocks=[
+                {
+                    'type': 'section',
+                    'text': {
+                        'type': 'mrkdwn',
+                        'text': '*Forensic Gate Violations Detected:*\n'
+                        + '\n'.join(f'• {v}' for v in all_violations[:5]),
+                    },
+                }
+            ],
+            severity='DANGER',
+            now_utc=now_utc,
+            mode=slack_mode,
+            repo_root=repo_root,
+            channel=slack_channel,
+            slack_client=slack_client,
+            http_post=http_post,
+        )
+
     return ForensicGateReport(
         decision='ALLOW' if overall_code == 0 else 'DENY',
         exit_code=overall_code,
         valves=valves,
         violations=all_violations,
         checked_at_iso=now_utc.isoformat(),
+        slo_report=slo_report.model_dump(mode='json'),
     )
 
 
@@ -324,7 +413,14 @@ def main() -> None:
     parser.add_argument('--manifest', type=str, default=None, help='Explicit evidence_manifest.json path')
     parser.add_argument('--facts', type=str, default=None, help='Explicit case_facts.json path')
     parser.add_argument('--ledger', type=str, default=None, help='Explicit chronology_ledger.jsonl path')
+    parser.add_argument('--slo-path', type=str, default=None, help='Explicit slo.json path')
     parser.add_argument('--slack-alert', action='store_true', help='Dispatch Slack alert on failure')
+    parser.add_argument(
+        '--slack-mode',
+        choices=['dry_run', 'live', 'submit'],
+        default='dry_run' if os.getenv('PYTEST_CURRENT_TEST') else 'live',
+        help='Slack dispatch mode on failure',
+    )
     args = parser.parse_args()
 
     now_utc = datetime.now(timezone.utc)
@@ -340,33 +436,19 @@ def main() -> None:
     m_path = Path(args.manifest) if args.manifest else None
     f_path = Path(args.facts) if args.facts else None
     l_path = Path(args.ledger) if args.ledger else None
+    s_path = Path(args.slo_path) if args.slo_path else None
 
     report = evaluate_forensic_gate(
         now_utc=now_utc,
         manifest_path=m_path,
         facts_path=f_path,
-        ledger_path=l_path
+        ledger_path=l_path,
+        slo_path=s_path,
+        slack_alert=args.slack_alert,
+        slack_mode=args.slack_mode,
     )
 
     print(json.dumps(asdict(report), indent=2))
-
-    if report.exit_code != 0 and args.slack_alert:
-        dispatch_slack_alert(
-            title='Forensic Gate FAILED (Exit 1)',
-            blocks=[
-                {
-                    'type': 'section',
-                    'text': {
-                        'type': 'mrkdwn',
-                        'text': '*Forensic Gate Violations Detected:*\n' + '\n'.join(f'• {v}' for v in report.violations[:5])
-                    }
-                }
-            ],
-            severity='DANGER',
-            now_utc=now_utc,
-            mode='dry_run'
-        )
-
     sys.exit(report.exit_code)
 
 
