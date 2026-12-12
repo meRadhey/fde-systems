@@ -1,0 +1,449 @@
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""Hermetic unit and negative tests for production.drift_prober."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import plistlib
+import subprocess
+import sys
+import time
+from typing import Iterator
+
+import pytest
+
+from base.fuse_guard import is_trunk_sealed, seal_trunk, unseal_trunk
+from production import drift_prober
+from production.drift_prober import DriftProbeReport, main, run_drift_probe
+from util.lineage_compiler import compile_lineage_html
+
+
+def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    clean_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("GIT_DIR", "GIT_WORK_TREE")
+    }
+    return subprocess.run(
+        ["git", *args],
+        cwd=str(repo_root),
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+
+def _create_clean_sandbox_repo(root: Path) -> Path:
+    """Builds a minimal, sealed, clean CitC-compliant sandbox monorepo."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / ".gitignore").write_text(
+        "\n".join(
+            [
+                "__pycache__/",
+                "*.py[cod]",
+                "*.duckdb",
+                ".citc/",
+                ".agents/TRUNK_SEALED",
+                ".agents/fde_monorepo_master_architecture.html",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Minimal .agents & production packages (kept valid for Kythe + Lineage)
+    agents_dir = root / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "OWNERS").write_text("vishaltuli\n", encoding="utf-8")
+    (agents_dir / "BUILD.bazel").write_text(
+        'package(default_visibility = ["//visibility:private"])\n',
+        encoding="utf-8",
+    )
+
+    prod_dir = root / "production"
+    prod_dir.mkdir(parents=True, exist_ok=True)
+    (prod_dir / "OWNERS").write_text("vishaltuli\n", encoding="utf-8")
+    (prod_dir / "BUILD.bazel").write_text(
+        'package(default_visibility = ["//visibility:private"])\n',
+        encoding="utf-8",
+    )
+    (prod_dir / "port_registry.json").write_text(
+        json.dumps(
+            {
+                "ports": {
+                    "9230": {
+                        "service": "remote_trigger_service",
+                        "protocol": "tcp",
+                        "description": "Tailscale Remote Trigger",
+                    }
+                }
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+
+    # Two isolated services under services/
+    for svc in ("alpha", "beta"):
+        sdir = root / "services" / svc
+        sdir.mkdir(parents=True, exist_ok=True)
+        (sdir / "OWNERS").write_text("vishaltuli\n", encoding="utf-8")
+        (sdir / "BUILD.bazel").write_text(
+            'package(default_visibility = ["//visibility:private"])\n',
+            encoding="utf-8",
+        )
+        (sdir / "AGENTS.md").write_text(f"# {svc}\n", encoding="utf-8")
+        (sdir / "GEMINI.md").write_text(f"# {svc}\n", encoding="utf-8")
+        (sdir / "slo.json").write_text('{"availability": 0.999}\n', encoding="utf-8")
+        (sdir / "CONTEXT.md").write_text(f"# {svc} context\n", encoding="utf-8")
+        (sdir / f"{svc}_engine.py").write_text(
+            f'"""Engine for {svc}."""\nVALUE = 1\n',
+            encoding="utf-8",
+        )
+        (sdir / f"{svc}_test.py").write_text(
+            f'"""Tests for {svc}."""\nfrom services.{svc}.{svc}_engine import VALUE\n\ndef test_ok():\n    assert VALUE == 1\n',
+            encoding="utf-8",
+        )
+
+    # Compile living architecture HTML artifact
+    compile_lineage_html(root, agents_dir / "fde_monorepo_master_architecture.html")
+
+    # Initialize git repo & commit clean baseline
+    _git(root, "init")
+    _git(root, "config", "user.email", "sre-test@example.com")
+    _git(root, "config", "user.name", "SRE Test")
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "clean baseline")
+
+    # Seal trunk POSIX read-only
+    seal_trunk(root)
+    return root
+
+
+@pytest.fixture
+def sandbox_repo(tmp_path: Path) -> Iterator[Path]:
+    repo = _create_clean_sandbox_repo(tmp_path / "repo")
+    try:
+        yield repo
+    finally:
+        unseal_trunk(repo)
+
+
+def test_clean_sandbox_passes_exit_0(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack_calls: list[dict] = []
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: slack_calls.append({"args": args, "kwargs": kwargs}) or (True, None),
+    )
+    monkeypatch.setattr(
+        drift_prober,
+        "_query_launchctl_services",
+        lambda: {"com.fde.drift.prober"},
+    )
+
+    report = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=True)
+    assert isinstance(report, DriftProbeReport)
+    assert report.exit_code == 0, f"Expected exit 0, got {report}"
+    assert report.drift_codes == []
+    assert report.violations == []
+    assert report.slack_notified is False
+    assert slack_calls == []
+
+    receipt_file = sandbox_repo / ".citc" / "drift_prober_last.json"
+    assert receipt_file.is_file()
+    saved = json.loads(receipt_file.read_text(encoding="utf-8"))
+    assert saved["exit_code"] == 0
+
+
+def test_negative_unsealed_trunk_drift(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    slack_calls: list[dict] = []
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: slack_calls.append({"args": args, "kwargs": kwargs}) or (True, None),
+    )
+
+    unseal_trunk(sandbox_repo)
+    assert is_trunk_sealed(sandbox_repo) is False
+
+    report = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=True)
+    assert report.exit_code == 1
+    assert "TRUNK_UNSEALED_DRIFT" in report.drift_codes
+    assert report.auto_healed is False
+    assert len(slack_calls) == 1
+
+
+def test_negative_dirty_trunk_drift(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    slack_calls: list[dict] = []
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: slack_calls.append({"args": args, "kwargs": kwargs}) or (True, None),
+    )
+
+    # Create an untracked file on trunk root
+    (sandbox_repo / "rogue_untracked.txt").write_text("dirty\n", encoding="utf-8")
+
+    report = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=True)
+    assert report.exit_code == 1
+    assert "DIRTY_TRUNK_DRIFT" in report.drift_codes
+    assert report.auto_healed is False
+    assert len(slack_calls) == 1
+
+
+def test_negative_lineage_stale_and_auto_heal(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    slack_calls: list[dict] = []
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: slack_calls.append({"args": args, "kwargs": kwargs}) or (True, None),
+    )
+
+    html_path = sandbox_repo / ".agents" / "fde_monorepo_master_architecture.html"
+    html_path.write_text("<html><body>STALE_TAMPERED_HTML</body></html>", encoding="utf-8")
+
+    # Without auto_heal -> Exit 1 (LINEAGE_STALE)
+    report_fail = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=True)
+    assert report_fail.exit_code == 1
+    assert report_fail.drift_codes == ["LINEAGE_STALE"]
+    assert len(slack_calls) == 1
+
+    # With auto_heal=True -> heals via safe_trunk_unseal_guard, reseals trunk, Exit 0
+    slack_calls.clear()
+    report_healed = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=True)
+    assert report_healed.exit_code == 0, f"Expected auto-heal Exit 0, got {report_healed}"
+    assert report_healed.auto_healed is True
+    assert "LINEAGE_STALE" in report_healed.healed_codes
+    assert is_trunk_sealed(sandbox_repo) is True
+    assert slack_calls == []
+
+
+def test_negative_cross_service_visibility_violation(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: (False, "missing_slack_token"),
+    )
+
+    # Inject illegal cross-service import inside services/alpha
+    unseal_trunk(sandbox_repo)
+    bad_file = sandbox_repo / "services" / "alpha" / "alpha_engine.py"
+    bad_file.write_text(
+        "from services.beta.beta_engine import VALUE\n",
+        encoding="utf-8",
+    )
+    _git(sandbox_repo, "add", "services/alpha/alpha_engine.py")
+    _git(sandbox_repo, "commit", "-m", "introduce cross-service import")
+    seal_trunk(sandbox_repo)
+
+    report = run_drift_probe(sandbox_repo, auto_heal=True, notify_slack=True)
+    assert report.exit_code == 1
+    assert "VISIBILITY_BOUNDARY_VIOLATION" in report.drift_codes
+    assert report.auto_healed is False
+
+
+def test_required_daemon_offline_blocks_while_optional_warns(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    monkeypatch.setattr(
+        drift_prober,
+        "_dispatch_slack_alert",
+        lambda *args, **kwargs: (False, "missing_slack_token"),
+    )
+
+    # Add a plist in production/ (optional by default) -> still Exit 0 with warning
+    unseal_trunk(sandbox_repo)
+    plist_file = sandbox_repo / "production" / "com.fde.drift.prober.plist"
+    plist_file.write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<plist version="1.0"><dict>'
+        '<key>Label</key><string>com.fde.drift.prober</string>'
+        '<key>ProgramArguments</key><array><string>python3</string></array>'
+        '</dict></plist>\n',
+        encoding="utf-8",
+    )
+    _git(sandbox_repo, "add", "production/com.fde.drift.prober.plist")
+    _git(sandbox_repo, "commit", "-m", "add optional plist")
+    seal_trunk(sandbox_repo)
+
+    report_warn = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=False)
+    assert report_warn.exit_code == 0
+    assert any("com.fde.drift.prober" in w for w in report_warn.warnings)
+
+    # Mark daemon as required in port_registry.json -> Exit 1
+    unseal_trunk(sandbox_repo)
+    reg_file = sandbox_repo / "production" / "port_registry.json"
+    reg_file.write_text(
+        json.dumps(
+            {
+                "ports": {},
+                "daemons": {
+                    "com.fde.drift.prober": {"required": True},
+                },
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    _git(sandbox_repo, "add", "production/port_registry.json")
+    _git(sandbox_repo, "commit", "-m", "require daemon")
+    seal_trunk(sandbox_repo)
+
+    report_req = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=False)
+    assert report_req.exit_code == 1
+    assert "DAEMON_OFFLINE_DRIFT" in report_req.drift_codes
+
+
+def test_receipt_fallback_to_tmp_on_permission_error(
+    sandbox_repo: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    fallback_file = tmp_path / "fde_drift_prober_fallback.json"
+    monkeypatch.setattr(drift_prober, "FALLBACK_RECEIPT_PATH", fallback_file)
+
+    orig_write_json = drift_prober._atomic_write_json
+
+    def _fail_citc(path: Path, payload: dict) -> None:
+        if ".citc" in str(path):
+            raise PermissionError("read-only .citc")
+        orig_write_json(path, payload)
+
+    monkeypatch.setattr(drift_prober, "_atomic_write_json", _fail_citc)
+
+    report = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=False)
+    assert report.exit_code == 0
+    assert report.receipt_path == str(fallback_file)
+    assert fallback_file.is_file()
+
+
+def test_cli_exit_codes_and_json_output(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+
+    rc_clean = main(["--repo", str(sandbox_repo), "--json", "--no-slack"])
+    assert rc_clean == 0
+    out_clean = json.loads(capsys.readouterr().out)
+    assert out_clean["exit_code"] == 0
+
+    rc_missing = main(["--repo", str(sandbox_repo / "does_not_exist"), "--json", "--no-slack"])
+    assert rc_missing == 2
+    out_missing = json.loads(capsys.readouterr().out)
+    assert out_missing["exit_code"] == 2
+
+
+def test_launchagent_plist_valid() -> None:
+    plist_path = Path(__file__).resolve().parent / "com.fde.drift.prober.plist"
+    assert plist_path.is_file()
+    data = plistlib.loads(plist_path.read_bytes())
+    assert data["Label"] == "com.fde.drift.prober"
+    assert data["StartInterval"] == 21600
+    assert "production.drift_prober" in data["ProgramArguments"]
+    assert "--json" in data["ProgramArguments"]
+    assert data["EnvironmentVariables"]["PYTHONPATH"] == "."
+    assert data["StandardOutPath"] == "/tmp/fde_drift_prober.log"
+    assert data["StandardErrorPath"] == "/tmp/fde_drift_prober.log"
+
+
+def test_lightweight_probe_under_150ms_and_session_resume_drift_alert(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    t0 = time.perf_counter()
+    clean_rep = run_drift_probe(
+        sandbox_repo,
+        auto_heal=False,
+        notify_slack=False,
+        lightweight=True,
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert clean_rep.exit_code == 0
+    assert elapsed_ms < 150.0, f"Lightweight probe took {elapsed_ms:.2f}ms (>= 150ms)"
+
+    # Verify global_session_resume SessionStart hook integration
+    scripts_dir = Path.home() / ".gemini" / "config" / "scripts"
+    resume_file = scripts_dir / "global_session_resume.py"
+    if not resume_file.is_file():
+        return
+
+    # Copy drift_prober into sandbox so global_session_resume finds it in target_repo
+    sandbox_prober = sandbox_repo / "production" / "drift_prober.py"
+    unseal_trunk(sandbox_repo)
+    sandbox_prober.write_text(
+        Path(drift_prober.__file__).read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (sandbox_repo / ".citc").mkdir(parents=True, exist_ok=True)
+    (sandbox_repo / ".citc" / "active_session.json").write_text(
+        json.dumps(
+            {
+                "session_title": "[production] CL_20261212_0dbf0fa9 :: FEAT: drift-prober-check",
+                "cl_id": "CL_20261212_0dbf0fa9",
+                "service": "production",
+                "change_type": "FEAT",
+            }
+        ),
+        encoding="utf-8",
+    )
+    _git(sandbox_repo, "add", "production/drift_prober.py")
+    _git(sandbox_repo, "commit", "-m", "add drift_prober")
+    seal_trunk(sandbox_repo)
+
+    # Clean repo -> SessionStart stays neutral {"injectSteps": []}
+    proc_clean = subprocess.run(
+        [sys.executable, str(resume_file)],
+        input=json.dumps({"workspacePaths": [str(sandbox_repo)]}),
+        text=True,
+        capture_output=True,
+        cwd=str(sandbox_repo),
+        check=False,
+    )
+    assert proc_clean.returncode == 0, proc_clean.stderr
+    assert json.loads(proc_clean.stdout) == {"injectSteps": []}
+
+    # Unseal trunk -> SessionStart surfaces DRIFT_ALERT
+    unseal_trunk(sandbox_repo)
+    proc_drift = subprocess.run(
+        [sys.executable, str(resume_file)],
+        input=json.dumps({"workspacePaths": [str(sandbox_repo)]}),
+        text=True,
+        capture_output=True,
+        cwd=str(sandbox_repo),
+        check=False,
+    )
+    assert proc_drift.returncode == 0, proc_drift.stderr
+    hook_payload = json.loads(proc_drift.stdout)
+    msg = hook_payload["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "DRIFT_ALERT" in msg
+    assert "TRUNK_UNSEALED_DRIFT" in msg
+

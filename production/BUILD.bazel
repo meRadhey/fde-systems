@@ -10,6 +10,7 @@ py_library(
         "canary_metrics.py",
         "circuit_breaker.py",
         "culprit_finder.py",
+        "drift_prober.py",
         "error_budget.py",
         "eval_harness.py",
         "flake_quarantine.py",
@@ -474,6 +475,28 @@ py_test(
 py_test(
     name = "tap_runner_test",
     srcs = ["tap_runner_test.py"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_binary(
+    name = "drift_prober",
+    srcs = ["drift_prober.py"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":production",
+        "//base",
+        "//util",
+    ],
+)
+
+py_test(
+    name = "drift_prober_test",
+    srcs = ["drift_prober_test.py"],
+    data = ["com.fde.drift.prober.plist"],
     deps = [
         ":production",
         "//base",
