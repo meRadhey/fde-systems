@@ -272,11 +272,14 @@ def _probe_net_wiring(repo_root: Path) -> Tuple[bool, str]:
         slack_mod = importlib.import_module("net.slack_socket_listener")
         cdp_mod = importlib.import_module("net.cdp_client")
 
-        if not getattr(slack_mod, "ALLOWED_USER_ID", None) or not getattr(slack_mod, "EXIT_1_SHOUT_CHANNEL", None):
+        allowed_user = getattr(slack_mod, "ALLOWED_USER_ID", None)
+        shout_channel = getattr(slack_mod, "EXIT_1_SHOUT_CHANNEL", None)
+        has_dynamic_resolver = callable(getattr(slack_mod, "resolve_exit_1_shout_channel", None))
+        if not allowed_user or (not shout_channel and not has_dynamic_resolver):
             return False, "net.slack_socket_listener missing ALLOWED_USER_ID or EXIT_1_SHOUT_CHANNEL"
         if not callable(getattr(slack_mod, "run_socket_mode", None)):
             return False, "net.slack_socket_listener.run_socket_mode is not callable"
-        if not slack_mod.is_authorized_user(slack_mod.ALLOWED_USER_ID) or slack_mod.is_authorized_user("U_INVALID"):
+        if not slack_mod.is_authorized_user(allowed_user) or slack_mod.is_authorized_user("U_INVALID"):
             return False, "net.slack_socket_listener.is_authorized_user check failed"
 
         cdp_cfg = cdp_mod.CdpGatewayConfig()
