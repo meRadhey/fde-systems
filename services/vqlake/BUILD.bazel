@@ -146,6 +146,20 @@ py_test(
 py_library(
     name = "sku_resolver",
     srcs = ["sku_resolver.py"],
+    deps = [
+        ":ssot_store",
+    ],
+)
+
+py_test(
+    name = "sku_resolver_test",
+    srcs = ["sku_resolver_test.py"],
+    deps = [
+        ":models",
+        ":sku_resolver",
+        ":ssot_store",
+        ":zoho_invoice_engine",
+    ],
 )
 
 py_library(

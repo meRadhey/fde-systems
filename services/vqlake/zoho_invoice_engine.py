@@ -518,6 +518,7 @@ class ZohoInvoiceEngine:
         order: WhatsAppOrderRecord,
         catalog_path: Optional[Path] = None,
         organization_id: str = DEFAULT_ORG_ID,
+        store: Optional[Any] = None,
     ) -> tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
         """Builds a 1:1 Zoho Books POST /invoices payload or returns fail-closed hold diagnostics."""
         if not order.line_items:
@@ -528,7 +529,9 @@ class ZohoInvoiceEngine:
         unmapped: List[str] = []
 
         for li in order.line_items:
-            item_id, canonical = SKUResolver.resolve_zoho_item(li.name, catalog_path=cat_file)
+            item_id, canonical = SKUResolver.resolve_zoho_item(
+                li.name, catalog_path=cat_file, store=store
+            )
             if not item_id:
                 unmapped.append(li.name)
             else:
@@ -634,6 +637,7 @@ class ZohoInvoiceEngine:
             order,
             catalog_path=self.catalog_path,
             organization_id=self.organization_id,
+            store=self.store,
         )
         if payload is None:
             channel = order.slack_channel or DEFAULT_CHANNEL
