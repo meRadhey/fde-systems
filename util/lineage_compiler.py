@@ -176,7 +176,26 @@ def discover_services(repo_root: Path) -> List[ServiceNode]:
 
 def compile_lineage_svg(graph: LineageGraph) -> str:
     """Compiles living SVG XML with orthogonal cable tray conduits and zero text collisions."""
-    n_services = max(len(graph.services), 1)
+    svc_count = len(graph.services)
+    rule_wires = 4 + svc_count
+    lifecycle_wires = 3
+    gate_wires = 5
+    sre_wires = 5
+    citc_wires = 6
+    tap_wires = svc_count
+    intra_wires = 3 * svc_count
+    total_wires = (
+        rule_wires
+        + lifecycle_wires
+        + gate_wires
+        + sre_wires
+        + citc_wires
+        + tap_wires
+        + intra_wires
+    )
+    graph.wires_count = total_wires
+
+    n_services = max(svc_count, 1)
     pod_width = 720
     pod_spacing = 35
     left_margin = 70
@@ -224,7 +243,7 @@ def compile_lineage_svg(graph: LineageGraph) -> str:
         f'  <rect x="50" y="55" width="{canvas_width - 100}" height="52" rx="12" fill="#0b1528" stroke="#1e293b" stroke-width="2" />',
         '  <text x="75" y="86" fill="#94a3b8" font-size="12" font-weight="bold">ARCHITECTURAL WIRES:</text>',
         '  <line x1="230" y1="82" x2="265" y2="82" stroke="#38bdf8" stroke-width="3" stroke-dasharray="6,4" marker-end="url(#arr-blue)" />',
-        '  <text x="275" y="86" fill="#38bdf8" font-size="11" font-weight="bold">Blue: Rule Inheritance (9)</text>',
+        f'  <text x="275" y="86" fill="#38bdf8" font-size="11" font-weight="bold">Blue: Rule Inheritance ({rule_wires})</text>',
         '  <line x1="480" y1="82" x2="515" y2="82" stroke="#818cf8" stroke-width="3" stroke-dasharray="4,3" marker-end="url(#arr-indigo)" />',
         '  <text x="525" y="86" fill="#a5b4fc" font-size="11" font-weight="bold">Indigo: Lifecycle Hooks (3)</text>',
         '  <line x1="720" y1="82" x2="755" y2="82" stroke="#ef4444" stroke-width="3" marker-end="url(#arr-red)" />',
@@ -236,9 +255,9 @@ def compile_lineage_svg(graph: LineageGraph) -> str:
         '  <line x1="1490" y1="82" x2="1525" y2="82" stroke="#10b981" stroke-width="3" marker-end="url(#arr-emerald)" />',
         '  <text x="1535" y="86" fill="#10b981" font-size="11" font-weight="bold">Green: Engine Cage (Exit 0)</text>',
         '  <line x1="1760" y1="82" x2="1795" y2="82" stroke="#facc15" stroke-width="3" stroke-dasharray="8,4" marker-end="url(#arr-yellow)" />',
-        '  <text x="1805" y="86" fill="#facc15" font-size="11" font-weight="bold">Yellow: TAP Tests (5)</text>',
+        f'  <text x="1805" y="86" fill="#facc15" font-size="11" font-weight="bold">Yellow: TAP Tests ({tap_wires})</text>',
         '  <line x1="2020" y1="82" x2="2055" y2="82" stroke="#f97316" stroke-width="3" stroke-dasharray="6,4" marker-end="url(#arr-orange)" />',
-        '  <text x="2065" y="86" fill="#f97316" font-size="11" font-weight="bold">Orange: Intra-Service (15)</text>',
+        f'  <text x="2065" y="86" fill="#f97316" font-size="11" font-weight="bold">Orange: Intra-Service ({intra_wires})</text>',
         '</g>',
     ])
 
@@ -357,7 +376,7 @@ def compile_lineage_svg(graph: LineageGraph) -> str:
         f'    <text x="1685" y="385" fill="#facc15" font-size="14" font-weight="bold">PRESUBMIT.py (Chromium-Grade Invariant Gatekeeper)</text>',
         f'    <text x="1685" y="410" fill="#fde047" font-size="11">• Hermetic Unit Tests (--disable-socket) | Buildifier Starlark Format Gate</text>',
         f'    <text x="1685" y="432" fill="#fde047" font-size="11">• AST Float Ban across financial services | Package Visibility Boundaries</text>',
-        f'    <text x="1685" y="454" fill="#fde047" font-size="11">• CheckLivingArchitectureInvariants: Asserts 100% Valid XML &amp; Exact 48-Wire Topology</text>',
+        f'    <text x="1685" y="454" fill="#fde047" font-size="11">• CheckLivingArchitectureInvariants: Asserts 100% Valid XML &amp; Exact {total_wires}-Wire Topology</text>',
         f'    <text x="1685" y="480" fill="#4ade80" font-size="12" font-weight="bold">All Valves Green ➔ Exit Code 0 | Any Breach ➔ Hard Block (Exit 1)</text>',
         f'  </g>',
         '</g>',
@@ -655,6 +674,11 @@ def compile_lineage_html(repo_root: Path, output_file: Path) -> Path:
     )
 
     svg_content = compile_lineage_svg(graph)
+    svc_count = len(services)
+    rule_wires = 4 + svc_count
+    tap_wires = svc_count
+    intra_wires = 3 * svc_count
+    total_wires = graph.wires_count
 
     # Validate XML strictly
     try:
@@ -683,17 +707,17 @@ def compile_lineage_html(repo_root: Path, output_file: Path) -> Path:
       <h1 class="text-base font-bold text-sky-400">🏛️ FDE Monorepo: Living Architecture Lineage</h1>
       <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-950 text-emerald-400 border border-emerald-800">AUTONOMOUS LINEAGE COMPILER</span>
       <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-sky-950 text-sky-400 border border-sky-800">""" + str(len(services)) + """ SERVICES DISCOVERED</span>
-      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-950 text-indigo-400 border border-indigo-800">48 WIRES MAPPED</span>
+      <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-950 text-indigo-400 border border-indigo-800">""" + str(total_wires) + """ WIRES MAPPED</span>
     </div>
     <div class="flex items-center gap-2">
       <!-- Interactive Wire Filter Buttons -->
       <button onclick="filterWires('all')" class="wire-btn active px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 rounded text-xs" data-filter="all">All Wires</button>
-      <button onclick="filterWires('wire-rule')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-600 rounded text-xs" data-filter="wire-rule">Rules (9)</button>
+      <button onclick="filterWires('wire-rule')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-sky-400 border border-slate-600 rounded text-xs" data-filter="wire-rule">Rules (""" + str(rule_wires) + """)</button>
       <button onclick="filterWires('wire-sre')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-cyan-400 border border-slate-600 rounded text-xs" data-filter="wire-sre">SRE (5)</button>
       <button onclick="filterWires('wire-gate')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-rose-400 border border-slate-600 rounded text-xs" data-filter="wire-gate">Gate (5)</button>
       <button onclick="filterWires('wire-citc')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-purple-400 border border-slate-600 rounded text-xs" data-filter="wire-citc">CitC (6)</button>
-      <button onclick="filterWires('wire-tap')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-slate-600 rounded text-xs" data-filter="wire-tap">TAP (5)</button>
-      <button onclick="filterWires('wire-intra')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-600 rounded text-xs" data-filter="wire-intra">Intra (15)</button>
+      <button onclick="filterWires('wire-tap')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-yellow-400 border border-slate-600 rounded text-xs" data-filter="wire-tap">TAP (""" + str(tap_wires) + """)</button>
+      <button onclick="filterWires('wire-intra')" class="wire-btn px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-slate-600 rounded text-xs" data-filter="wire-intra">Intra (""" + str(intra_wires) + """)</button>
       
       <div class="h-4 w-px bg-slate-700 mx-1"></div>
       <button onclick="zoomBy(0.8)" class="px-2 py-1 bg-slate-800 hover:bg-slate-700 rounded text-xs text-white">−</button>
@@ -825,10 +849,21 @@ def verify_lineage_sync(
     engine_lines = get_piper_engine_import_lines(root)
     graph = LineageGraph(repo_root=root, services=services, engine_lines=engine_lines)
     svg_content = compile_lineage_svg(graph)
+    expected_total_wires = 23 + (5 * len(services))
     try:
         root_el = ET.fromstring(svg_content)
         if not root_el.tag.endswith("svg"):
             errors.append("LINEAGE_SYNC_FAIL: Compiled SVG root tag is not <svg>")
+        else:
+            rendered_wire_count = sum(
+                1
+                for el in root_el.iter()
+                if el.tag.endswith("path") and "wire" in el.attrib.get("class", "").split()
+            )
+            if rendered_wire_count != expected_total_wires:
+                errors.append(
+                    f"LINEAGE_WIRE_DRIFT: Rendered SVG has {rendered_wire_count} wires, expected {expected_total_wires}"
+                )
     except ET.ParseError as exc:
         errors.append(f"LINEAGE_SYNC_FAIL: Invalid SVG XML: {exc}")
 
@@ -855,6 +890,11 @@ def verify_lineage_sync(
         if expected_badge not in html_text:
             errors.append(
                 f"LINEAGE_STALE: Artifact {target_html} does not match current '{expected_badge}'"
+            )
+        expected_wires_badge = f"{expected_total_wires} WIRES MAPPED"
+        if expected_wires_badge not in html_text:
+            errors.append(
+                f"LINEAGE_WIRE_DRIFT: Artifact {target_html} missing '{expected_wires_badge}' badge"
             )
         for svc in services:
             if f"pod-{svc.name}" not in html_text:

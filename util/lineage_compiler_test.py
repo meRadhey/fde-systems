@@ -20,8 +20,8 @@ def test_discover_services():
     services = discover_services(repo_root)
     svc_names = {s.name for s in services}
 
-    # Must find all 5 services
-    for expected in ("botmart", "idfc_dispute", "life_ops", "portfolio", "vqlake"):
+    # Must find all 6 canonical services
+    for expected in ("botmart", "citadel", "idfc_dispute", "life_ops", "portfolio", "vqlake"):
         assert expected in svc_names, f"Service {expected} missing from discovery"
 
     for s in services:
@@ -92,6 +92,17 @@ def test_compile_lineage_svg_xml_valid():
             wire_id = f"w-{svc.name}{suffix}"
             assert f'id="{wire_id}"' in svg_str, f"Wire {wire_id} missing in compiled SVG"
 
+    expected_total_wires = 23 + (5 * len(services))
+    rendered_wire_count = sum(
+        1
+        for el in root_el.iter()
+        if el.tag.endswith("path") and "wire" in el.attrib.get("class", "").split()
+    )
+    assert rendered_wire_count == expected_total_wires, (
+        f"Expected {expected_total_wires} wires, got {rendered_wire_count}"
+    )
+    assert graph.wires_count == expected_total_wires
+
 
 def test_compile_lineage_html_emits_file(tmp_path: Path):
     """Valve 3: Asserts complete HTML emission with responsive viewport controls."""
@@ -106,3 +117,10 @@ def test_compile_lineage_html_emits_file(tmp_path: Path):
     assert "<!DOCTYPE html>" in content
     assert "Living Architecture" in content
     assert "SERVICES DISCOVERED" in content
+    services = discover_services(repo_root)
+    n_svc = len(services)
+    expected_total = 23 + (5 * n_svc)
+    assert f"{expected_total} WIRES MAPPED" in content
+    assert f"Rules ({4 + n_svc})" in content
+    assert f"TAP ({n_svc})" in content
+    assert f"Intra ({3 * n_svc})" in content

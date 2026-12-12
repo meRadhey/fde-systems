@@ -562,6 +562,7 @@ def CheckLivingArchitectureInvariants(workspace_root: str) -> List[str]:
             discover_services,
             get_piper_engine_import_lines,
             compile_lineage_svg,
+            verify_lineage_sync,
             LineageGraph,
         )
         import xml.etree.ElementTree as ET
@@ -621,6 +622,21 @@ def CheckLivingArchitectureInvariants(workspace_root: str) -> List[str]:
                 wire_id = f"w-{svc.name}{suffix}"
                 if f'id="{wire_id}"' not in svg_str:
                     errors.append(f"LINEAGE_INVARIANT_FAIL: Missing intra-service wire '{wire_id}' for {svc.name}")
+
+        expected_total_wires = 23 + (5 * len(services))
+        rendered_wire_count = sum(
+            1
+            for el in root_el.iter()
+            if el.tag.endswith("path") and "wire" in el.attrib.get("class", "").split()
+        )
+        if rendered_wire_count != expected_total_wires:
+            errors.append(
+                f"LINEAGE_WIRE_DRIFT: Rendered SVG has {rendered_wire_count} wires, expected {expected_total_wires}"
+            )
+
+        sync_ok, sync_errors = verify_lineage_sync(root)
+        if not sync_ok:
+            errors.extend(e for e in sync_errors if not e.startswith("BUILD_ORPHAN_FILE:"))
 
     except Exception as e:
         errors.append(f"LINEAGE_INVARIANT_FAIL: Exception evaluating lineage invariants: {e}")

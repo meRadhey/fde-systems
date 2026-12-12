@@ -111,18 +111,25 @@ def execute_lsc(
             continue
 
         # 3. Run hermetic tests inside isolated CitC worktree
+        import sys
         test_cmd = [
+            sys.executable,
+            "-m",
             "pytest",
             "-q",
             test_file,
             "--disable-socket",
         ]
+        wt_env = _clean_git_env()
+        wt_env["PYTHONPATH"] = str(wt_path)
+        wt_env["TMPDIR"] = f"/tmp/fde_wt_{pkg_clean.replace('/', '_')}"
+        Path(wt_env["TMPDIR"]).mkdir(parents=True, exist_ok=True)
         res = subprocess.run(
             test_cmd,
             cwd=str(wt_path),
             capture_output=True,
             text=True,
-            env=_clean_git_env(),
+            env=wt_env,
         )
         passed = (res.returncode == 0)
         if not passed:
