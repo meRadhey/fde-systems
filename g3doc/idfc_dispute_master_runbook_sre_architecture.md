@@ -8,11 +8,11 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `62e10e6`  
-> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
+> **Live Master SHA:** `6d014b0`  
+> **Synced At:** `2026-12-12 19:01:39 IST` (`2026-12-12T13:31:39Z`)  
 > **Archetype:** `C: Transactional Core`  
 > **SLO Version:** `1.0.0`  
-> **Runbook SHA-256:** `5dd45fd523f6cb6be036a58a14302aa771222e42ea456d99b3eb0d1f3e58fae0`  
+> **Runbook SHA-256:** `c8575628af8f793011e35f0a9843748fbf753bcc3c622e5c95f4626717fd1db1`  
 > **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/idfc_dispute/idfc_dispute_master_runbook_sre_architecture.md`
 <!-- NOTEBOOK_DRIVE_SYNC_END -->
 

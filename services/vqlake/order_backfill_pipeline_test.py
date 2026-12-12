@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+# Copyright 2026 Google FDE Systems Authors. All rights reserved.
+"""Hermetic (--disable-socket) unit tests for services/vqlake/order_backfill_pipeline.py."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import json
+from pathlib import Path
+import sys
+from typing import Any, Dict, List
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from base.slo_budget import SLOSpec, SLOTarget
+from services.vqlake.models import (
+    BankTransaction,
+    OrderLineItemRecord,
+    WhatsAppOrderRecord,
+)
+from services.vqlake.order_backfill_pipeline import (
+    DuckDBBackfillStore,
+    compute_invoice_hash,
+    main as cli_main,
+    resolve_pipeline_config,
+    run_order_backfill_pipeline,
+)
+from services.vqlake.slo_budget import VQLakeSLOBudgetEnforcer
+from services.vqlake.ssot_store import SSOTStore
+
+
+def _write_repo_configs(
+    repo_root: Path,
+    *,
+    write_slack: bool = True,
+    write_zoho: bool = True,
+) -> None:
+    agents_dir = repo_root / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    if write_slack:
+        (agents_dir / "slack_config.json").write_text(
+            json.dumps({"channel_ids": {"vqlake": "C99TESTVQLK"}}),
+            encoding="utf-8",
+        )
+    if write_zoho:
+        (agents_dir / "zoho_config.json").write_text(
+            json.dumps(
+                {
+                    "organization_id": "60099900011",
+                    "api_base": "https://www.zohoapis.in/books/v3",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+
+def _write_catalog(catalog_path: Path) -> None:
+    catalog_path.write_text(
+        json.dumps(
+            {
+                "items": [
+                    {
+                        "item_id": "item_napro_01",
+                        "name": "Naprophen — MIRACALUS",
+                        "sku": "NAPRO-01",
+                        "rate": 180,
+                    },
+                    {
+                        "item_id": "item_vita_02",
+                        "name": "Vita Drops",
+                        "sku": "VITA-02",
+                        "rate": 250,
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _make_order(
+    order_id: str,
+    *,
+    timestamp_str: str,
+    customer_name: str = "Aarav Sharma",
+    phone: str = "9876543210",
+    item_name: str = "Napro Tablet",
+    qty: int = 2,
+    rate_paisa: int = 18000,
+    courier_paisa: int = 0,
+    paid_to: str = "PayZapp",
+    slack_ts: str | None = None,
+) -> WhatsAppOrderRecord:
+    goods_paisa = qty * rate_paisa
+    total_paisa = goods_paisa + courier_paisa
+    return WhatsAppOrderRecord(
+        order_id=order_id,
+        timestamp_str=timestamp_str,
+        raw_text=f"Order {order_id} {customer_name} {item_name} x{qty}",
+        normalized_text=f"Order {order_id}\n{customer_name}\n{item_name} x{qty}",
+        customer_name=customer_name,
+        phone=phone,
+        address="Sector 14, Rohini, New Delhi",
+        pincode="110085",
+        goods_amount_paisa=goods_paisa,
+        courier_amount_paisa=courier_paisa,
+        total_amount_paisa=total_paisa,
+        payment_mode="PREPAID",
+        advance_amount_paisa=total_paisa,
+        paid_to=paid_to,
+        status="POSTED_SLACK",
+        slack_ts=slack_ts,
+        line_items=[
+            OrderLineItemRecord(
+                name=item_name,
+                quantity=qty,
+                rate_paisa=rate_paisa,
+                amount_paisa=goods_paisa,
+            )
+        ],
+    )
+
+
+def test_clean_two_month_backfill_and_bank_match_exit_0(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("ZOHO_ORGANIZATION_ID", raising=False)
+    monkeypatch.delenv("SLACK_CHANNEL_ID", raising=False)
+    _write_repo_configs(tmp_path)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+
+    now_utc = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    recent_ts = (now_utc - timedelta(days=15)).isoformat()
+    boundary_ts = (now_utc - timedelta(days=59)).isoformat()
+    stale_ts = (now_utc - timedelta(days=75)).isoformat()
+
+    ord_recent = _make_order(
+        "ord_recent_01",
+        timestamp_str=recent_ts,
+        customer_name="Rohan Verma",
+        phone="9811112222",
+        qty=2,
+        rate_paisa=18000,
+        slack_ts="1796000001.000100",
+    )
+    ord_boundary = _make_order(
+        "ord_boundary_59d",
+        timestamp_str=boundary_ts,
+        customer_name="Meera Nair",
+        phone="9822223333",
+        item_name="Vita Drops",
+        qty=1,
+        rate_paisa=25000,
+        slack_ts="1792000002.000200",
+    )
+    ord_stale = _make_order(
+        "ord_stale_75d",
+        timestamp_str=stale_ts,
+        customer_name="Old Customer",
+        phone="9833334444",
+        qty=1,
+        rate_paisa=18000,
+        slack_ts="1790000003.000300",
+    )
+
+    tx_recent = BankTransaction(
+        transaction_id="TX_PZ_1001",
+        bank_account="PayZapp",
+        date=(now_utc - timedelta(days=14)).strftime("%Y-%m-%d"),
+        amount_paisa=36000,
+        transaction_type="CREDIT",
+        reference_number="UPI/ord_recent_01",
+        description="UPI from Rohan Verma",
+    )
+    tx_boundary = BankTransaction(
+        transaction_id="TX_PZ_1002",
+        bank_account="PayZapp",
+        date=(now_utc - timedelta(days=58)).strftime("%Y-%m-%d"),
+        amount_paisa=25000,
+        transaction_type="CREDIT",
+        reference_number="UPI/ord_boundary_59d",
+        description="UPI from Meera Nair",
+    )
+
+    db_path = tmp_path / "vqlake_ssot.db"
+    duckdb_path = tmp_path / "backfill.duckdb"
+    held_state_path = tmp_path / "held_state.json"
+
+    created_payloads: List[Dict[str, Any]] = []
+    slack_posts: List[tuple[str, str, str]] = []
+
+    def fake_zoho_creator(payload: Dict[str, Any]) -> Dict[str, Any]:
+        created_payloads.append(payload)
+        idx = len(created_payloads)
+        return {
+            "invoice_id": f"zinv_{idx:04d}",
+            "invoice_number": f"VQ/26-27/{1000 + idx}",
+            "currency_code": "INR",
+        }
+
+    def fake_slack_poster(channel: str, thread_ts: str, text: str, **_: Any) -> bool:
+        slack_posts.append((channel, thread_ts, text))
+        return True
+
+    result = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=duckdb_path,
+        orders=[ord_recent, ord_boundary, ord_stale],
+        bank_transactions=[tx_recent, tx_boundary],
+        days=60,
+        dry_run=False,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        held_state_path=held_state_path,
+        zoho_invoice_creator=fake_zoho_creator,
+        slack_thread_poster=fake_slack_poster,
+        notify_slack=False,
+    )
+
+    assert result.exit_code == 0
+    assert result.status == "COMPLETED"
+    assert result.slo_compliant is True
+    assert result.orders_in_window == 2
+    assert result.out_of_window_skipped_count == 1
+    assert result.invoiced_count == 2
+    assert result.reconciled_count == 2
+    assert result.ledger_entries_count == 4
+    assert result.outbox_events_count == 2
+    assert len(created_payloads) == 2
+    assert all(p["organization_id"] == "60099900011" for p in created_payloads)
+    assert len(result.reconciliation_matches) == 2
+    assert result.reconciliation_report.total_reconciled_paisa == 61000
+    assert result.zoho_reconciler_discrepancies == {}
+    assert len(slack_posts) == 2
+    assert all(ch == "C99TESTVQLK" for ch, _, _ in slack_posts)
+
+    # Verify DuckDB LedgerEntry double-entry balance and OutboxEvent keying
+    ddb = DuckDBBackfillStore(duckdb_path)
+    entries = ddb.list_ledger_entries()
+    outbox = ddb.list_outbox_events()
+    assert len(entries) == 4
+    assert sum(e.amount_paisa for e in entries if e.entry_type == "DEBIT") == sum(
+        e.amount_paisa for e in entries if e.entry_type == "CREDIT"
+    )
+    assert {e.aggregate_id for e in outbox} == {"ord_recent_01", "ord_boundary_59d"}
+    assert all(e.status == "PUBLISHED" for e in outbox)
+    expected_hash = compute_invoice_hash(ord_recent, "INR")
+    assert any(expected_hash in e.event_id for e in outbox)
+
+    # Verify CLI --days 60 --dry-run --json exits 0 cleanly
+    cli_exit = cli_main(
+        [
+            "--days",
+            "60",
+            "--dry-run",
+            "--json",
+            "--db-path",
+            str(db_path),
+            "--duckdb-path",
+            str(duckdb_path),
+            "--catalog-path",
+            str(catalog_path),
+            "--repo-root",
+            str(tmp_path),
+            "--now-utc",
+            now_utc.isoformat(),
+        ]
+    )
+    assert cli_exit == 0
+
+
+def test_duplicate_order_id_idempotency_zero_double_invoicing(tmp_path: Path) -> None:
+    _write_repo_configs(tmp_path)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+
+    now_utc = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    order = _make_order(
+        "ord_dup_001",
+        timestamp_str=(now_utc - timedelta(days=5)).isoformat(),
+        slack_ts="1796500001.000100",
+    )
+    order_dup_copy = order.model_copy(deep=True)
+
+    db_path = tmp_path / "ssot_dup.db"
+    duckdb_path = tmp_path / "backfill_dup.duckdb"
+    held_state_path = tmp_path / "held_dup.json"
+    zoho_calls: List[str] = []
+
+    def fake_zoho_creator(payload: Dict[str, Any]) -> Dict[str, Any]:
+        zoho_calls.append(payload["order_id"])
+        return {
+            "invoice_id": "zinv_dup_001",
+            "invoice_number": "VQ/26-27/2001",
+            "currency_code": "INR",
+        }
+
+    # Run 1: same order_id appears twice in the input batch
+    res1 = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=duckdb_path,
+        orders=[order, order_dup_copy],
+        days=60,
+        dry_run=False,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        held_state_path=held_state_path,
+        zoho_invoice_creator=fake_zoho_creator,
+        slack_thread_poster=lambda *a, **k: True,
+        notify_slack=False,
+    )
+    assert res1.exit_code == 0
+    assert res1.invoiced_count == 1
+    assert res1.duplicate_skipped_count == 1
+    assert zoho_calls == ["ord_dup_001"]
+
+    # Run 2: replay same order_id against persisted SSOTStore + DuckDBBackfillStore
+    res2 = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=duckdb_path,
+        orders=[order],
+        days=60,
+        dry_run=False,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        held_state_path=held_state_path,
+        zoho_invoice_creator=fake_zoho_creator,
+        slack_thread_poster=lambda *a, **k: True,
+        notify_slack=False,
+    )
+    assert res2.exit_code == 0
+    assert res2.invoiced_count == 0
+    assert res2.duplicate_skipped_count == 1
+    assert zoho_calls == ["ord_dup_001"]
+
+    ddb = DuckDBBackfillStore(duckdb_path)
+    assert len(ddb.list_outbox_events(aggregate_id="ord_dup_001")) == 1
+    assert len(ddb.list_ledger_entries(order_id="ord_dup_001")) == 2
+
+
+def test_missing_config_and_currency_mismatch_fail_closed(tmp_path: Path, monkeypatch) -> None:
+    for env_var in (
+        "ZOHO_ORGANIZATION_ID",
+        "ZOHO_ORG_ID",
+        "ZOHO_ACCESS_TOKEN",
+        "ZOHO_OAUTH_TOKEN",
+        "VQLAKE_SLACK_CHANNEL_ID",
+        "SLACK_WATCHDOG_CHANNEL_ID",
+        "SLACK_CHANNEL_ID",
+        "VQLAKE_SLACK_BOT_TOKEN",
+        "RANCHO_SLACK_BOT_TOKEN",
+        "SLACK_BOT_TOKEN",
+        "SLACK_MASTER_BOT_TOKEN",
+        "META_SCUBA_SLACK_BOT_TOKEN",
+    ):
+        monkeypatch.delenv(env_var, raising=False)
+
+    now_utc = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    order = _make_order("ord_cfg_01", timestamp_str=now_utc.isoformat())
+
+    # 1. Missing Slack config -> ValueError + CLI Exit 1
+    no_slack_root = tmp_path / "no_slack"
+    _write_repo_configs(no_slack_root, write_slack=False, write_zoho=True)
+    with pytest.raises(ValueError, match="Slack"):
+        run_order_backfill_pipeline(
+            db_path=tmp_path / "ns.db",
+            orders=[order],
+            dry_run=True,
+            now_utc=now_utc,
+            repo_root=no_slack_root,
+            secret_getter=lambda _: "",
+        )
+    assert (
+        cli_main(
+            [
+                "--dry-run",
+                "--db-path",
+                str(tmp_path / "ns.db"),
+                "--repo-root",
+                str(no_slack_root),
+            ]
+        )
+        == 1
+    )
+
+    # 2. Missing Zoho config -> ValueError + CLI Exit 1
+    no_zoho_root = tmp_path / "no_zoho"
+    _write_repo_configs(no_zoho_root, write_slack=True, write_zoho=False)
+    with pytest.raises(ValueError, match="Zoho"):
+        run_order_backfill_pipeline(
+            db_path=tmp_path / "nz.db",
+            orders=[order],
+            dry_run=True,
+            now_utc=now_utc,
+            repo_root=no_zoho_root,
+            secret_getter=lambda _: "",
+        )
+    assert (
+        cli_main(
+            [
+                "--dry-run",
+                "--db-path",
+                str(tmp_path / "nz.db"),
+                "--repo-root",
+                str(no_zoho_root),
+            ]
+        )
+        == 1
+    )
+
+    # 3. Currency mismatch (order currency USD != INR) -> ValueError
+    valid_root = tmp_path / "valid"
+    _write_repo_configs(valid_root)
+    catalog_path = tmp_path / "cat.json"
+    _write_catalog(catalog_path)
+
+    with pytest.raises(ValueError, match="Currency mismatch"):
+        run_order_backfill_pipeline(
+            db_path=tmp_path / "cur1.db",
+            orders=[order],
+            order_currencies={"ord_cfg_01": "USD"},
+            expected_currency="INR",
+            dry_run=True,
+            now_utc=now_utc,
+            repo_root=valid_root,
+            catalog_path=catalog_path,
+            secret_getter=lambda _: "",
+        )
+
+    # 4. Currency mismatch returned from Zoho invoice creator -> ValueError
+    with pytest.raises(ValueError, match="Currency mismatch"):
+        run_order_backfill_pipeline(
+            db_path=tmp_path / "cur2.db",
+            orders=[order],
+            expected_currency="INR",
+            dry_run=False,
+            now_utc=now_utc,
+            repo_root=valid_root,
+            catalog_path=catalog_path,
+            held_state_path=tmp_path / "held_cur.json",
+            zoho_invoice_creator=lambda p: {
+                "invoice_id": "z_usd_1",
+                "invoice_number": "VQ/USD/1",
+                "currency_code": "USD",
+            },
+            slack_thread_poster=lambda *a, **k: True,
+            notify_slack=False,
+            secret_getter=lambda _: "",
+        )
+
+    # 5. Dynamic Keychain resolution works when repo config is absent
+    kc_secrets = {
+        "ZOHO_ORGANIZATION_ID": "60088877766",
+        "ZOHO_ACCESS_TOKEN": "kc-zoho-token",
+        "VQLAKE_SLACK_CHANNEL_ID": "C88KEYCHAIN",
+        "VQLAKE_SLACK_BOT_TOKEN": "kc-slack-token",
+    }
+    cfg = resolve_pipeline_config(
+        repo_root=tmp_path / "empty_repo",
+        dry_run=False,
+        secret_getter=lambda key: kc_secrets.get(key, ""),
+    )
+    assert cfg.zoho_organization_id == "60088877766"
+    assert cfg.slack_channel == "C88KEYCHAIN"
+    assert cfg.zoho_access_token == "kc-zoho-token"
+    assert cfg.slack_bot_token == "kc-slack-token"
+
+
+def test_slo_json_budget_breach_fails_closed_exit_1(tmp_path: Path) -> None:
+    _write_repo_configs(tmp_path)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+
+    now_utc = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
+    order = _make_order(
+        "ord_slo_01",
+        timestamp_str=(now_utc - timedelta(days=3)).isoformat(),
+        slack_ts="1796600001.000100",
+    )
+
+    # 1. Breached VQLakeSLOBudgetEnforcer -> Exit 1 fail-closed
+    bad_enforcer = VQLakeSLOBudgetEnforcer()
+    bad_enforcer.record_zoho_reconciliation(False)
+
+    res_bad = run_order_backfill_pipeline(
+        db_path=tmp_path / "slo_bad.db",
+        orders=[order],
+        days=60,
+        dry_run=True,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        slo_enforcer=bad_enforcer,
+        notify_slack=False,
+    )
+    assert res_bad.exit_code == 1
+    assert res_bad.slo_compliant is False
+    assert res_bad.status == "SLO_BREACHED"
+    assert res_bad.alert_receipt is not None
+    assert "zoho_invoice_reconciliation_ratio" in res_bad.alert_receipt["breached_slos"]
+
+    # 2. Runtime threshold_ms breach in custom slo.json -> Exit 1 via CLI
+    custom_slo = tmp_path / "strict_runtime_slo.json"
+    custom_slo.write_text(
+        json.dumps(
+            {
+                "service": "vqlake",
+                "version": "1.0.0",
+                "slo_targets": [
+                    {
+                        "name": "backfill_runtime_budget",
+                        "metric": "vqlake_backfill_runtime_ms",
+                        "target_percent": 100.0,
+                        "window_days": 30,
+                        "threshold_ms": 0.0001,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = SSOTStore(db_path=tmp_path / "slo_cli.db")
+    store.save_order(order)
+
+    cli_exit = cli_main(
+        [
+            "--days",
+            "60",
+            "--dry-run",
+            "--json",
+            "--db-path",
+            str(tmp_path / "slo_cli.db"),
+            "--duckdb-path",
+            str(tmp_path / "slo_cli.duckdb"),
+            "--catalog-path",
+            str(catalog_path),
+            "--slo-path",
+            str(custom_slo),
+            "--repo-root",
+            str(tmp_path),
+            "--now-utc",
+            now_utc.isoformat(),
+        ]
+    )
+    assert cli_exit == 1
+
+    # Sanity: SLOSpec direct runtime breach also fails closed when max_runtime_ms is 0
+    res_rt = run_order_backfill_pipeline(
+        db_path=tmp_path / "slo_rt.db",
+        orders=[order],
+        days=60,
+        dry_run=True,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        max_runtime_ms=Decimal("0"),
+        notify_slack=False,
+    )
+    assert res_rt.exit_code == 1
+    assert res_rt.slo_compliant is False

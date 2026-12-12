@@ -8,11 +8,11 @@
 ---
 
 <!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `62e10e6`  
-> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
+> **Live Master SHA:** `6d014b0`  
+> **Synced At:** `2026-12-12 19:01:39 IST` (`2026-12-12T13:31:39Z`)  
 > **Archetype:** `A: Data/Funnel`  
 > **SLO Version:** `1.0.0`  
-> **Runbook SHA-256:** `4adcb6c47e16138ca8333fa8be02c41451905e35fe79dc140e920db74d8188ae`  
+> **Runbook SHA-256:** `c8a48977807063a75580e8ea522dc9e820ccaab997b423467d718d317cb4f569`  
 > **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/botmart/botmart_master_runbook_sre_architecture.md`
 <!-- NOTEBOOK_DRIVE_SYNC_END -->
 

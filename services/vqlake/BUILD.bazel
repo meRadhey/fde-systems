@@ -312,3 +312,39 @@ py_test(
         ":ssot_store",
     ],
 )
+
+py_library(
+    name = "order_backfill_pipeline",
+    srcs = ["order_backfill_pipeline.py"],
+    data = ["slo.json"],
+    deps = [
+        ":circuit_breaker",
+        ":duckdb_reconciler",
+        ":models",
+        ":pincode_resolver",
+        ":sku_resolver",
+        ":slo_budget",
+        ":ssot_store",
+        ":whatsapp_export_ingestor",
+        ":zoho_invoice_engine",
+        ":zoho_reconciler",
+        "//base:keychain_vault",
+        "//base:locks",
+        "//base:slo_budget",
+        "//base:trace",
+        "//net",
+        "//util:currency",
+    ],
+)
+
+py_test(
+    name = "order_backfill_pipeline_test",
+    srcs = ["order_backfill_pipeline_test.py"],
+    deps = [
+        ":models",
+        ":order_backfill_pipeline",
+        ":slo_budget",
+        ":ssot_store",
+        "//base:slo_budget",
+    ],
+)

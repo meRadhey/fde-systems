@@ -1,12 +1,3 @@
-<!-- NOTEBOOK_DRIVE_SYNC_START -->
-> **Live Master SHA:** `62e10e6`  
-> **Synced At:** `2026-12-12 18:58:23 IST` (`2026-12-12T13:28:23Z`)  
-> **Archetype:** `B: Signal/Pattern Engine`  
-> **SLO Version:** `1.0.0`  
-> **Runbook SHA-256:** `f1ba5e03f6b9ceff5451470213c11c1d4471ee818758ee0ecf399d754e6fce61`  
-> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/citadel/citadel_master_runbook_sre_architecture.md`
-<!-- NOTEBOOK_DRIVE_SYNC_END -->
-
 # Citadel Master Runbook & SRE Architecture (`//services/citadel`)
 
 > **Package:** `//services/citadel`  
@@ -15,6 +6,15 @@
 > **Authority:** Google SRE Standard & Monorepo Deterministic Invariant Contract
 
 ---
+
+<!-- NOTEBOOK_DRIVE_SYNC_START -->
+> **Live Master SHA:** `6d014b0`  
+> **Synced At:** `2026-12-12 19:01:39 IST` (`2026-12-12T13:31:39Z`)  
+> **Archetype:** `B: Signal/Pattern Engine`  
+> **SLO Version:** `1.0.0`  
+> **Runbook SHA-256:** `65ffb73834142960bf2dfcc323c21c0739dbb0502300be0ff8c18b3fe2d90285`  
+> **Google Drive Mirror:** `$HOME/Library/CloudStorage/GoogleDrive-tuli@vanquishnutrition.com/My Drive/FDE-Systems/citadel/citadel_master_runbook_sre_architecture.md`
+<!-- NOTEBOOK_DRIVE_SYNC_END -->
 
 ## 1. Subsystem Overview & Core Mission
 - **Package:** `//services/citadel`
