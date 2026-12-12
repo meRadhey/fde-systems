@@ -329,3 +329,25 @@ def test_presubmit_runs_buildifier_zero_skip_on_py_only_diff(tmp_path: Path, cap
     assert "Skipping Buildifier" not in captured.out
     mock_buildifier.assert_called_once_with(str(tmp_path))
 
+
+def test_presubmit_blocks_ds_store_artifact(tmp_path: Path):
+    assert PRESUBMIT.CheckDSStoreArtifact(str(tmp_path)) == []
+
+    svc_dir = tmp_path / "services"
+    svc_dir.mkdir(parents=True)
+    ds_file = svc_dir / ".DS_Store"
+    ds_file.write_bytes(b"\x00\x00\x00\x01Bud1")
+
+    errors = PRESUBMIT.CheckDSStoreArtifact(str(tmp_path))
+    assert len(errors) == 1
+    assert "PRESUBMIT_BLOCKED [DS_STORE_ARTIFACT]" in errors[0]
+    assert "services/.DS_Store" in errors[0]
+
+    # Verify .citc and .git internal directories are ignored
+    ds_file.unlink()
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir()
+    (citc_dir / ".DS_Store").write_bytes(b"ignored")
+    assert PRESUBMIT.CheckDSStoreArtifact(str(tmp_path)) == []
+
+

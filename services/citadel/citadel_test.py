@@ -24,6 +24,7 @@ def test_citadel_parity_files_exist() -> None:
         "GEMINI.md",
         "CONTEXT.md",
         "slo.json",
+        "README.md",
         "citadel_test.py",
         "aggregator.py",
         "digest.py",

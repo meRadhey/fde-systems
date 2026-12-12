@@ -225,9 +225,9 @@ def sync_notebook(
     is_remote_configured = bool(token) or (remote_transport is not None)
 
     if not is_remote_configured:
-        if require_remote:
+        if require_remote or not allow_offline:
             sys.stderr.write(
-                "[NOTEBOOK_SYNC_ERROR] Missing remote credentials under --require-remote. Failing closed.\n"
+                "[NOTEBOOK_SYNC_ERROR] Missing remote credentials in non-offline runtime. Failing closed.\n"
             )
             record_session_usage(root, exit_code=2)
             receipt["status"] = "MISSING_CREDENTIALS_FAIL_CLOSED"
@@ -241,14 +241,23 @@ def sync_notebook(
         return 0, receipt
 
     # Step 3: Remote Upload Execution
+    if not token and remote_transport is None:
+        sys.stderr.write(
+            "[NOTEBOOK_SYNC_ERROR] Missing remote auth token in non-test runtime. Failing closed.\n"
+        )
+        record_session_usage(root, exit_code=2)
+        receipt["status"] = "MISSING_CREDENTIALS_FAIL_CLOSED"
+        return 2, receipt
+
     endpoint = os.environ.get(
         "NOTEBOOK_SYNC_ENDPOINT",
         f"https://notebooklm.google.com/api/v1/notebooks/{NOTEBOOK_ID}/sources",
     )
     headers = {
-        "Authorization": f"Bearer {token or 'mock-token'}",
         "Content-Type": "application/json; charset=utf-8",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     payload = {
         "notebook_id": NOTEBOOK_ID,
         "title": rb_path.name,

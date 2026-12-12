@@ -818,6 +818,25 @@ def _record_pii_gate_audit_and_rotate(
         fh.write(json.dumps(entry) + "\n")
 
 
+def CheckDSStoreArtifact(workspace_root: str) -> List[str]:
+    """Fail-closed gate blocking any macOS .DS_Store artifact anywhere in the repo."""
+    errors: List[str] = []
+    root = Path(workspace_root).resolve()
+    if not root.is_dir():
+        return errors
+    found_paths: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in (".git", ".citc"))
+        if ".DS_Store" in filenames:
+            rel = (Path(dirpath) / ".DS_Store").relative_to(root).as_posix()
+            found_paths.append(rel)
+    for rel_path in sorted(found_paths):
+        errors.append(
+            f"PRESUBMIT_BLOCKED [DS_STORE_ARTIFACT] macOS .DS_Store artifact detected at {rel_path}"
+        )
+    return errors
+
+
 def CheckPIIAndSecretGate(
     workspace_root: str,
     *,
@@ -1133,6 +1152,9 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
 
     print("[PRESUBMIT] Running Headless Healer Outage E2E Lock...")
     errors.extend(CheckHeadlessHealerLock(workspace_root))
+
+    print("[PRESUBMIT] Running Permanent .DS_Store Artifact Blocker Gate...")
+    errors.extend(CheckDSStoreArtifact(workspace_root))
 
     print("[PRESUBMIT] Running Permanent PII & Secret Blocker Gate...")
     errors.extend(CheckPIIAndSecretGate(workspace_root))

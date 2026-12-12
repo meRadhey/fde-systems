@@ -1208,6 +1208,71 @@ class LifeOpsManifestAndBootstrapTest(unittest.TestCase):
                 self.assertEqual(code_lin, 2)
                 self.assertEqual(receipt_lin["status"], "LINEAGE_DEGRADED_FAIL_CLOSED")
 
+    def test_notebook_sync_fail_closed_without_token_and_succeeds_with_token(self) -> None:
+        """Eliminates mock-token fallback: non-test runtime without token fails closed; valid token sends Bearer."""
+        from services.life_ops.notebook_sync import sync_notebook
+
+        repo_root = Path(__file__).resolve().parent.parent.parent
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            temp_rb = Path(tmp_dir) / "life_ops_master_runbook_sre_architecture.md"
+            temp_rb.write_text("# Runbook\n---\n## 1. Overview\nToken validation test\n", encoding="utf-8")
+
+            with (
+                patch("services.life_ops.notebook_sync.load_env_file"),
+                patch.dict(
+                    os.environ,
+                    {"LIFEOPS_NOTEBOOK_TOKEN": "", "NOTEBOOKLM_TOKEN": "", "GDRIVE_API_KEY": ""},
+                    clear=False,
+                ),
+                patch("services.life_ops.notebook_sync.urllib.request.urlopen") as mock_urlopen,
+            ):
+                code_missing, receipt_missing = sync_notebook(
+                    repo_root=repo_root,
+                    runbook_path=temp_rb,
+                    allow_offline=False,
+                    require_remote=False,
+                )
+                self.assertEqual(code_missing, 2)
+                self.assertEqual(receipt_missing["status"], "MISSING_CREDENTIALS_FAIL_CLOSED")
+                mock_urlopen.assert_not_called()
+
+            captured_headers: list[dict[str, str]] = []
+
+            class _FakeResp:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, exc_type, exc, tb):
+                    return False
+
+                def getcode(self) -> int:
+                    return 200
+
+            def fake_urlopen(req: urllib.request.Request, timeout: float = 10.0):
+                captured_headers.append({k.lower(): v for k, v in req.header_items()})
+                return _FakeResp()
+
+            with (
+                patch("services.life_ops.notebook_sync.load_env_file"),
+                patch.dict(
+                    os.environ,
+                    {"LIFEOPS_NOTEBOOK_TOKEN": "valid-test-token", "NOTEBOOKLM_TOKEN": "", "GDRIVE_API_KEY": ""},
+                    clear=False,
+                ),
+                patch("services.life_ops.notebook_sync.urllib.request.urlopen", side_effect=fake_urlopen),
+            ):
+                code_ok, receipt_ok = sync_notebook(
+                    repo_root=repo_root,
+                    runbook_path=temp_rb,
+                    allow_offline=False,
+                    require_remote=True,
+                    slack_transport=lambda req, timeout: (200, '{"ok": true}'),
+                )
+                self.assertEqual(code_ok, 0)
+                self.assertEqual(receipt_ok["status"], "REMOTE_SYNC_CONFIRMED")
+                self.assertEqual(len(captured_headers), 1)
+                self.assertEqual(captured_headers[0].get("authorization"), "Bearer valid-test-token")
+
 
 
 def test_life_ops_headless_cdp_bootstrap() -> None:
