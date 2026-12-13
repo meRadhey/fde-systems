@@ -63,6 +63,7 @@ from services.vqlake.slo_budget import (
     VQLakeSLOBudgetEnforcer,
     _find_repo_root,
     dispatch_vqlake_slo_alert,
+    resolve_vqlake_slack_channel,
 )
 from services.vqlake.ssot_store import DEFAULT_DB_PATH, SSOTStore
 from services.vqlake.whatsapp_export_ingestor import WhatsAppExportIngestor
@@ -236,8 +237,16 @@ def resolve_pipeline_config(
                 keychain_keys=("VQLAKE_SLACK_CHANNEL_ID", "SLACK_WATCHDOG_CHANNEL_ID", "SLACK_CHANNEL_ID"),
                 strict=True,
             ) or ""
-    except SlackRoutingConfigError as exc:
-        raise ValueError(f"Missing Slack routing config: {exc}") from exc
+    except SlackRoutingConfigError:
+        resolved_slack_channel = ""
+
+    if not resolved_slack_channel:
+        fallback_channel = resolve_vqlake_slack_channel(repo_root=root)
+        if fallback_channel and str(fallback_channel).strip():
+            resolved_slack_channel = validate_slack_channel(
+                str(fallback_channel).strip(),
+                source="slo_budget.resolve_vqlake_slack_channel",
+            )
 
     if not resolved_slack_channel:
         raise ValueError(

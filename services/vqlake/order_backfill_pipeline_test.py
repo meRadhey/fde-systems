@@ -368,6 +368,11 @@ def test_missing_config_and_currency_mismatch_fail_closed(tmp_path: Path, monkey
     # 1. Missing Slack config -> ValueError + CLI Exit 1
     no_slack_root = tmp_path / "no_slack"
     _write_repo_configs(no_slack_root, write_slack=False, write_zoho=True)
+    monkeypatch.setattr(
+        "services.vqlake.order_backfill_pipeline.resolve_vqlake_slack_channel",
+        lambda repo_root=None: "",
+        raising=False,
+    )
     with pytest.raises(ValueError, match="Slack"):
         run_order_backfill_pipeline(
             db_path=tmp_path / "ns.db",
@@ -565,3 +570,53 @@ def test_slo_json_budget_breach_fails_closed_exit_1(tmp_path: Path) -> None:
     )
     assert res_rt.exit_code == 1
     assert res_rt.slo_compliant is False
+
+
+def test_backfill_resolves_slack_channel_via_slo_budget_when_repo_config_missing(tmp_path: Path, monkeypatch):
+    """TDD: Falls back to resolve_vqlake_slack_channel when repo slack_config.json is absent."""
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    monkeypatch.setattr(
+        "services.vqlake.order_backfill_pipeline.resolve_vqlake_slack_channel",
+        lambda repo_root=None: "#vq-orders-watchdog",
+        raising=False,
+    )
+    res = run_order_backfill_pipeline(
+        db_path=tmp_path / "fallback_ok.db",
+        orders=[],
+        days=60,
+        dry_run=True,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_org_id="60012345678",
+        secret_getter=lambda _k: "",
+    )
+    assert res.exit_code == 0
+
+
+def test_backfill_fails_closed_when_both_repo_config_and_slo_resolver_empty(tmp_path: Path, monkeypatch):
+    """Negative: Fails closed with ValueError when both repo config and slo_budget resolver return empty."""
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    monkeypatch.setattr(
+        "services.vqlake.order_backfill_pipeline.resolve_vqlake_slack_channel",
+        lambda repo_root=None: "",
+        raising=False,
+    )
+    with pytest.raises(ValueError, match="Missing Slack"):
+        run_order_backfill_pipeline(
+            db_path=tmp_path / "fallback_fail.db",
+            orders=[],
+            days=60,
+            dry_run=True,
+            now_utc=now_utc,
+            repo_root=tmp_path,
+            catalog_path=catalog_path,
+            notify_slack=False,
+            zoho_org_id="60012345678",
+            secret_getter=lambda _k: "",
+        )
