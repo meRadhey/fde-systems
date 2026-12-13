@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 from decimal import Decimal
+import json
 import os
+from pathlib import Path
 import sys
 import time
 from typing import Any, Dict, Optional, Sequence
@@ -14,6 +16,25 @@ from services.citadel.aggregator import collect_iron_triangle
 from services.citadel.slo_budget import CitadelSLOBudgetEnforcer
 
 DEFAULT_DIGEST_CHANNEL = "#citadel-digest"
+
+
+def resolve_citadel_digest_channel(repo_root: Optional[Path] = None) -> str:
+    """Resolves Citadel digest Slack channel from env, repo slack_config.json, or fallback."""
+    env_ch = (os.getenv("CITADEL_DIGEST_CHANNEL") or "").strip()
+    if env_ch:
+        return env_ch
+    root = repo_root or Path(__file__).resolve().parents[2]
+    for rel in (".agents/slack_config.json", ".citc/slack_config.json"):
+        cfg_path = root / rel
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                ch = (data.get("channels", {}) or {}).get("citadel", "")
+                if isinstance(ch, str) and ch.strip():
+                    return ch.strip()
+            except Exception:
+                continue
+    return DEFAULT_DIGEST_CHANNEL
 
 
 def format_digest_text(snapshot: Dict[str, Any]) -> str:
@@ -61,8 +82,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Send Citadel daily Slack executive digest.")
     parser.add_argument(
         "--channel",
-        default=os.getenv("CITADEL_DIGEST_CHANNEL") or DEFAULT_DIGEST_CHANNEL,
-        help="Target Slack channel ID or name (default: CITADEL_DIGEST_CHANNEL or #citadel-digest)",
+        default=resolve_citadel_digest_channel(),
+        help="Target Slack channel ID or name (default: CITADEL_DIGEST_CHANNEL, slack_config.json, or #citadel-digest)",
     )
     args = parser.parse_args(argv)
     t0 = time.monotonic()

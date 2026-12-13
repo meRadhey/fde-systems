@@ -52,6 +52,40 @@ def probe_sqlite_readonly(db_path: Path) -> Dict[str, object]:
         }
 
 
+def _collect_tier1_slo_summary(services_root: Optional[Path] = None) -> Dict[str, object]:
+    """Reads Tier-1 slo.json specs read-only across botmart, citadel, life_ops, and portfolio."""
+    import json
+
+    root = services_root or (Path(__file__).resolve().parents[1])
+    tier1_services = ("botmart", "citadel", "life_ops", "portfolio")
+    results: Dict[str, Dict[str, object]] = {}
+    all_valid = True
+    for svc in tier1_services:
+        slo_path = root / svc / "slo.json"
+        if not slo_path.is_file():
+            results[svc] = {"valid": False, "reason": "missing_slo_json"}
+            all_valid = False
+            continue
+        try:
+            payload = json.loads(slo_path.read_text(encoding="utf-8"))
+            slo_list = next(
+                (payload.get(k) for k in ("slos", "slo_targets", "targets") if isinstance(payload.get(k), list)),
+                None,
+            )
+            valid = isinstance(payload, dict) and bool(payload.get("service")) and slo_list is not None
+            results[svc] = {"valid": valid, "slo_count": len(slo_list) if slo_list is not None else 0}
+            if not valid:
+                all_valid = False
+        except Exception:
+            results[svc] = {"valid": False, "reason": "invalid_json"}
+            all_valid = False
+    return {
+        "compliant": all_valid,
+        "exit_code": 0 if all_valid else 1,
+        "services": results,
+    }
+
+
 def collect_iron_triangle(
     service_dbs: Optional[Dict[str, Path]] = None,
     memory_db_path: Optional[Path] = None,
@@ -59,6 +93,7 @@ def collect_iron_triangle(
     *,
     slo_enforcer: Optional[CitadelSLOBudgetEnforcer] = None,
     elapsed_ms_override: Optional[Decimal] = None,
+    tier1_services_root: Optional[Path] = None,
 ) -> Dict[str, object]:
     """Collects deterministic Iron Triangle snapshot across all services."""
     t0 = time.monotonic()
@@ -86,6 +121,7 @@ def collect_iron_triangle(
     )
     enforcer.record_digest_latency(elapsed_ms)
     slo_report = enforcer.evaluate()
+    tier1_slo_summary = _collect_tier1_slo_summary(tier1_services_root)
 
     now = datetime.now(timezone.utc)
     return {
@@ -96,5 +132,6 @@ def collect_iron_triangle(
         "memory_hits": len(mem_hits),
         "cost_usd_str": f"{Decimal(cost_usd):.6f}",
         "slo_report": slo_report.model_dump(mode="json"),
-        "exit_code": 1 if (failed_services or not slo_report.compliant) else 0,
+        "tier1_slo_summary": tier1_slo_summary,
+        "exit_code": 1 if (failed_services or not slo_report.compliant or not tier1_slo_summary["compliant"]) else 0,
     }

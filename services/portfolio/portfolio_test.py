@@ -1321,3 +1321,36 @@ def test_portfolio_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(tmp_path: 
     breached_enforcer.record_zero_float_compliance(False)
     with patch("services.portfolio.portfolio_engine.PortfolioSLOBudgetEnforcer", return_value=breached_enforcer):
         assert portfolio_main(["--snapshot-file", str(golden_path), "--repo-root", str(tmp_path)]) == 1
+
+
+def test_resolve_portfolio_pulse_channel_dynamic_and_allowlist_guard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """TDD + Negative: resolve_portfolio_pulse_channel resolves config/env/keychain and enforces allowlist."""
+    from unittest.mock import patch
+    from services.portfolio.slack_watchdog import (
+        DEFAULT_CHANNEL_ID,
+        post_portfolio_pulse,
+        resolve_portfolio_pulse_channel,
+    )
+
+    monkeypatch.delenv("PORTFOLIO_SLACK_CHANNEL", raising=False)
+    with patch("services.portfolio.slack_watchdog._get_keychain_secret", return_value=""):
+        assert resolve_portfolio_pulse_channel(repo_root=tmp_path) == DEFAULT_CHANNEL_ID
+
+        agents_dir = tmp_path / ".agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        (agents_dir / "slack_config.json").write_text(
+            json.dumps({"channels": {"portfolio": "C_AGENTS_PORTFOLIO"}}),
+            encoding="utf-8",
+        )
+        assert resolve_portfolio_pulse_channel(repo_root=tmp_path) == "C_AGENTS_PORTFOLIO"
+
+        monkeypatch.setenv("PORTFOLIO_SLACK_CHANNEL", "C_ENV_PORTFOLIO")
+        assert resolve_portfolio_pulse_channel(repo_root=tmp_path) == "C_ENV_PORTFOLIO"
+
+    # Negative: unauthorized channel still fails closed
+    ok, msg = post_portfolio_pulse(channel="C_UNAUTHORIZED_999")
+    assert ok is False
+    assert "Refusing non-portfolio channel" in msg
+

@@ -200,3 +200,81 @@ def test_citadel_slo_json_pass_exit_0_and_breach_fail_closed_exit_1(tmp_path: Pa
     enforcer = CitadelSLOBudgetEnforcer(spec=spec)
     assert enforcer.record_digest_latency(Decimal("300.0")) is False
     assert enforcer.evaluate().exit_code == 1
+
+
+def test_resolve_citadel_digest_channel_dynamic(tmp_path: Path, monkeypatch) -> None:
+    """TDD: resolve_citadel_digest_channel resolves env, .agents/.citc slack_config.json, and fallback."""
+    import json
+    from services.citadel.digest import DEFAULT_DIGEST_CHANNEL, resolve_citadel_digest_channel
+
+    monkeypatch.delenv("CITADEL_DIGEST_CHANNEL", raising=False)
+    assert resolve_citadel_digest_channel(repo_root=tmp_path) == DEFAULT_DIGEST_CHANNEL
+
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True, exist_ok=True)
+    (citc_dir / "slack_config.json").write_text(
+        json.dumps({"channels": {"citadel": "C_CITC_DIGEST"}}),
+        encoding="utf-8",
+    )
+    assert resolve_citadel_digest_channel(repo_root=tmp_path) == "C_CITC_DIGEST"
+
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "slack_config.json").write_text(
+        json.dumps({"channels": {"citadel": "C_AGENTS_DIGEST"}}),
+        encoding="utf-8",
+    )
+    assert resolve_citadel_digest_channel(repo_root=tmp_path) == "C_AGENTS_DIGEST"
+
+    monkeypatch.setenv("CITADEL_DIGEST_CHANNEL", "C_ENV_DIGEST")
+    assert resolve_citadel_digest_channel(repo_root=tmp_path) == "C_ENV_DIGEST"
+
+
+def test_collect_iron_triangle_tier1_slo_summary_and_negative_fail_closed(tmp_path: Path) -> None:
+    """TDD + Negative: collect_iron_triangle checks Tier-1 slo.json specs and fails closed on corruption."""
+    import json
+    import sqlite3
+    from decimal import Decimal
+    from services.citadel.aggregator import collect_iron_triangle
+
+    db_file = tmp_path / "ok.db"
+    conn = sqlite3.connect(str(db_file))
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    conn.commit()
+    conn.close()
+    mem_db = tmp_path / "mem.db"
+
+    services_root = tmp_path / "services"
+    for svc in ("botmart", "citadel", "life_ops", "portfolio"):
+        svc_dir = services_root / svc
+        svc_dir.mkdir(parents=True, exist_ok=True)
+        (svc_dir / "slo.json").write_text(
+            json.dumps({"service": f"services/{svc}", "slos": [{"name": "ok", "target": "1.0"}]}),
+            encoding="utf-8",
+        )
+
+    snap_ok = collect_iron_triangle(
+        service_dbs={"citadel": db_file},
+        memory_db_path=mem_db,
+        tier1_services_root=services_root,
+        elapsed_ms_override=Decimal("10.0"),
+    )
+    assert snap_ok["exit_code"] == 0
+    summary = snap_ok["tier1_slo_summary"]
+    assert summary["compliant"] is True
+    assert summary["exit_code"] == 0
+    assert sorted(summary["services"].keys()) == ["botmart", "citadel", "life_ops", "portfolio"]
+
+    # Negative: corrupt slo.json in portfolio -> fail-closed exit_code 1
+    (services_root / "portfolio" / "slo.json").write_text("{corrupt_json", encoding="utf-8")
+    snap_bad = collect_iron_triangle(
+        service_dbs={"citadel": db_file},
+        memory_db_path=mem_db,
+        tier1_services_root=services_root,
+        elapsed_ms_override=Decimal("10.0"),
+    )
+    assert snap_bad["exit_code"] == 1
+    assert snap_bad["tier1_slo_summary"]["compliant"] is False
+    assert snap_bad["tier1_slo_summary"]["exit_code"] == 1
+    assert snap_bad["tier1_slo_summary"]["services"]["portfolio"]["valid"] is False
+

@@ -821,15 +821,39 @@ def _get_keychain_secret(service_name: str) -> str:
         return ""
 
 
+def resolve_portfolio_pulse_channel(repo_root: Optional[Path] = None) -> str:
+    """Resolves portfolio Slack channel from env, repo slack_config.json, Keychain, or fallback."""
+    env_ch = (os.environ.get("PORTFOLIO_SLACK_CHANNEL") or "").strip()
+    if env_ch:
+        return env_ch
+    root = repo_root or Path(__file__).resolve().parents[2]
+    for rel in (".agents/slack_config.json", ".citc/slack_config.json"):
+        cfg_path = root / rel
+        if cfg_path.is_file():
+            try:
+                data = json.loads(cfg_path.read_text(encoding="utf-8"))
+                ch = (data.get("channels", {}) or {}).get("portfolio", "")
+                if isinstance(ch, str) and ch.strip():
+                    return ch.strip()
+            except Exception:
+                continue
+    kc_ch = _get_keychain_secret("PORTFOLIO_SLACK_CHANNEL").strip()
+    if kc_ch:
+        return kc_ch
+    return DEFAULT_CHANNEL_ID
+
+
 def post_portfolio_pulse(
     webhook_url: Optional[str] = None,
     token: Optional[str] = None,
     channel: Optional[str] = None,
     custom_dt: Optional[datetime] = None,
 ) -> Tuple[bool, str]:
-    """Dispatches real-time pulse strictly to #tuli-portfolio-pulse (C0CKZNZHQ5V)."""
-    target_channel = channel or DEFAULT_CHANNEL_ID
-    if target_channel != DEFAULT_CHANNEL_ID:
+    """Dispatches real-time pulse strictly to #tuli-portfolio-pulse (C0CKZNZHQ5V) or configured portfolio channel."""
+    resolved_default = resolve_portfolio_pulse_channel()
+    target_channel = channel or resolved_default
+    allowed_channels = {DEFAULT_CHANNEL_ID, resolved_default}
+    if target_channel not in allowed_channels:
         return (
             False,
             f"Refusing non-portfolio channel {target_channel!r}; "
