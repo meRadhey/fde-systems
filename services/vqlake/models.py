@@ -1,6 +1,23 @@
+import re
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+
+def normalize_indian_phone(value: Any) -> str:
+    """Normalizes Indian mobile numbers (+91/91/0 prefixes, spaces, hyphens) to 10 digits."""
+    if not isinstance(value, str):
+        raise ValueError("Phone must be a string")
+    cleaned = re.sub(r"[\s\-()]+", "", value.strip())
+    if cleaned.startswith("+91"):
+        cleaned = cleaned[3:]
+    elif len(cleaned) == 12 and cleaned.startswith("91"):
+        cleaned = cleaned[2:]
+    elif len(cleaned) == 11 and cleaned.startswith("0"):
+        cleaned = cleaned[1:]
+    if not re.fullmatch(r"[6-9]\d{9}", cleaned):
+        raise ValueError(f"Invalid Indian mobile number: {value!r}")
+    return cleaned
 
 
 def _coerce_decimal_strict(value: Any) -> Decimal:
@@ -135,6 +152,11 @@ class CustomerProfile(BaseModel):
     model_config = ConfigDict(strict=True)
 
     phone: str = Field(..., pattern=r"^[6-9]\d{9}$")
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _normalize_phone(cls, v: Any) -> str:
+        return normalize_indian_phone(v)
     customer_name: str = Field(..., min_length=1)
     aliases: List[str] = Field(default_factory=list)
     address: str = Field(..., min_length=1)
@@ -159,6 +181,11 @@ class WhatsAppOrderRecord(BaseModel):
     normalized_text: str = Field(..., min_length=1)
     customer_name: str = Field(..., min_length=1)
     phone: str = Field(..., pattern=r"^[6-9]\d{9}$")
+
+    @field_validator("phone", mode="before")
+    @classmethod
+    def _normalize_phone(cls, v: Any) -> str:
+        return normalize_indian_phone(v)
     email: Optional[str] = None
     address: str = Field(..., min_length=1)
     pincode: Optional[str] = None

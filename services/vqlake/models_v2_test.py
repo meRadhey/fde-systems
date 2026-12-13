@@ -313,6 +313,48 @@ class TestSSOTStorePhase2Migration(unittest.TestCase):
             self.assertEqual(outbox_rows[0].status, "HELD")
             self.assertEqual(store1.get_order("ord_legacy_1").total_amount_paisa, 100000)
 
+    def test_whatsapp_order_record_normalizes_91_and_0_prefixes(self):
+        for raw in ("919999999999", "+919999999999", "+91 99999-99999", "09999999999"):
+            order = WhatsAppOrderRecord(
+                order_id="ord_phone_ok",
+                timestamp_str="2026-12-13T10:00:00Z",
+                raw_text="raw",
+                normalized_text="norm",
+                customer_name="Ramesh",
+                phone=raw,
+                address="Delhi",
+                pincode="110001",
+                state="Delhi",
+                payment_mode="PREPAID",
+                goods_amount_paisa=10000,
+                total_amount_paisa=10000,
+                received_amount_paisa=10000,
+                cod_amount_paisa=0,
+                status="INGESTED",
+            )
+            self.assertEqual(order.phone, "9999999999")
+
+    def test_whatsapp_order_record_rejects_invalid_prefixed_phones(self):
+        for bad in ("911234567890", "9199999", "9199999999999", "abc9999999"):
+            with self.assertRaises(ValidationError):
+                WhatsAppOrderRecord(
+                    order_id="ord_phone_bad",
+                    timestamp_str="2026-12-13T10:00:00Z",
+                    raw_text="raw",
+                    normalized_text="norm",
+                    customer_name="Ramesh",
+                    phone=bad,
+                    address="Delhi",
+                    pincode="110001",
+                    state="Delhi",
+                    payment_mode="PREPAID",
+                    goods_amount_paisa=10000,
+                    total_amount_paisa=10000,
+                    received_amount_paisa=10000,
+                    cod_amount_paisa=0,
+                    status="INGESTED",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
