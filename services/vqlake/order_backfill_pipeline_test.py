@@ -1090,8 +1090,12 @@ def test_zoho_401_auto_refresh_and_retry(tmp_path: Path, monkeypatch) -> None:
         access_token="stale_token_123",
         token_refresher=_failing_refresher,
     )
-    with pytest.raises(RuntimeError, match="Zoho HTTP 401|refresh_failed"):
-        fail_creator({"customer_name": "Test Buyer", "phone": "9999999999", "line_items": []})
+    from services.vqlake.circuit_breaker import zoho_circuit_breaker
+    try:
+        with pytest.raises(RuntimeError, match="Zoho HTTP 401|refresh_failed"):
+            fail_creator({"customer_name": "Test Buyer", "phone": "9999999999", "line_items": []})
+    finally:
+        zoho_circuit_breaker.reset()
 
 
 def test_quarantine_test_orders_and_no_line_items(tmp_path: Path, monkeypatch) -> None:
@@ -1134,3 +1138,80 @@ def test_quarantine_test_orders_and_no_line_items(tmp_path: Path, monkeypatch) -
     assert res.held_count == 2
     assert res.failed_count == 0
     assert res.exit_code == 0
+
+
+def test_monotonic_zoho_invoice_number_generation(tmp_path: Path) -> None:
+    """Live backfill assigns monotonic VQ/26-27/NNNN invoice_number seeded from max_seq + 1."""
+    now_utc = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "invnum_seq.db"
+    store = SSOTStore(db_path=db_path)
+
+    existing = _make_order("ord_existing_1097", timestamp_str=now_utc.isoformat()).model_copy(
+        update={
+            "status": "INVOICE_BUILT",
+            "zoho_invoice_id": "zinv_1097",
+            "zoho_invoice_number": "VQ/26-27/1097",
+        }
+    )
+    o1 = _make_order("ord_seq_1", timestamp_str=now_utc.isoformat())
+    o2 = _make_order("ord_seq_2", timestamp_str=now_utc.isoformat())
+    store.save_order(existing)
+    store.save_order(o1)
+    store.save_order(o2)
+
+    seen_inv_nums = []
+
+    def _creator(payload):
+        inv_num = str(payload.get("invoice_number") or "")
+        seen_inv_nums.append(inv_num)
+        return {
+            "invoice_id": f"zinv_{len(seen_inv_nums)}",
+            "invoice_number": inv_num,
+            "total": 360.0,
+        }
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=False,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_org_id="org_test",
+        zoho_invoice_creator=_creator,
+    )
+    assert res.invoiced_count == 2
+    assert seen_inv_nums == ["VQ/26-27/1098", "VQ/26-27/1099"]
+    assert store.get_order("ord_seq_1").zoho_invoice_number == "VQ/26-27/1098"
+    assert store.get_order("ord_seq_2").zoho_invoice_number == "VQ/26-27/1099"
+
+
+def test_blank_invoice_number_provider_fails_closed(tmp_path: Path) -> None:
+    """If invoice_number_provider returns blank/empty, ZohoInvoiceEngine fails closed before API call."""
+    from services.vqlake.zoho_invoice_engine import ZohoInvoiceEngine
+
+    now_utc = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "blank_invnum.db"
+    store = SSOTStore(db_path=db_path)
+    order = _make_order("ord_blank_inv", timestamp_str=now_utc.isoformat())
+    store.save_order(order)
+
+    def _creator(payload):
+        raise AssertionError("Creator must not be called when invoice_number is blank")
+
+    engine = ZohoInvoiceEngine(
+        store=store,
+        catalog_path=catalog_path,
+        zoho_invoice_creator=_creator,
+        invoice_number_provider=lambda: "   ",
+    )
+    res = engine.process_order(order)
+    assert res["status"] == "FAILED"
+    assert res["exit_code"] == 1

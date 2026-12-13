@@ -464,6 +464,7 @@ class ZohoInvoiceEngine:
         slack_thread_poster: Optional[Callable[..., bool]] = None,
         organization_id: str = DEFAULT_ORG_ID,
         held_state_path: Optional[Path] = None,
+        invoice_number_provider: Optional[Callable[[], str]] = None,
     ) -> None:
         self.store = store
         self.catalog_path = catalog_path or DEFAULT_ZOHO_CATALOG_PATH
@@ -474,6 +475,7 @@ class ZohoInvoiceEngine:
             Path(held_state_path) if held_state_path is not None else DEFAULT_HELD_STATE_PATH
         )
         self._held_notified: Dict[str, str] = self._load_held_state()
+        self.invoice_number_provider = invoice_number_provider
 
     def _load_held_state(self) -> Dict[str, str]:
         """Loads persisted HELD Slack notification keys from disk."""
@@ -754,6 +756,16 @@ class ZohoInvoiceEngine:
             payload_json=json.dumps(payload),
             status="PENDING",
         )
+        if self.invoice_number_provider is not None and not str(payload.get("invoice_number") or "").strip():
+            try:
+                assigned_num = str(self.invoice_number_provider() or "").strip()
+            except Exception as exc:
+                self.store.update_sync_outbox_status(outbox_id, status="FAILED", error_message=str(exc), increment_retry=True)
+                return {"status": "FAILED", "exit_code": 1, "order_id": order.order_id, "error": str(exc)}
+            if not assigned_num:
+                self.store.update_sync_outbox_status(outbox_id, status="FAILED", error_message="empty_invoice_number", increment_retry=True)
+                return {"status": "FAILED", "exit_code": 1, "order_id": order.order_id, "error": "empty_invoice_number"}
+            payload["invoice_number"] = assigned_num
         try:
             inv = self.zoho_invoice_creator(payload)
         except Exception as exc:

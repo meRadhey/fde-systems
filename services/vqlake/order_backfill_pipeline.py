@@ -1028,6 +1028,61 @@ def run_order_backfill_pipeline(
         if str(active_store.db_path) != ":memory:"
         else None
     )
+    def _build_monotonic_invoice_number_provider() -> Optional[Callable[[], str]]:
+        if dry_run:
+            return None
+        import re as _re
+
+        max_seq = 1097
+        with active_store._get_connection() as conn:
+            rows = conn.execute(
+                "SELECT zoho_invoice_number FROM orders WHERE zoho_invoice_number LIKE 'VQ/26-27/%';"
+            ).fetchall()
+        for row in rows:
+            val = str(row[0] or "").strip()
+            m = _re.search(r"VQ/26-27/(\d+)$", val)
+            if m:
+                max_seq = max(max_seq, int(m.group(1)))
+
+        if zoho_invoice_creator is None and config.zoho_access_token:
+            from services.vqlake.zoho_invoice_engine import _default_zoho_token_refresher
+
+            list_url = (
+                f"{config.zoho_api_base.rstrip('/')}/invoices"
+                f"?organization_id={config.zoho_organization_id}"
+                "&sort_column=invoice_number&sort_order=D&per_page=5"
+            )
+            token = config.zoho_access_token
+            for attempt in range(2):
+                req = urllib.request.Request(
+                    list_url,
+                    headers={"Authorization": f"Zoho-oauthtoken {token}"},
+                    method="GET",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=10.0) as resp:
+                        data = json.loads(resp.read().decode("utf-8"))
+                    for inv in data.get("invoices") or []:
+                        m = _re.search(r"VQ/26-27/(\d+)$", str(inv.get("invoice_number") or ""))
+                        if m:
+                            max_seq = max(max_seq, int(m.group(1)))
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 401 and attempt == 0:
+                        token = _default_zoho_token_refresher().strip()
+                        continue
+                    break
+                except Exception:
+                    break
+
+        state = {"seq": max_seq}
+
+        def _next_invoice_number() -> str:
+            state["seq"] += 1
+            return f"VQ/26-27/{state['seq']:04d}"
+
+        return _next_invoice_number
+
     invoice_engine = ZohoInvoiceEngine(
         store=active_store,
         catalog_path=catalog_path or DEFAULT_ZOHO_CATALOG_PATH,
@@ -1035,6 +1090,7 @@ def run_order_backfill_pipeline(
         slack_thread_poster=slack_thread_poster,
         organization_id=config.zoho_organization_id,
         held_state_path=resolved_held_path,
+        invoice_number_provider=_build_monotonic_invoice_number_provider(),
     )
 
     invoiced_count = 0
