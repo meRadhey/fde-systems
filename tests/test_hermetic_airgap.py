@@ -236,6 +236,41 @@ class HermeticAirgapContractTest(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 2, msg=res.stdout + res.stderr)
 
+    def test_18_autonomous_wire_run_tier0_tier1_no_human_pause(self) -> None:
+        piper_src = (REPO_ROOT / "bin" / "piper").read_text(encoding="utf-8")
+        self.assertIn("def should_auto_submit(", piper_src)
+        self.assertIn('"wire"', piper_src)
+        agents_src = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        gemini_src = (REPO_ROOT / "GEMINI.md").read_text(encoding="utf-8")
+        self.assertIn("tier=0", agents_src)
+        self.assertIn("tier=1", agents_src)
+        self.assertIn("tier=0", gemini_src)
+        self.assertIn("tier=1", gemini_src)
+
+    def test_19_tier2_money_human_gate_fail_closed(self) -> None:
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+
+        loader = SourceFileLoader("piper_cli_mod", str(REPO_ROOT / "bin" / "piper"))
+        spec = importlib.util.spec_from_loader("piper_cli_mod", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertTrue(mod.should_auto_submit(tier=0, gate_exit_code=0, has_green_seal=True))
+        self.assertTrue(mod.should_auto_submit(tier=1, gate_exit_code=0, has_green_seal=True))
+        self.assertFalse(mod.should_auto_submit(tier=2, gate_exit_code=0, has_green_seal=True))
+
+    def test_20_autonomous_wire_run_aborts_on_nonzero_gate(self) -> None:
+        import importlib.util
+        from importlib.machinery import SourceFileLoader
+
+        loader = SourceFileLoader("piper_cli_mod", str(REPO_ROOT / "bin" / "piper"))
+        spec = importlib.util.spec_from_loader("piper_cli_mod", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        self.assertFalse(mod.should_auto_submit(tier=0, gate_exit_code=1, has_green_seal=True))
+        self.assertFalse(mod.should_auto_submit(tier=1, gate_exit_code=2, has_green_seal=True))
+        self.assertFalse(mod.should_auto_submit(tier=0, gate_exit_code=0, has_green_seal=False))
+
 
 if __name__ == "__main__":
     unittest.main()

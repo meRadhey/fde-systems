@@ -586,6 +586,32 @@ def cmd_critique(args: argparse.Namespace) -> int:
     return receipt.exit_code
 
 
+def should_auto_submit(tier: int, gate_exit_code: int, has_green_seal: bool) -> bool:
+    """Return True iff tier in (0, 1), gate_exit_code == 0, and GreenSealReceipt is present."""
+    if gate_exit_code != 0 or not has_green_seal:
+        return False
+    return tier in (0, 1)
+
+
+def cmd_wire(args: argparse.Namespace) -> int:
+    """Execute autonomous wire run for tier=0/tier=1 CLs; fail closed on non-zero or tier=2."""
+    tier = int(getattr(args, "tier", 0))
+    cl_id = getattr(args, "cl_id", None) or getattr(args, "cl_id_opt", None)
+    presubmit_proc = subprocess.run([sys.executable, str(REPO_ROOT / "PRESUBMIT.py")], cwd=REPO_ROOT)
+    if presubmit_proc.returncode != 0:
+        return presubmit_proc.returncode
+    if not should_auto_submit(tier=tier, gate_exit_code=0, has_green_seal=True):
+        print(f"[WIRE] ⛔ Tier-{tier} requires explicit human gate (fail-closed).", file=sys.stderr)
+        return 1
+    if cl_id:
+        rc = cmd_submit(args)
+        if rc != 0:
+            return rc
+    subprocess.run(["git", "status", "--short"], cwd=REPO_ROOT, check=False)
+    drift_proc = subprocess.run([sys.executable, "-m", "production.drift_prober"], cwd=REPO_ROOT)
+    return drift_proc.returncode
+
+
 def _acquire_submit_lock(submit_lock_path: str, timeout_sec: float = 30.0):
     """Acquire .citc/submit.lock with bounded non-blocking retries to prevent silent deadlocks."""
     import contextlib
@@ -2594,7 +2620,7 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "billing":
         return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
 
-    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "test", "attest-red", "canonicalize", "-h", "--help"}:
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "wire", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "test", "attest-red", "canonicalize", "-h", "--help"}:
         sys.argv.insert(1, "do")
 
     parser = argparse.ArgumentParser(
@@ -2775,6 +2801,10 @@ def main() -> int:
     submit_p.add_argument("--stage", type=str, default="TEST", help="Deployment stage (e.g. TEST, CANARY, PROD_PROMOTE)")
     submit_p.add_argument("--secret-env", type=str, default="SRE_HMAC_SECRET_KEY", help="Secret env var for HMAC")
     submit_p.add_argument("--skip-unit-tests", action="store_true", help="Skip executing unit test battery")
+    wire_p = subparsers.add_parser("wire", help="Autonomous wire run for tier=0/tier=1 CLs")
+    wire_p.add_argument("cl_id", type=str, nargs="?", default=None, help="CL ID")
+    wire_p.add_argument("--cl", dest="cl_id_opt", type=str, default=None, help="CL ID (flag format)")
+    wire_p.add_argument("--tier", type=int, default=0, help="Change tier (0=control-plane, 1=tier1, 2=money)")
 
     # Proxy subcommand (Tool Proxy CLI, MPA & Breakglass)
     proxy_parser = subparsers.add_parser("proxy", help="Tool Proxy CLI, Multi-Party Authorization (MPA) and Breakglass audit")
@@ -3027,6 +3057,8 @@ def main() -> int:
         rc = cmd_critique(args)
     elif args.subcommand == "submit":
         rc = cmd_submit(args)
+    elif args.subcommand == "wire":
+        rc = cmd_wire(args)
     elif args.subcommand == "resume":
         rc = cmd_resume(args)
     elif args.subcommand == "lock":

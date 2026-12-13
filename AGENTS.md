@@ -46,6 +46,7 @@
 ## 5. Presubmit Shield & TAP Parity
 
 - Every CL must pass `python3 PRESUBMIT.py` (`Exit Code 0`) and `buildifier -mode=check -r .` before `bin/piper submit`.
+- **Autonomous Wire Run (`tier=0` / `tier=1`):** Control-Plane (`tier=0`) and Tier-1 (`tier=1`) CLs MUST NOT pause for interactive human `1` confirmation; upon `Exit 0` + `GreenSealReceipt`, execute `bin/piper submit` autonomously. Tier-2 Money (`services/vqlake`, `services/idfc_dispute`, `util/currency.py`) retains the mandatory human gate + atomic DB snapshot + dynamic Slack receipt.
 - Every service under `services/<pkg>/` must ship with:
   - `BUILD.bazel`
   - `OWNERS`

@@ -17,6 +17,7 @@
 - Default to Multi-Agent Boss orchestration: Boss stays lean (zero direct code writes) and dispatches `researcher` (`flash_lite`), `builder` (`flash`), and `verifier` (`flash_lite`) in parallel.
 - Use single-track only for trivial 1-2 line lookups.
 - Use bounded reads (`<= 200` lines) and single-pass `python3 PRESUBMIT.py`.
+- **Autonomous Wire Run (`tier=0` / `tier=1`):** Never pause for human `1` confirmation on `tier=0` or `tier=1` `Exit 0` runs; auto-execute `bin/piper submit`. Keep `tier=2` money human gate intact.
 
 ---
 
