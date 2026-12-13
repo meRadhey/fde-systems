@@ -2885,13 +2885,16 @@ def main() -> int:
     if args.subcommand == "test":
         import subprocess
         wt_root = Path(__file__).resolve().parent.parent
-        target_path = Path(args.target)
         env = os.environ.copy()
-        env["PYTHONPATH"] = str(wt_root)
-        if target_path.is_dir():
-            cmd = [sys.executable, "-m", "unittest", "discover", "-s", str(target_path), "-t", str(wt_root), "-p", "*_test.py"]
-        else:
-            cmd = [sys.executable, "-m", "unittest", str(target_path)]
+        env["PYTHONPATH"] = "."
+        target = args.target
+        if "::" not in target and not Path(target).exists() and "." in target:
+            # Support dotted unittest nodeid (e.g. tests.test_hermetic_airgap.Class.method)
+            parts = target.split(".")
+            file_candidate = "/".join(parts[:-2]) + ".py" if len(parts) >= 3 else target
+            if (wt_root / file_candidate).exists():
+                target = f"{file_candidate}::{parts[-2]}::{parts[-1]}"
+        cmd = [sys.executable, "-m", "pytest", "--disable-socket", target]
         proc = subprocess.run(cmd, cwd=wt_root, env=env)
         rc = proc.returncode
     elif args.subcommand == "canonicalize":

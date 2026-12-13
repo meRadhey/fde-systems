@@ -91,6 +91,18 @@ class HermeticAirgapContractTest(unittest.TestCase):
         self.assertFalse(agents.startswith(b"---"))
         self.assertFalse(gemini.startswith(b"---"))
 
+    def test_08_piper_test_namespace_dir_without_init_py(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tfile = Path(tmpdir) / "sample_test.py"
+            tfile.write_text("def test_ok():\n    assert 1 + 1 == 2\n", encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, "bin/piper", "test", tmpdir],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
