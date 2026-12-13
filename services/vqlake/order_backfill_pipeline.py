@@ -1033,10 +1033,13 @@ def run_order_backfill_pipeline(
         existing_outbox = active_duckdb.has_invoiced_order(order.order_id, inv_hash)
         ssot_existing = active_store.get_order(order.order_id)
 
-        already_invoiced = bool(existing_outbox) or (
-            ssot_existing is not None
-            and ssot_existing.status in ("INVOICE_BUILT", "RECONCILED")
-            and bool(ssot_existing.zoho_invoice_id or ssot_existing.zoho_invoice_number)
+        already_invoiced = (
+            bool(existing_outbox)
+            or bool(order.zoho_invoice_id or order.zoho_invoice_number)
+            or (
+                ssot_existing is not None
+                and bool(ssot_existing.zoho_invoice_id or ssot_existing.zoho_invoice_number)
+            )
         )
         if already_invoiced:
             duplicate_skipped += 1

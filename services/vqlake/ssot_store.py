@@ -662,14 +662,20 @@ class SSOTStore:
                 conn.commit()
                 return cursor.rowcount > 0
 
-    def list_orders(self, status: Optional[str] = None, limit: int = 100) -> List[WhatsAppOrderRecord]:
+    def list_orders(self, status: Optional[str] = None, limit: Optional[int] = 100) -> List[WhatsAppOrderRecord]:
         """Lists orders by status filter."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            if status:
-                cursor.execute("SELECT order_id FROM orders WHERE status = ? ORDER BY created_at DESC LIMIT ?;", (status, limit))
+            if limit is not None and limit > 0:
+                if status:
+                    cursor.execute("SELECT order_id FROM orders WHERE status = ? ORDER BY created_at DESC LIMIT ?;", (status, limit))
+                else:
+                    cursor.execute("SELECT order_id FROM orders ORDER BY created_at DESC LIMIT ?;", (limit,))
             else:
-                cursor.execute("SELECT order_id FROM orders ORDER BY created_at DESC LIMIT ?;", (limit,))
+                if status:
+                    cursor.execute("SELECT order_id FROM orders WHERE status = ? ORDER BY created_at DESC;", (status,))
+                else:
+                    cursor.execute("SELECT order_id FROM orders ORDER BY created_at DESC;")
             order_ids = [r["order_id"] for r in cursor.fetchall()]
 
         return [ord for oid in order_ids if (ord := self.get_order(oid)) is not None]

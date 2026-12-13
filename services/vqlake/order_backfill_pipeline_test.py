@@ -855,3 +855,78 @@ def test_backfill_emits_failed_orders_on_zoho_error_and_strips_internal_keys(tmp
     assert len(res.failed_orders) == 1
     assert res.failed_orders[0]["order_id"] == "ord_fail_1"
     assert "Invalid field" in res.failed_orders[0]["error"]
+
+
+def test_ssot_list_orders_limit_none_returns_all_orders_and_dry_run(tmp_path: Path):
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "limit_none.db"
+    store = SSOTStore(db_path=db_path)
+
+    o1 = _make_order("ord_lim_1", timestamp_str=now_utc.isoformat())
+    o2 = _make_order("ord_lim_2", timestamp_str=now_utc.isoformat())
+    o3 = _make_order("ord_lim_3", timestamp_str=now_utc.isoformat()).model_copy(update={"status": "POSTED_SLACK"})
+    for o in (o1, o2, o3):
+        store.save_order(o)
+
+    all_orders = store.list_orders(limit=None)
+    assert len(all_orders) == 3
+    assert {o.order_id for o in all_orders} == {"ord_lim_1", "ord_lim_2", "ord_lim_3"}
+
+    capped = store.list_orders(limit=2)
+    assert len(capped) == 2
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=True,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+    )
+    assert res.exit_code == 0
+    assert res.total_orders_scanned == 3
+    assert res.status == "DRY_RUN_READY"
+
+
+def test_backfill_skips_orders_with_existing_zoho_invoice_id_idempotently(tmp_path: Path):
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "dedup_zoho.db"
+    store = SSOTStore(db_path=db_path)
+
+    already_inv = _make_order("ord_already_inv", timestamp_str=now_utc.isoformat())
+    already_inv = already_inv.model_copy(update={"zoho_invoice_id": "zinv_existing_999"})
+    fresh = _make_order("ord_fresh_1", timestamp_str=now_utc.isoformat())
+    store.save_order(already_inv)
+    store.save_order(fresh)
+
+    created_ids = []
+
+    def _creator(payload):
+        created_ids.append(payload.get("order_id"))
+        return {"invoice_id": "zinv_new_1", "invoice_number": "INV-NEW-1", "total": 360.0}
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=False,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_invoice_creator=_creator,
+    )
+    assert res.exit_code == 0
+    assert res.duplicate_skipped_count == 1
+    assert res.invoiced_count == 1
+    assert created_ids == ["ord_fresh_1"]
