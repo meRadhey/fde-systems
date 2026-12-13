@@ -449,8 +449,9 @@ def sync_g3doc_manifests(repo_root: Path, target_names: List[str]) -> None:
     existing_exports: set[str] = set()
     if build_bazel.is_file():
         content = build_bazel.read_text(encoding="utf-8")
-        # Extract existing files inside exports_files
-        matches = re.findall(r'"([^"]+)"', content)
+        # Extract existing files inside exports_files (never Bazel visibility labels like //visibility:public)
+        exports_body = content.split("exports_files", 1)[-1] if "exports_files" in content else content
+        matches = [m for m in re.findall(r'"([^"]+)"', exports_body) if not m.startswith("//")]
         existing_exports.update(matches)
 
     # Add required index and all target runbooks

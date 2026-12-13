@@ -271,6 +271,25 @@ class HermeticAirgapContractTest(unittest.TestCase):
         self.assertFalse(mod.should_auto_submit(tier=1, gate_exit_code=2, has_green_seal=True))
         self.assertFalse(mod.should_auto_submit(tier=0, gate_exit_code=0, has_green_seal=False))
 
+    def test_21_g3doc_stamper_never_injects_visibility_public_into_exports_files(self) -> None:
+        import tempfile
+        from tools.notebook_drive_sync import sync_g3doc_manifests
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            g3doc_dir = root / "g3doc"
+            g3doc_dir.mkdir(parents=True, exist_ok=True)
+            (g3doc_dir / "index.md").write_text("# Index\n", encoding="utf-8")
+            (g3doc_dir / "BUILD.bazel").write_text(
+                'package(default_visibility = ["//visibility:public"])\n\n'
+                'exports_files([\n    "//visibility:public",\n    "index.md",\n])\n',
+                encoding="utf-8",
+            )
+            sync_g3doc_manifests(root, ["citadel"])
+            after = (g3doc_dir / "BUILD.bazel").read_text(encoding="utf-8")
+            exports_section = after.split("exports_files", 1)[-1]
+            self.assertNotIn('"//visibility:public"', exports_section)
+
 
 if __name__ == "__main__":
     unittest.main()
