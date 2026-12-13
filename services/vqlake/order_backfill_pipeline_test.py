@@ -1264,3 +1264,52 @@ def test_validate_invoice_currency_true_math_corruption_fails_closed() -> None:
     }
     with pytest.raises(ValueError, match="Line item math mismatch"):
         validate_invoice_currency(corrupted, expected_currency="INR")
+
+
+def test_validate_invoice_currency_gst_rounding_tolerance_passes() -> None:
+    """0.01/0.02 GST-inclusive split rounding delta passes validate_invoice_currency."""
+    from services.vqlake.order_backfill_pipeline import validate_invoice_currency
+
+    invoice = {
+        "invoice_id": "4024254000001598002",
+        "invoice_number": "VQ/26-27/1099",
+        "currency_code": "INR",
+        "is_inclusive_tax": True,
+        "total": "1500.00",
+        "line_items": [
+            {
+                "name": "Naprophen 250mg",
+                "quantity": 5,
+                "rate": "300.00",
+                "amount": "1271.19",
+                "tax_amount": "228.82",
+                "discount_amount": "0.00",
+            }
+        ],
+    }
+    validate_invoice_currency(invoice, expected_currency="INR")
+
+
+def test_validate_invoice_currency_exceeds_rounding_tolerance_fails_closed() -> None:
+    """Delta >= 0.03 fails closed with ValueError('Line item math mismatch...')."""
+    from services.vqlake.order_backfill_pipeline import validate_invoice_currency
+
+    bad = {
+        "invoice_id": "zinv_bad_rounding",
+        "invoice_number": "VQ/26-27/9998",
+        "currency_code": "INR",
+        "is_inclusive_tax": True,
+        "total": "1500.03",
+        "line_items": [
+            {
+                "name": "Naprophen 250mg",
+                "quantity": 5,
+                "rate": "300.00",
+                "amount": "1271.21",
+                "tax_amount": "228.82",
+                "discount_amount": "0.00",
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="Line item math mismatch"):
+        validate_invoice_currency(bad, expected_currency="INR")

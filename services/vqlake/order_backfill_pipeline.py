@@ -377,7 +377,8 @@ def validate_invoice_currency(
         ):
             gross_diff = (d_amount + d_tax - (d_qty * d_rate - d_discount)).copy_abs()
             if gross_diff <= Decimal("0.02"):
-                line_ok = verify_line_item(qty, d_rate, d_amount + d_tax + d_discount)
+                expected_gross = (d_qty * d_rate).quantize(Decimal("0.01"))
+                line_ok = verify_line_item(qty, d_rate, expected_gross)
         if not line_ok:
             raise ValueError(f"Line item math mismatch on invoice {inv_id} line {idx}")
 
