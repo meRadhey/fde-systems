@@ -75,3 +75,5 @@ services/idfc_dispute/outbox/
 *.xls
 *.zip
 .env*
+
+MODULE.bazel.lock

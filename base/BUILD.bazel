@@ -17,6 +17,7 @@ py_library(
         "logging.py",
         "memory.py",
         "memory_bank.py",
+        "schemas.py",
         "slo_budget.py",
         "sponge.py",
         "trace.py",

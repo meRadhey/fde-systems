@@ -2594,7 +2594,7 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "billing":
         return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
 
-    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "test", "canonicalize", "-h", "--help"}:
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "test", "attest-red", "canonicalize", "-h", "--help"}:
         sys.argv.insert(1, "do")
 
     parser = argparse.ArgumentParser(
@@ -2871,6 +2871,9 @@ def main() -> int:
     test_p = subparsers.add_parser("test", help="Unified hermetic test runner (CLI, PRESUBMIT, headless_healer)")
     test_p.add_argument("target", nargs="?", default="tests/test_hermetic_airgap.py")
 
+    attest_p = subparsers.add_parser("attest-red", help="Attest RED test failure with AST assertion-hash pinning")
+    attest_p.add_argument("test_file", help="Path to test file")
+
     canon_p = subparsers.add_parser("canonicalize", help="Topological sort & SHA-256 attestation of control plane")
     canon_p.add_argument("--topo-sort", action="store_true", help="Topologically sort dependency DAG")
     canon_p.add_argument("--attest", action="store_true", help="Write SHA-256 attestation receipt")
@@ -2882,6 +2885,39 @@ def main() -> int:
     args = parser.parse_args()
 
     rc = 0
+    if args.subcommand == "attest-red":
+        import ast
+        import subprocess as _sp
+        from base.schemas import extract_assertion_ast_hashes, is_valid_red_failure
+        tpath = Path(args.test_file)
+        if not tpath.exists():
+            print(f"ATTEST_RED_ERROR: missing {tpath}", file=sys.stderr)
+            return 2
+        src = tpath.read_text(encoding="utf-8")
+        try:
+            ast.parse(src)
+        except SyntaxError as exc:
+            print(f"ATTEST_RED_SYNTAX_ERROR: {exc}", file=sys.stderr)
+            return 2
+        hashes = extract_assertion_ast_hashes(src)
+        res = _sp.run(
+            [sys.executable, "-m", "pytest", "--disable-socket", str(tpath)],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+        )
+        out = res.stdout + res.stderr
+        if "0 tests collected" in out or "collected 0 items" in out:
+            print("ATTEST_RED_ERROR: 0 tests collected", file=sys.stderr)
+            return 2
+        if res.returncode == 0:
+            print("ATTEST_RED_ERROR: tests passed (expected RED Exit 1)", file=sys.stderr)
+            return 1
+        if not is_valid_red_failure(out) or not hashes:
+            print("ATTEST_RED_ERROR: invalid RED failure", file=sys.stderr)
+            return 1
+        print(json.dumps({"status": "RED_ATTESTED", "assertion_ast_hashes": hashes}))
+        return 0
     if args.subcommand == "test":
         import subprocess
         wt_root = Path(__file__).resolve().parent.parent

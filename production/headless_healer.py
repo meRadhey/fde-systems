@@ -389,6 +389,7 @@ def heal_monorepo(
     target_paths: Optional[List[str]] = None,
     estimated_cost_usd: float = 0.0,
     fix_value_usd: float = 1.0,
+    dry_run: bool = False,
 ) -> HealReceipt:
     """Executes bounded self-healing sequence within explicit step cap and allowlist."""
     from production.error_budget import within_budget

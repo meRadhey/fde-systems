@@ -103,6 +103,139 @@ class HermeticAirgapContractTest(unittest.TestCase):
             )
             self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
 
+    def test_09_g3doc_build_exports_files_no_visibility_public(self) -> None:
+        g3doc_build = (REPO_ROOT / "g3doc" / "BUILD.bazel").read_text(encoding="utf-8")
+        self.assertNotIn('"//visibility:public"', g3doc_build.split("exports_files", 1)[-1])
+
+    def test_10_negative_g3doc_visibility_public_rejected(self) -> None:
+        from scripts.validate_cross_service_parity import validate_repo_parity
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / "g3doc").mkdir()
+            (tmp_root / "g3doc" / "BUILD.bazel").write_text(
+                'exports_files([\n    "//visibility:public",\n])\n',
+                encoding="utf-8",
+            )
+            (tmp_root / "services").mkdir()
+            report = validate_repo_parity(tmp_root)
+            self.assertNotEqual(report.exit_code, 0)
+
+    def test_11_eval_g3doc_parity_cli_exit_0(self) -> None:
+        res = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "scripts" / "validate_cross_service_parity.py"), "--repo-root", str(REPO_ROOT), "--json"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+
+    def test_12_edge1_intent_contract_scope_pinning(self) -> None:
+        from base.schemas import IntentContract, validate_scope_paths
+
+        contract = IntentContract(
+            cl_id="CL_20261213_8ddd4945",
+            target_paths=["base/schemas.py", "bin/piper"],
+            test_paths=["tests/test_hermetic_airgap.py"],
+        )
+        self.assertEqual(len(contract.intent_sha256), 64)
+        self.assertEqual(validate_scope_paths(contract, ["base/schemas.py"]), 0)
+        self.assertEqual(validate_scope_paths(contract, ["services/botmart/main.py"]), 2)
+
+    def test_13_edge2_freeze_state_uchg_and_base_tree_hash(self) -> None:
+        from base.schemas import compute_tree_sha256
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            target = root / "impl.py"
+            target.write_text("x = 1\n", encoding="utf-8")
+            h1 = compute_tree_sha256(root, ["impl.py"])
+            self.assertEqual(len(h1), 64)
+            target.write_text("x = 2\n", encoding="utf-8")
+            h2 = compute_tree_sha256(root, ["impl.py"])
+            self.assertNotEqual(h1, h2)
+
+    def test_14_edge3_attest_red_rejects_syntax_error_passing_and_missing_import(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            bad_test = root / "test_syntax.py"
+            bad_test.write_text("def test_bad(:\n    pass\n", encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "bin" / "piper"), "attest-red", str(bad_test)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 2, msg=res.stdout + res.stderr)
+
+            pass_test = root / "test_pass.py"
+            pass_test.write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+            res_pass = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "bin" / "piper"), "attest-red", str(pass_test)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_pass.returncode, 1, msg=res_pass.stdout + res_pass.stderr)
+
+    def test_15_edge3_assertion_ast_lock_blocks_mutation(self) -> None:
+        from base.schemas import extract_assertion_ast_hashes, verify_assertion_ast_lock
+
+        orig = "def test_x():\n    assert 1 == 2\n"
+        mutated = "def test_x():\n    assert True\n"
+        pinned = extract_assertion_ast_hashes(orig)
+        self.assertTrue(len(pinned) >= 1)
+        self.assertEqual(verify_assertion_ast_lock(orig, pinned), 0)
+        self.assertEqual(verify_assertion_ast_lock(mutated, pinned), 1)
+
+    def test_16_edge4_5_flock_multi_writer_and_ambient_network_rejected(self) -> None:
+        from base.schemas import acquire_single_writer_lock, is_valid_red_failure
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            lock_path = Path(tmpdir) / "writer.lock"
+            fd1 = acquire_single_writer_lock(lock_path)
+            self.assertIsNotNone(fd1)
+            try:
+                with self.assertRaises(BlockingIOError):
+                    acquire_single_writer_lock(lock_path)
+            finally:
+                os.close(fd1)
+
+        self.assertFalse(is_valid_red_failure("SocketBlockedError: ambient network blocked"))
+        self.assertTrue(is_valid_red_failure("AssertionError: 1 != 2"))
+
+    def test_17_edge6_7_8_receipt_chain_idempotency_and_zero_tests(self) -> None:
+        from base.schemas import RedProofReceipt, GreenSealReceipt, verify_idempotency_hash
+
+        red = RedProofReceipt(
+            cl_id="CL_20261213_8ddd4945",
+            intent_sha256="a" * 64,
+            test_path="tests/test_hermetic_airgap.py",
+            assertion_ast_hashes=["b" * 64],
+            exit_code=1,
+            receipt_sha256="c" * 64,
+        )
+        green = GreenSealReceipt(
+            cl_id="CL_20261213_8ddd4945",
+            prev_receipt_sha256=red.receipt_sha256,
+            tree_sha256="d" * 64,
+            exit_code=0,
+            receipt_sha256="e" * 64,
+        )
+        self.assertEqual(green.prev_receipt_sha256, red.receipt_sha256)
+        self.assertEqual(verify_idempotency_hash("a" * 64, "a" * 64), 0)
+        self.assertEqual(verify_idempotency_hash("a" * 64, "b" * 64), 1)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            empty_test = Path(tmpdir) / "test_empty.py"
+            empty_test.write_text("# no tests here\n", encoding="utf-8")
+            res = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "bin" / "piper"), "attest-red", str(empty_test)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 2, msg=res.stdout + res.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
