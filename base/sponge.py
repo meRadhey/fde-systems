@@ -496,3 +496,20 @@ def get_test_stats(
             }
         finally:
             con.close()
+
+
+import re
+
+_PII_PATTERNS = (
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]+"),
+    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),
+    re.compile(r"(?i)(?:sk-|ghp_|AIza)[A-Za-z0-9_-]{12,}"),
+)
+
+
+def redact_pii(text: str) -> str:
+    """Redact Slack/API tokens and email PII before writing receipts or logs."""
+    out = text
+    for pat in _PII_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    return out

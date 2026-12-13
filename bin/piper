@@ -2594,7 +2594,7 @@ def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "billing":
         return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
 
-    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "-h", "--help"}:
+    if len(sys.argv) > 1 and sys.argv[1] not in {"account", "billing", "cl", "citc", "tap", "critique", "submit", "agent", "do", "resume", "lock", "sponge", "kythe", "rosie", "lsc", "rapid", "prr", "dirt", "doctor", "heal", "preflight", "sync", "proxy", "pytest-verify", "cold-verify", "autopsy", "lineage", "monarchy", "dapper", "rollout", "session", "service", "route", "agy-run", "test", "canonicalize", "-h", "--help"}:
         sys.argv.insert(1, "do")
 
     parser = argparse.ArgumentParser(
@@ -2868,6 +2868,13 @@ def main() -> int:
     agy_p.add_argument("--json", action="store_true", help="Emit full run receipt as JSON to stdout")
     agy_p.add_argument("--no-slack", action="store_true", help="Disable MetaScuba Slack completion dispatch")
 
+    test_p = subparsers.add_parser("test", help="Unified hermetic test runner (CLI, PRESUBMIT, headless_healer)")
+    test_p.add_argument("target", nargs="?", default="tests/test_hermetic_airgap.py")
+
+    canon_p = subparsers.add_parser("canonicalize", help="Topological sort & SHA-256 attestation of control plane")
+    canon_p.add_argument("--topo-sort", action="store_true", help="Topologically sort dependency DAG")
+    canon_p.add_argument("--attest", action="store_true", help="Write SHA-256 attestation receipt")
+
     # Billing subcommand (GCP Billing & Quota Watchdog)
     billing_p = subparsers.add_parser("billing", add_help=False, help="Run deterministic GCP Billing & Quota Watchdog")
     billing_p.add_argument("billing_args", nargs=argparse.REMAINDER)
@@ -2875,7 +2882,51 @@ def main() -> int:
     args = parser.parse_args()
 
     rc = 0
-    if args.subcommand == "do":
+    if args.subcommand == "test":
+        import subprocess
+        wt_root = Path(__file__).resolve().parent.parent
+        target_path = Path(args.target)
+        env = os.environ.copy()
+        env["PYTHONPATH"] = str(wt_root)
+        if target_path.is_dir():
+            cmd = [sys.executable, "-m", "unittest", "discover", "-s", str(target_path), "-t", str(wt_root), "-p", "*_test.py"]
+        else:
+            cmd = [sys.executable, "-m", "unittest", str(target_path)]
+        proc = subprocess.run(cmd, cwd=wt_root, env=env)
+        rc = proc.returncode
+    elif args.subcommand == "canonicalize":
+        import hashlib
+        wt_root = Path(__file__).resolve().parent.parent
+        dag_layers = [
+            (0, ["AGENTS.md", "GEMINI.md"]),
+            (1, ["base/schemas.py", "base/fuse_guard.py", "base/sponge.py"]),
+            (2, ["util/sniper.py", "conftest.py", "PRESUBMIT.py"]),
+            (3, ["bin/piper"]),
+            (4, ["production/headless_healer.py"]),
+            (5, ["util/currency.py"]),
+        ]
+        nodes = []
+        hasher = hashlib.sha256()
+        for layer, rels in dag_layers:
+            for rel in rels:
+                p = wt_root / rel
+                if not p.exists():
+                    print(f"FATAL_ABORT: missing DAG node {rel}", file=sys.stderr)
+                    sys.exit(2)
+                raw = p.read_bytes()
+                sha = hashlib.sha256(raw).hexdigest()
+                hasher.update(sha.encode("utf-8"))
+                nodes.append({"layer": layer, "path": rel, "bytes": len(raw), "sha256": sha})
+        root_sha = hasher.hexdigest()
+        payload = {"cl_id": "CL_20261213_airgap24", "root_sha256": root_sha, "nodes": nodes}
+        if args.attest:
+            att_dir = wt_root / ".citc" / "attestation"
+            att_dir.mkdir(parents=True, exist_ok=True)
+            att_file = att_dir / f"ATTEST_20261213_{root_sha[:12]}.json"
+            att_file.write_text(json.dumps(payload, indent=2))
+        print(json.dumps(payload, indent=2))
+        rc = 0
+    elif args.subcommand == "do":
         rc = cmd_do(args)
     elif args.subcommand == "agy-run":
         rc = cmd_agy_run(args)

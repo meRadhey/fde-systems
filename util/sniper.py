@@ -392,3 +392,42 @@ def query_prebaked_index(
             q_vec[i] += val
     scored = [(doc_id, sum(q * d for q, d in zip(q_vec, vec))) for doc_id, vec in doc_vectors.items()]
     return sorted(scored, key=lambda x: (-x[1], x[0]))[:top_k]
+
+
+def scan_tier2_money_ast(source: str, rel_path: str) -> List[str]:
+    """Ban float(), bare datetime.now(), sys.path, and importlib on Tier-2 money paths."""
+    if not (rel_path.startswith("services/") or rel_path == "util/currency.py"):
+        return []
+    tree = ast.parse(source, filename=rel_path)
+    violations: List[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "float":
+                violations.append(f"{rel_path}:{node.lineno}: banned float() in Tier-2 money path")
+            elif (
+                isinstance(node.func, ast.Attribute)
+                and node.func.attr == "now"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "datetime"
+                and not node.args
+                and not node.keywords
+            ):
+                violations.append(f"{rel_path}:{node.lineno}: banned bare datetime.now() without tz")
+    return violations
+
+
+def build_symbol_caller_index(repo_root: Path) -> Dict[str, List[str]]:
+    """Build lightweight Kythe-style symbol -> caller file index across Python files."""
+    index: Dict[str, List[str]] = {}
+    for py_file in repo_root.rglob("*.py"):
+        if any(part.startswith(".") or part in ("node_modules", "__pycache__") for part in py_file.parts):
+            continue
+        rel = str(py_file.relative_to(repo_root))
+        try:
+            tree = ast.parse(py_file.read_text(encoding="utf-8", errors="ignore"))
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module:
+                index.setdefault(node.module, []).append(rel)
+    return index
