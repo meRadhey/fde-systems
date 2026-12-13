@@ -302,11 +302,69 @@ def load_zoho_runtime_config(
     }
 
 
+def _default_zoho_token_refresher() -> str:
+    """Refreshes Zoho OAuth access token via Keychain/GCP Secret Manager and updates Keychain."""
+    import subprocess
+    import urllib.parse
+
+    def _get_secret(name: str) -> str:
+        for svc in (name, f"vqlake_{name}"):
+            proc = subprocess.run(
+                ["security", "find-generic-password", "-s", svc, "-w"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return proc.stdout.strip()
+        proc = subprocess.run(
+            ["gcloud", "secrets", "versions", "access", "latest", "--secret", name, "--project=gen-lang-client-0538492463"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+        raise RuntimeError(f"Missing Zoho OAuth secret: {name}")
+
+    client_id = _get_secret("vq-zoho-client-id")
+    client_secret = _get_secret("vq-zoho-client-secret")
+    refresh_token = _get_secret("vq-zoho-refresh-token")
+    form = urllib.parse.urlencode(
+        {
+            "refresh_token": refresh_token,
+            "client_id": client_id,
+            "client_secret": client_secret,
+            "grant_type": "refresh_token",
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://accounts.zoho.in/oauth/v2/token",
+        data=form,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    new_token = str(data.get("access_token") or "").strip()
+    if not new_token:
+        raise RuntimeError(f"Zoho OAuth refresh returned no access_token: {data}")
+    for kc_svc in ("vqlake_zoho_access_token", "ZOHO_ACCESS_TOKEN"):
+        subprocess.run(
+            ["security", "add-generic-password", "-U", "-a", "vqlake", "-s", kc_svc, "-w", new_token],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    return new_token
+
+
 def _build_live_zoho_creator(
     *,
     api_base: str,
     organization_id: str,
     access_token: str,
+    token_refresher: Optional[Callable[[], str]] = None,
 ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Builds a circuit-breaker + MAX_RETRIES=2 guarded Zoho Books POST /invoices creator."""
     if not (organization_id or "").strip():
@@ -324,15 +382,31 @@ def _build_live_zoho_creator(
             "Authorization": f"Zoho-oauthtoken {access_token}",
             "Content-Type": "application/json; charset=utf-8",
         }
+        refreshed_once = False
         last_exc: Optional[Exception] = None
         for attempt in range(MAX_RETRIES + 1):
             try:
                 def _send() -> Dict[str, Any]:
+                    nonlocal refreshed_once
                     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-                    with urllib.request.urlopen(req, timeout=15.0) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
-                        return dict(inv)
+                    try:
+                        with urllib.request.urlopen(req, timeout=15.0) as resp:
+                            data = json.loads(resp.read().decode("utf-8"))
+                            inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
+                            return dict(inv)
+                    except urllib.error.HTTPError as exc:
+                        if exc.code == 401 and token_refresher is not None and not refreshed_once:
+                            refreshed_once = True
+                            new_token = token_refresher().strip()
+                            if not new_token:
+                                raise RuntimeError("token_refresher returned empty token") from exc
+                            headers["Authorization"] = f"Zoho-oauthtoken {new_token}"
+                            retry_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                            with urllib.request.urlopen(retry_req, timeout=15.0) as resp:
+                                data = json.loads(resp.read().decode("utf-8"))
+                                inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
+                                return dict(inv)
+                        raise
 
                 return zoho_circuit_breaker.execute(_send)
             except (urllib.error.URLError, TimeoutError, ValueError) as exc:

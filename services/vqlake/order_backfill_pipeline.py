@@ -750,6 +750,7 @@ def _build_live_zoho_creator(
     api_base: str,
     organization_id: str,
     access_token: str,
+    token_refresher: Optional[Callable[[], str]] = None,
 ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Builds a circuit-breaker + retry-guarded Zoho Books POST /invoices creator."""
     import urllib.parse
@@ -758,13 +759,27 @@ def _build_live_zoho_creator(
         "Authorization": f"Zoho-oauthtoken {access_token}",
         "Content-Type": "application/json; charset=utf-8",
     }
+    refreshed_once = False
 
     def _request_json(url: str, *, method: str = "GET", data: Optional[bytes] = None) -> Dict[str, Any]:
+        nonlocal refreshed_once
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
             with urllib.request.urlopen(req, timeout=15.0) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
+            if exc.code == 401 and token_refresher is not None and not refreshed_once:
+                refreshed_once = True
+                new_token = token_refresher().strip()
+                if not new_token:
+                    raise RuntimeError("token_refresher returned empty token") from exc
+                headers["Authorization"] = f"Zoho-oauthtoken {new_token}"
+                retry_req = urllib.request.Request(url, data=data, headers=headers, method=method)
+                try:
+                    with urllib.request.urlopen(retry_req, timeout=15.0) as resp:
+                        return json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as retry_exc:
+                    exc = retry_exc
             err_body = ""
             try:
                 err_body = exc.read().decode("utf-8", errors="replace")
@@ -993,10 +1008,13 @@ def run_order_backfill_pipeline(
     captured_responses: Dict[str, Dict[str, Any]] = {}
     effective_creator = zoho_invoice_creator
     if not dry_run and effective_creator is None:
+        from services.vqlake.zoho_invoice_engine import _default_zoho_token_refresher
+
         effective_creator = _build_live_zoho_creator(
             api_base=config.zoho_api_base,
             organization_id=config.zoho_organization_id,
             access_token=config.zoho_access_token,
+            token_refresher=_default_zoho_token_refresher,
         )
 
     def _wrapped_creator(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1050,6 +1068,10 @@ def run_order_backfill_pipeline(
             pin_info = PincodeResolver.resolve(pincode=order.pincode, text=order.address)
             if not str(pin_info.get("pincode") or "").strip():
                 held_count += 1
+            continue
+
+        if order.order_id.startswith("TEST-"):
+            held_count += 1
             continue
 
         if ssot_existing is None:
@@ -1127,7 +1149,7 @@ def run_order_backfill_pipeline(
             if active_slo is not None:
                 active_slo.record_double_entry_equality(True)
                 active_slo.record_zoho_reconciliation(True)
-        elif res_status == "HELD":
+        elif res_status == "HELD" or (res_status == "SKIPPED" and res.get("reason") == "no_line_items"):
             held_count += 1
         else:
             failed_count += 1

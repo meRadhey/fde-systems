@@ -924,6 +924,7 @@ def test_backfill_skips_orders_with_existing_zoho_invoice_id_idempotently(tmp_pa
         repo_root=tmp_path,
         catalog_path=catalog_path,
         notify_slack=False,
+        zoho_org_id="org_test",
         zoho_invoice_creator=_creator,
     )
     assert res.exit_code == 0
@@ -959,6 +960,7 @@ def test_backfill_invoices_ingested_and_posted_slack_orders(tmp_path: Path):
         repo_root=tmp_path,
         catalog_path=catalog_path,
         notify_slack=False,
+        zoho_org_id="org_test",
         zoho_invoice_creator=_creator,
     )
     assert res.exit_code == 0
@@ -998,9 +1000,137 @@ def test_backfill_excludes_held_and_failed_from_zoho_recon_slo(tmp_path: Path):
         repo_root=tmp_path,
         catalog_path=catalog_path,
         notify_slack=False,
+        zoho_org_id="org_test",
         zoho_invoice_creator=_creator,
     )
     assert res.invoiced_count == 1
     assert res.held_count == 1
     assert res.slo_compliant is True
+    assert res.exit_code == 0
+
+
+def test_zoho_401_auto_refresh_and_retry(tmp_path: Path, monkeypatch) -> None:
+    """HTTP 401 (code 57) triggers token_refresher once, updates header, and retries to 201."""
+    import io
+    import json as _json
+    import urllib.error
+    import urllib.request
+    from services.vqlake.order_backfill_pipeline import _build_live_zoho_creator
+
+    seen_auth_headers = []
+    call_count = {"invoices": 0}
+
+    class _FakeResp:
+        def __init__(self, body: dict) -> None:
+            self._raw = _json.dumps(body).encode("utf-8")
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=15.0):
+        seen_auth_headers.append(req.get_header("Authorization"))
+        if "/contacts" in req.full_url:
+            return _FakeResp({"contacts": [{"contact_id": "cust_123"}]})
+        call_count["invoices"] += 1
+        if call_count["invoices"] == 1:
+            raise urllib.error.HTTPError(
+                req.full_url,
+                401,
+                "Unauthorized",
+                {},
+                io.BytesIO(b'{"code":57,"message":"You are not authorized to perform this operation"}'),
+            )
+        return _FakeResp({"invoice": {"invoice_id": "zinv_401_ok", "invoice_number": "INV-401-OK"}})
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    refreshed = {"count": 0}
+
+    def _refresher() -> str:
+        refreshed["count"] += 1
+        return "fresh_token_456"
+
+    creator = _build_live_zoho_creator(
+        api_base="https://www.zohoapis.in/books/v3",
+        organization_id="org_123",
+        access_token="stale_token_123",
+        token_refresher=_refresher,
+    )
+    inv = creator({"customer_name": "Test Buyer", "phone": "9999999999", "line_items": []})
+    assert inv["invoice_id"] == "zinv_401_ok"
+    assert refreshed["count"] == 1
+    assert "Zoho-oauthtoken fresh_token_456" in seen_auth_headers
+
+    # Fail-closed when refresher itself fails
+    call_count["invoices"] = 0
+
+    def _failing_refresher() -> str:
+        raise RuntimeError("refresh_failed")
+
+    def _always_401(req, timeout=15.0):
+        if "/contacts" in req.full_url:
+            return _FakeResp({"contacts": [{"contact_id": "cust_123"}]})
+        raise urllib.error.HTTPError(
+            req.full_url,
+            401,
+            "Unauthorized",
+            {},
+            io.BytesIO(b'{"code":57,"message":"You are not authorized to perform this operation"}'),
+        )
+
+    monkeypatch.setattr(urllib.request, "urlopen", _always_401)
+    fail_creator = _build_live_zoho_creator(
+        api_base="https://www.zohoapis.in/books/v3",
+        organization_id="org_123",
+        access_token="stale_token_123",
+        token_refresher=_failing_refresher,
+    )
+    with pytest.raises(RuntimeError, match="Zoho HTTP 401|refresh_failed"):
+        fail_creator({"customer_name": "Test Buyer", "phone": "9999999999", "line_items": []})
+
+
+def test_quarantine_test_orders_and_no_line_items(tmp_path: Path, monkeypatch) -> None:
+    """TEST-* orders and SKIPPED (no_line_items) quarantine as HELD, never FAILED."""
+    from services.vqlake.zoho_invoice_engine import ZohoInvoiceEngine
+
+    now_utc = datetime(2026, 12, 13, 12, 0, 0, tzinfo=timezone.utc)
+    catalog_path = tmp_path / "zoho_catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "quarantine.db"
+    store = SSOTStore(db_path=db_path)
+
+    o_test = _make_order("TEST-WA-a884c4db", timestamp_str=now_utc.isoformat())
+    o_empty = _make_order("ord_no_items_1", timestamp_str=now_utc.isoformat())
+    store.save_order(o_test)
+    store.save_order(o_empty)
+
+    monkeypatch.setattr(
+        ZohoInvoiceEngine,
+        "process_order",
+        lambda self, order: {"status": "SKIPPED", "exit_code": 1, "reason": "no_line_items"},
+    )
+
+    def _creator(payload):
+        raise AssertionError("Quarantined orders must not call Zoho creator")
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=False,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_org_id="org_test",
+        zoho_invoice_creator=_creator,
+    )
+    assert res.held_count == 2
+    assert res.failed_count == 0
     assert res.exit_code == 0
