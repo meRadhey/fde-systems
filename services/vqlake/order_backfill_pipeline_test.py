@@ -686,3 +686,88 @@ def test_validate_order_currency_still_raises_value_error_fail_closed():
     )
     with pytest.raises(ValueError, match="Goods amount mismatch"):
         validate_order_currency(bad_order)
+
+
+def test_live_zoho_creator_surfaces_400_body_and_resolves_customer_id(monkeypatch):
+    """TDD: _build_live_zoho_creator resolves customer_id via /contacts and surfaces 400 JSON body."""
+    import io
+    import urllib.error
+    from services.vqlake.order_backfill_pipeline import _build_live_zoho_creator, zoho_circuit_breaker
+
+    zoho_circuit_breaker.reset()
+    calls = []
+
+    class _FakeResp:
+        def __init__(self, body_dict):
+            self._raw = json.dumps(body_dict).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=15.0):
+        url = req.full_url
+        method = req.get_method()
+        calls.append((method, url))
+        if method == "GET" and "/contacts" in url:
+            return _FakeResp({"contacts": []})
+        if method == "POST" and "/contacts" in url:
+            return _FakeResp({"contact": {"contact_id": "cust_999"}})
+        if method == "POST" and "/invoices" in url:
+            body = json.loads(req.data.decode("utf-8"))
+            assert body.get("customer_id") == "cust_999"
+            return _FakeResp({"invoice": {"invoice_id": "inv_1", "invoice_number": "VQ/1"}})
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    creator = _build_live_zoho_creator(
+        api_base="https://www.zohoapis.in/books/v3",
+        organization_id="60080222917",
+        access_token="tok_test",
+    )
+    res = creator({"customer_name": "Ramesh", "phone": "9999999999", "line_items": []})
+    assert res["invoice_id"] == "inv_1"
+
+    # Negative: 400 HTTPError surfaces exact Zoho JSON body
+    def _fake_400(req, timeout=15.0):
+        raise urllib.error.HTTPError(
+            req.full_url,
+            400,
+            "Bad Request",
+            {},
+            io.BytesIO(b'{"code": 1002, "message": "Invalid GST treatment"}'),
+        )
+
+    zoho_circuit_breaker.reset()
+    monkeypatch.setattr("urllib.request.urlopen", _fake_400)
+    with pytest.raises(Exception, match="Invalid GST treatment"):
+        creator({"customer_id": "cust_999", "line_items": []})
+    zoho_circuit_breaker.reset()
+
+
+def test_backfill_limit_bounds_eligible_orders(tmp_path: Path):
+    """TDD: limit=1 bounds eligible_orders processed to 1."""
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    o1 = _make_order("ord_lim_1", timestamp_str=now_utc.isoformat())
+    o2 = _make_order("ord_lim_2", timestamp_str=now_utc.isoformat())
+    res = run_order_backfill_pipeline(
+        db_path=tmp_path / "lim.db",
+        orders=[o1, o2],
+        days=60,
+        dry_run=True,
+        limit=1,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+    )
+    assert res.exit_code == 0
+    assert res.orders_in_window == 1

@@ -751,26 +751,66 @@ def _build_live_zoho_creator(
     access_token: str,
 ) -> Callable[[Dict[str, Any]], Dict[str, Any]]:
     """Builds a circuit-breaker + retry-guarded Zoho Books POST /invoices creator."""
+    import urllib.parse
+
+    headers = {
+        "Authorization": f"Zoho-oauthtoken {access_token}",
+        "Content-Type": "application/json; charset=utf-8",
+    }
+
+    def _request_json(url: str, *, method: str = "GET", data: Optional[bytes] = None) -> Dict[str, Any]:
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=15.0) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                err_body = str(exc)
+            raise RuntimeError(f"Zoho HTTP {exc.code}: {err_body}") from exc
+
+    def _resolve_or_create_customer_id(customer_name: str, phone: str) -> str:
+        q_name = urllib.parse.quote(customer_name or "Walk-in Customer")
+        lookup_url = f"{api_base}/contacts?organization_id={organization_id}&contact_name={q_name}"
+        found = _request_json(lookup_url, method="GET")
+        contacts = found.get("contacts") or []
+        if contacts and isinstance(contacts[0], dict) and contacts[0].get("contact_id"):
+            return str(contacts[0]["contact_id"])
+        create_url = f"{api_base}/contacts?organization_id={organization_id}"
+        contact_payload = json.dumps(
+            {
+                "contact_name": customer_name or "Walk-in Customer",
+                "phone": phone or "",
+            }
+        ).encode("utf-8")
+        created = _request_json(create_url, method="POST", data=contact_payload)
+        contact = created.get("contact") if isinstance(created.get("contact"), dict) else created
+        cid = str(contact.get("contact_id") or "").strip()
+        if not cid:
+            raise RuntimeError(f"Zoho contact creation returned no contact_id: {created}")
+        return cid
 
     def _create(payload: Dict[str, Any]) -> Dict[str, Any]:
+        effective_payload = dict(payload)
+        if not str(effective_payload.get("customer_id") or "").strip():
+            cname = str(effective_payload.get("customer_name") or "").strip()
+            cphone = str(effective_payload.get("phone") or "").strip()
+            effective_payload["customer_id"] = _resolve_or_create_customer_id(cname, cphone)
+
         url = f"{api_base}/invoices?organization_id={organization_id}"
-        body = json.dumps(payload).encode("utf-8")
-        headers = {
-            "Authorization": f"Zoho-oauthtoken {access_token}",
-            "Content-Type": "application/json; charset=utf-8",
-        }
+        body = json.dumps(effective_payload).encode("utf-8")
         last_exc: Optional[Exception] = None
         for attempt in range(MAX_RETRIES + 1):
             try:
                 def _send() -> Dict[str, Any]:
-                    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-                    with urllib.request.urlopen(req, timeout=15.0) as resp:
-                        data = json.loads(resp.read().decode("utf-8"))
-                        inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
-                        return dict(inv)
+                    data = _request_json(url, method="POST", data=body)
+                    inv = data.get("invoice") if isinstance(data.get("invoice"), dict) else data
+                    return dict(inv)
 
                 return zoho_circuit_breaker.execute(_send)
-            except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+            except (urllib.error.URLError, TimeoutError, ValueError, RuntimeError) as exc:
                 last_exc = exc
                 if attempt >= MAX_RETRIES:
                     raise
@@ -926,6 +966,9 @@ def run_order_backfill_pipeline(
             continue
         seen_order_ids.add(order.order_id)
         eligible_orders.append(order)
+
+    if limit and limit > 0:
+        eligible_orders = eligible_orders[:limit]
 
     # 5. Wire ZohoInvoiceEngine with captured invoice details for ZohoReconciler verification
     captured_responses: Dict[str, Dict[str, Any]] = {}
@@ -1178,6 +1221,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--days", type=int, default=DEFAULT_BACKFILL_DAYS, help="Historical backfill window in days")
     parser.add_argument("--dry-run", action="store_true", help="Run read-only validation and audit without mutating state")
+    parser.add_argument("--limit", type=int, default=0, help="Max eligible orders to process (0 = all)")
     parser.add_argument("--json", action="store_true", dest="json_output", help="Emit JSON result on stdout")
     parser.add_argument("--db-path", type=Path, default=DEFAULT_DB_PATH, help="Path to SQLite SSOT DB")
     parser.add_argument("--duckdb-path", type=str, default=str(DEFAULT_DUCKDB_PATH), help="Path to DuckDB backfill DB")
@@ -1204,6 +1248,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             expected_currency=args.currency,
             days=args.days,
             dry_run=args.dry_run,
+            limit=args.limit,
             now_utc=parsed_now,
             repo_root=args.repo_root,
             catalog_path=args.catalog_path,
