@@ -771,3 +771,87 @@ def test_backfill_limit_bounds_eligible_orders(tmp_path: Path):
     )
     assert res.exit_code == 0
     assert res.orders_in_window == 1
+
+
+def test_backfill_emits_failed_orders_on_zoho_error_and_strips_internal_keys(tmp_path: Path, monkeypatch):
+    """TDD: Emits failed_orders in report on Zoho error and strips internal wrapper keys before POST /invoices."""
+    import json as _json
+    from services.vqlake.order_backfill_pipeline import _build_live_zoho_creator, zoho_circuit_breaker
+
+    zoho_circuit_breaker.reset()
+    sent_invoice_payloads = []
+
+    class _FakeResp:
+        def __init__(self, body_dict):
+            self._raw = _json.dumps(body_dict).encode("utf-8")
+
+        def read(self):
+            return self._raw
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=15.0):
+        url = req.full_url
+        method = req.get_method()
+        if method == "GET" and "/contacts" in url:
+            return _FakeResp({"contacts": [{"contact_id": "cust_111"}]})
+        if method == "POST" and "/invoices" in url:
+            body = _json.loads(req.data.decode("utf-8"))
+            sent_invoice_payloads.append(body)
+            return _FakeResp({"invoice": {"invoice_id": "inv_111", "invoice_number": "VQ/111"}})
+        raise AssertionError(f"Unexpected call: {method} {url}")
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    creator = _build_live_zoho_creator(
+        api_base="https://www.zohoapis.in/books/v3",
+        organization_id="60080222917",
+        access_token="tok_test",
+    )
+    creator(
+        {
+            "endpoint": "https://www.zohoapis.in/books/v3/invoices",
+            "contact_endpoint": "https://www.zohoapis.in/books/v3/contacts",
+            "organization_id": "60080222917",
+            "order_id": "ord_1",
+            "customer_name": "Ramesh",
+            "phone": "9999999999",
+            "contact_payload": {"contact_name": "Ramesh"},
+            "line_items": [{"item_id": "1", "quantity": 1, "rate": "100.00"}],
+        }
+    )
+    assert len(sent_invoice_payloads) == 1
+    sent = sent_invoice_payloads[0]
+    assert sent["customer_id"] == "cust_111"
+    for forbidden in ("endpoint", "contact_endpoint", "organization_id", "order_id", "contact_payload"):
+        assert forbidden not in sent
+
+    # Negative: failed Zoho call populates failed_orders and exits 1
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    o1 = _make_order("ord_fail_1", timestamp_str=now_utc.isoformat())
+
+    def _failing_creator(_payload):
+        raise RuntimeError('Zoho HTTP 400: {"code": 1002, "message": "Invalid field"}')
+
+    res = run_order_backfill_pipeline(
+        db_path=tmp_path / "fail_orders.db",
+        orders=[o1],
+        days=60,
+        dry_run=False,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_invoice_creator=_failing_creator,
+    )
+    assert res.exit_code == 1
+    assert res.failed_count == 1
+    assert len(res.failed_orders) == 1
+    assert res.failed_orders[0]["order_id"] == "ord_fail_1"
+    assert "Invalid field" in res.failed_orders[0]["error"]

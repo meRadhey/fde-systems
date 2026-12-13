@@ -732,6 +732,7 @@ class OrderBackfillResult(BaseModel):
     held_count: int = Field(default=0, ge=0)
     quarantined_orders: List[Dict[str, Any]] = Field(default_factory=list)
     failed_count: int = Field(default=0, ge=0)
+    failed_orders: List[Dict[str, Any]] = Field(default_factory=list)
     reconciled_count: int = Field(default=0, ge=0)
     ledger_entries_count: int = Field(default=0, ge=0)
     outbox_events_count: int = Field(default=0, ge=0)
@@ -798,6 +799,24 @@ def _build_live_zoho_creator(
             cname = str(effective_payload.get("customer_name") or "").strip()
             cphone = str(effective_payload.get("phone") or "").strip()
             effective_payload["customer_id"] = _resolve_or_create_customer_id(cname, cphone)
+
+        for internal_key in (
+            "endpoint",
+            "contact_endpoint",
+            "organization_id",
+            "order_id",
+            "customer_name",
+            "phone",
+            "email",
+            "address",
+            "pincode",
+            "tax_type",
+            "courier_partner",
+            "contact_payload",
+            "billing_address",
+            "shipping_address",
+        ):
+            effective_payload.pop(internal_key, None)
 
         url = f"{api_base}/invoices?organization_id={organization_id}"
         body = json.dumps(effective_payload).encode("utf-8")
@@ -1003,6 +1022,7 @@ def run_order_backfill_pipeline(
     invoiced_count = 0
     held_count = 0
     failed_count = 0
+    failed_orders: List[Dict[str, Any]] = []
     built_invoices: List[Dict[str, Any]] = []
 
     if active_slo is not None:
@@ -1110,6 +1130,13 @@ def run_order_backfill_pipeline(
                 active_slo.record_zoho_reconciliation(False)
         else:
             failed_count += 1
+            failed_orders.append(
+                {
+                    "order_id": order.order_id,
+                    "status": res_status,
+                    "error": str(res.get("error") or res.get("message") or res),
+                }
+            )
             if active_slo is not None:
                 active_slo.record_zoho_reconciliation(False)
 
@@ -1201,6 +1228,7 @@ def run_order_backfill_pipeline(
         held_count=held_count + len(quarantined_orders),
         quarantined_orders=quarantined_orders,
         failed_count=failed_count,
+        failed_orders=failed_orders,
         reconciled_count=reconciled_count,
         ledger_entries_count=len(active_duckdb.list_ledger_entries()),
         outbox_events_count=len(active_duckdb.list_outbox_events()),
