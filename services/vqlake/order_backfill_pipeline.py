@@ -365,7 +365,20 @@ def validate_invoice_currency(
         _check_no_foreign_symbols(item.get("rate"), norm_expected, f"invoice:{inv_id}.line{idx}.rate")
         _check_no_foreign_symbols(item.get("amount"), norm_expected, f"invoice:{inv_id}.line{idx}.amount")
         qty = int(item.get("quantity") or 0)
-        if not verify_line_item(qty, item.get("rate"), item.get("amount")):
+        d_rate = clean_currency_to_decimal(item.get("rate"))
+        d_amount = clean_currency_to_decimal(item.get("amount"))
+        d_tax = clean_currency_to_decimal(item.get("tax_amount", "0"))
+        d_discount = clean_currency_to_decimal(item.get("discount_amount", "0"))
+        d_qty = Decimal(str(qty))
+        is_inclusive = bool(invoice.get("is_inclusive_tax"))
+        line_ok = verify_line_item(qty, d_rate, d_amount)
+        if not line_ok and qty > 0 and (
+            is_inclusive or d_tax > Decimal("0.00") or d_discount > Decimal("0.00")
+        ):
+            gross_diff = (d_amount + d_tax - (d_qty * d_rate - d_discount)).copy_abs()
+            if gross_diff <= Decimal("0.02"):
+                line_ok = verify_line_item(qty, d_rate, d_amount + d_tax + d_discount)
+        if not line_ok:
             raise ValueError(f"Line item math mismatch on invoice {inv_id} line {idx}")
 
     if order is not None and invoice.get("total") is not None:

@@ -1215,3 +1215,52 @@ def test_blank_invoice_number_provider_fails_closed(tmp_path: Path) -> None:
     res = engine.process_order(order)
     assert res["status"] == "FAILED"
     assert res["exit_code"] == 1
+
+
+def test_validate_invoice_currency_tax_inclusive_and_discounted() -> None:
+    """Tax-inclusive Zoho line items (amount + tax_amount ~= qty * rate) pass validate_invoice_currency."""
+    from services.vqlake.order_backfill_pipeline import validate_invoice_currency
+
+    invoice = {
+        "invoice_id": "4024254000001597002",
+        "invoice_number": "VQ/26-27/1098",
+        "currency_code": "INR",
+        "is_inclusive_tax": True,
+        "total": "1350.00",
+        "line_items": [
+            {
+                "name": "Product A",
+                "quantity": 2,
+                "rate": "675.00",
+                "amount": "1144.07",
+                "tax_amount": "205.93",
+                "discount_amount": "0.00",
+            }
+        ],
+    }
+    validate_invoice_currency(invoice, expected_currency="INR")
+
+
+def test_validate_invoice_currency_true_math_corruption_fails_closed() -> None:
+    """True arithmetic corruption (qty * rate != amount and != amount + tax_amount) still raises ValueError."""
+    from services.vqlake.order_backfill_pipeline import validate_invoice_currency
+
+    corrupted = {
+        "invoice_id": "zinv_corrupt_1",
+        "invoice_number": "VQ/26-27/9999",
+        "currency_code": "INR",
+        "is_inclusive_tax": True,
+        "total": "800.00",
+        "line_items": [
+            {
+                "name": "Product A",
+                "quantity": 2,
+                "rate": "500.00",
+                "amount": "800.00",
+                "tax_amount": "0.00",
+                "discount_amount": "0.00",
+            }
+        ],
+    }
+    with pytest.raises(ValueError, match="Line item math mismatch"):
+        validate_invoice_currency(corrupted, expected_currency="INR")
