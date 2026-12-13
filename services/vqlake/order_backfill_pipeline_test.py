@@ -620,3 +620,69 @@ def test_backfill_fails_closed_when_both_repo_config_and_slo_resolver_empty(tmp_
             zoho_org_id="60012345678",
             secret_getter=lambda _k: "",
         )
+
+
+def test_backfill_quarantines_goods_amount_mismatch_and_processes_clean_orders(tmp_path: Path):
+    """TDD: Quarantines goods_amount_paisa mismatch orders and completes clean orders (Exit 0)."""
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+
+    bad_order = _make_order(
+        "SLACK-1795457136.428999",
+        timestamp_str=now_utc.isoformat(),
+    ).model_copy(
+        update={
+            "goods_amount_paisa": 630000,
+            "total_amount_paisa": 630000,
+            "line_items": [OrderLineItemRecord(name="Item", quantity=2, rate_paisa=630000, amount_paisa=1260000)],
+        }
+    )
+    clean_order = _make_order(
+        "ord_clean_01",
+        timestamp_str=now_utc.isoformat(),
+    ).model_copy(
+        update={
+            "goods_amount_paisa": 50000,
+            "total_amount_paisa": 50000,
+            "line_items": [OrderLineItemRecord(name="Item", quantity=1, rate_paisa=50000, amount_paisa=50000)],
+        }
+    )
+    res = run_order_backfill_pipeline(
+        db_path=tmp_path / "quarantine.db",
+        orders=[bad_order, clean_order],
+        days=60,
+        dry_run=True,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+    )
+    assert res.exit_code == 0
+    assert res.held_count >= 1
+    assert len(res.quarantined_orders) == 1
+    q = res.quarantined_orders[0]
+    assert q["order_id"] == "SLACK-1795457136.428999"
+    assert q["reason"] == "GOODS_AMOUNT_MISMATCH"
+    assert q["line_items_paisa"] == 1260000
+    assert q["goods_amount_paisa"] == 630000
+
+
+def test_validate_order_currency_still_raises_value_error_fail_closed():
+    """Negative: Direct validate_order_currency still fails closed with ValueError on mismatch."""
+    from services.vqlake.order_backfill_pipeline import validate_order_currency
+
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    bad_order = _make_order(
+        "ord_bad_direct",
+        timestamp_str=now_utc.isoformat(),
+    ).model_copy(
+        update={
+            "goods_amount_paisa": 630000,
+            "total_amount_paisa": 630000,
+            "line_items": [OrderLineItemRecord(name="Item", quantity=2, rate_paisa=630000, amount_paisa=1260000)],
+        }
+    )
+    with pytest.raises(ValueError, match="Goods amount mismatch"):
+        validate_order_currency(bad_order)

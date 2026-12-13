@@ -730,6 +730,7 @@ class OrderBackfillResult(BaseModel):
     duplicate_skipped_count: int = Field(default=0, ge=0)
     invoiced_count: int = Field(default=0, ge=0)
     held_count: int = Field(default=0, ge=0)
+    quarantined_orders: List[Dict[str, Any]] = Field(default_factory=list)
     failed_count: int = Field(default=0, ge=0)
     reconciled_count: int = Field(default=0, ge=0)
     ledger_entries_count: int = Field(default=0, ge=0)
@@ -889,14 +890,28 @@ def run_order_backfill_pipeline(
     eligible_orders: List[WhatsAppOrderRecord] = []
     out_of_window_skipped = 0
     duplicate_skipped = 0
+    quarantined_orders: List[Dict[str, Any]] = []
     currency_map = order_currencies or {}
 
     for order in raw_orders:
-        validate_order_currency(
-            order,
-            expected_currency=norm_currency,
-            order_currency=currency_map.get(order.order_id),
-        )
+        try:
+            validate_order_currency(
+                order,
+                expected_currency=norm_currency,
+                order_currency=currency_map.get(order.order_id),
+            )
+        except ValueError as exc:
+            if "Goods amount mismatch" in str(exc):
+                quarantined_orders.append(
+                    {
+                        "order_id": order.order_id,
+                        "line_items_paisa": sum(li.amount_paisa for li in order.line_items),
+                        "goods_amount_paisa": order.goods_amount_paisa,
+                        "reason": "GOODS_AMOUNT_MISMATCH",
+                    }
+                )
+                continue
+            raise
         order_dt = parse_order_timestamp_utc(
             order,
             store=active_store,
@@ -1140,7 +1155,8 @@ def run_order_backfill_pipeline(
         out_of_window_skipped_count=out_of_window_skipped,
         duplicate_skipped_count=duplicate_skipped,
         invoiced_count=invoiced_count,
-        held_count=held_count,
+        held_count=held_count + len(quarantined_orders),
+        quarantined_orders=quarantined_orders,
         failed_count=failed_count,
         reconciled_count=reconciled_count,
         ledger_entries_count=len(active_duckdb.list_ledger_entries()),
