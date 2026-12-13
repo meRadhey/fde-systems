@@ -1129,8 +1129,6 @@ def run_order_backfill_pipeline(
                 active_slo.record_zoho_reconciliation(True)
         elif res_status == "HELD":
             held_count += 1
-            if active_slo is not None:
-                active_slo.record_zoho_reconciliation(False)
         else:
             failed_count += 1
             failed_orders.append(
@@ -1140,8 +1138,6 @@ def run_order_backfill_pipeline(
                     "error": str(res.get("error") or res.get("message") or res),
                 }
             )
-            if active_slo is not None:
-                active_slo.record_zoho_reconciliation(False)
 
     # 6. Verify built Zoho invoices via ZohoReconciler & DuckDBReconciler + Bank Reconciliation
     duckdb_reconciler = DuckDBReconciler(active_store)
@@ -1210,7 +1206,7 @@ def run_order_backfill_pipeline(
                 slack_client=slack_client,
                 http_post=http_post,
             )
-        exit_code = 1 if (gate_code != 0 or runtime_breached) else 0
+        exit_code = 1 if (gate_code != 0 or runtime_breached or failed_count > 0) else 0
         slo_compliant = exit_code == 0
 
     status_str = "SLO_BREACHED" if exit_code != 0 else ("DRY_RUN_READY" if dry_run else "COMPLETED")

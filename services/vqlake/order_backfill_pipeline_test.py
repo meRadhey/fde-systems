@@ -930,3 +930,77 @@ def test_backfill_skips_orders_with_existing_zoho_invoice_id_idempotently(tmp_pa
     assert res.duplicate_skipped_count == 1
     assert res.invoiced_count == 1
     assert created_ids == ["ord_fresh_1"]
+
+
+def test_backfill_invoices_ingested_and_posted_slack_orders(tmp_path: Path):
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "both_statuses.db"
+    store = SSOTStore(db_path=db_path)
+
+    o_ing = _make_order("ord_ing_1", timestamp_str=now_utc.isoformat())
+    o_ps = _make_order("ord_ps_1", timestamp_str=now_utc.isoformat()).model_copy(update={"status": "POSTED_SLACK"})
+    store.save_order(o_ing)
+    store.save_order(o_ps)
+
+    def _creator(payload):
+        oid = payload.get("order_id")
+        return {"invoice_id": f"zinv_{oid}", "invoice_number": f"INV-{oid}", "total": 360.0}
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=False,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_invoice_creator=_creator,
+    )
+    assert res.exit_code == 0
+    assert res.invoiced_count == 2
+    for oid in ("ord_ing_1", "ord_ps_1"):
+        rec = store.get_order(oid)
+        assert rec is not None
+        assert rec.status == "INVOICE_BUILT"
+        assert rec.zoho_invoice_id == f"zinv_{oid}"
+
+
+def test_backfill_excludes_held_and_failed_from_zoho_recon_slo(tmp_path: Path):
+    now_utc = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    _write_repo_configs(tmp_path, write_slack=True, write_zoho=True)
+    catalog_path = tmp_path / "catalog.json"
+    _write_catalog(catalog_path)
+    db_path = tmp_path / "held_slo.db"
+    store = SSOTStore(db_path=db_path)
+
+    o_ok = _make_order("ord_ok_slo", timestamp_str=now_utc.isoformat())
+    o_held = _make_order("ord_held_slo", timestamp_str=now_utc.isoformat()).model_copy(
+        update={"pincode": "", "address": "No pincode address"}
+    )
+    store.save_order(o_ok)
+    store.save_order(o_held)
+
+    def _creator(payload):
+        return {"invoice_id": "zinv_ok_slo", "invoice_number": "INV-OK-SLO", "total": 360.0}
+
+    res = run_order_backfill_pipeline(
+        db_path=db_path,
+        duckdb_path=":memory:",
+        days=60,
+        dry_run=False,
+        limit=None,
+        now_utc=now_utc,
+        repo_root=tmp_path,
+        catalog_path=catalog_path,
+        notify_slack=False,
+        zoho_invoice_creator=_creator,
+    )
+    assert res.invoiced_count == 1
+    assert res.held_count == 1
+    assert res.slo_compliant is True
+    assert res.exit_code == 0
