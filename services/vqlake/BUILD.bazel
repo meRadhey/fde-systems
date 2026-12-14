@@ -265,6 +265,7 @@ py_test(
     name = "vqlake_test",
     srcs = ["vqlake_test.py"],
     data = [
+        "fixtures/golden_eval_invoices.json",
         "fixtures/golden_zoho_invoices.json",
         "slo.json",
     ],

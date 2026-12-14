@@ -1,0 +1,1752 @@
+{
+  "invoices": [
+    {
+      "invoice_id": "INV-2026-001",
+      "invoice_number": "SI-001",
+      "date": "2026-11-02",
+      "customer_name": "Historical Customer 001",
+      "place_of_supply": "07",
+      "total": 2950.0,
+      "balance": 2950.0,
+      "cgst_amount": 225.0,
+      "sgst_amount": 225.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-101",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1250.0,
+          "amount": 2500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 450.0,
+          "amount": 450.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-002",
+      "invoice_number": "SI-002",
+      "date": "2026-11-03",
+      "customer_name": "Historical Customer 002",
+      "place_of_supply": "27",
+      "total": 5310.0,
+      "balance": 2655.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 810.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-102",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1500.0,
+          "amount": 4500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 810.0,
+          "amount": 810.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-003",
+      "invoice_number": "SI-003",
+      "date": "2026-11-04",
+      "customer_name": "Historical Customer 003",
+      "place_of_supply": "07",
+      "total": 8260.0,
+      "balance": 0.0,
+      "cgst_amount": 630.0,
+      "sgst_amount": 630.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-103",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1750.0,
+          "amount": 7000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1260.0,
+          "amount": 1260.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-004",
+      "invoice_number": "SI-004",
+      "date": "2026-11-05",
+      "customer_name": "Historical Customer 004",
+      "place_of_supply": "27",
+      "total": 11800.0,
+      "balance": 11800.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1800.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-104",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 2000.0,
+          "amount": 10000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1800.0,
+          "amount": 1800.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-005",
+      "invoice_number": "SI-005",
+      "date": "2026-11-06",
+      "customer_name": "Historical Customer 005",
+      "place_of_supply": "07",
+      "total": 2655.0,
+      "balance": 1327.5,
+      "cgst_amount": 202.5,
+      "sgst_amount": 202.5,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-105",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2250.0,
+          "amount": 2250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 405.0,
+          "amount": 405.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-006",
+      "invoice_number": "SI-006",
+      "date": "2026-11-07",
+      "customer_name": "Historical Customer 006",
+      "place_of_supply": "27",
+      "total": 5900.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 900.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-106",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 2500.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-007",
+      "invoice_number": "SI-007",
+      "date": "2026-11-08",
+      "customer_name": "Historical Customer 007",
+      "place_of_supply": "07",
+      "total": 3540.0,
+      "balance": 3540.0,
+      "cgst_amount": 270.0,
+      "sgst_amount": 270.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-107",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1000.0,
+          "amount": 3000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 540.0,
+          "amount": 540.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-008",
+      "invoice_number": "SI-008",
+      "date": "2026-11-09",
+      "customer_name": "Historical Customer 008",
+      "place_of_supply": "27",
+      "total": 5900.0,
+      "balance": 2950.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 900.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-108",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1250.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-009",
+      "invoice_number": "SI-009",
+      "date": "2026-11-10",
+      "customer_name": "Historical Customer 009",
+      "place_of_supply": "07",
+      "total": 8850.0,
+      "balance": 0.0,
+      "cgst_amount": 675.0,
+      "sgst_amount": 675.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-109",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1500.0,
+          "amount": 7500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1350.0,
+          "amount": 1350.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-010",
+      "invoice_number": "SI-010",
+      "date": "2026-11-11",
+      "customer_name": "Historical Customer 010",
+      "place_of_supply": "27",
+      "total": 2065.0,
+      "balance": 2065.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 315.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-110",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1750.0,
+          "amount": 1750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 315.0,
+          "amount": 315.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-011",
+      "invoice_number": "SI-011",
+      "date": "2026-11-12",
+      "customer_name": "Historical Customer 011",
+      "place_of_supply": "07",
+      "total": 4720.0,
+      "balance": 2360.0,
+      "cgst_amount": 360.0,
+      "sgst_amount": 360.0,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-111",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 2000.0,
+          "amount": 4000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 720.0,
+          "amount": 720.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-012",
+      "invoice_number": "SI-012",
+      "date": "2026-11-13",
+      "customer_name": "Historical Customer 012",
+      "place_of_supply": "27",
+      "total": 7965.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1215.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-112",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 2250.0,
+          "amount": 6750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1215.0,
+          "amount": 1215.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-013",
+      "invoice_number": "SI-013",
+      "date": "2026-11-14",
+      "customer_name": "Historical Customer 013",
+      "place_of_supply": "07",
+      "total": 11800.0,
+      "balance": 11800.0,
+      "cgst_amount": 900.0,
+      "sgst_amount": 900.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-113",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 2500.0,
+          "amount": 10000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1800.0,
+          "amount": 1800.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-014",
+      "invoice_number": "SI-014",
+      "date": "2026-11-15",
+      "customer_name": "Historical Customer 014",
+      "place_of_supply": "27",
+      "total": 5900.0,
+      "balance": 2950.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 900.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-114",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1000.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-015",
+      "invoice_number": "SI-015",
+      "date": "2026-11-16",
+      "customer_name": "Historical Customer 015",
+      "place_of_supply": "07",
+      "total": 1475.0,
+      "balance": 0.0,
+      "cgst_amount": 112.5,
+      "sgst_amount": 112.5,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-115",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1250.0,
+          "amount": 1250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 225.0,
+          "amount": 225.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-016",
+      "invoice_number": "SI-016",
+      "date": "2026-11-17",
+      "customer_name": "Historical Customer 016",
+      "place_of_supply": "27",
+      "total": 3540.0,
+      "balance": 3540.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 540.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-116",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1500.0,
+          "amount": 3000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 540.0,
+          "amount": 540.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-017",
+      "invoice_number": "SI-017",
+      "date": "2026-11-18",
+      "customer_name": "Historical Customer 017",
+      "place_of_supply": "07",
+      "total": 6195.0,
+      "balance": 3097.5,
+      "cgst_amount": 472.5,
+      "sgst_amount": 472.5,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-117",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1750.0,
+          "amount": 5250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 945.0,
+          "amount": 945.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-018",
+      "invoice_number": "SI-018",
+      "date": "2026-11-19",
+      "customer_name": "Historical Customer 018",
+      "place_of_supply": "27",
+      "total": 9440.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1440.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-118",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 2000.0,
+          "amount": 8000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1440.0,
+          "amount": 1440.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-019",
+      "invoice_number": "SI-019",
+      "date": "2026-11-20",
+      "customer_name": "Historical Customer 019",
+      "place_of_supply": "07",
+      "total": 13275.0,
+      "balance": 13275.0,
+      "cgst_amount": 1012.5,
+      "sgst_amount": 1012.5,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-119",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 2250.0,
+          "amount": 11250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 2025.0,
+          "amount": 2025.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-020",
+      "invoice_number": "SI-020",
+      "date": "2026-11-21",
+      "customer_name": "Historical Customer 020",
+      "place_of_supply": "27",
+      "total": 2950.0,
+      "balance": 1475.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 450.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-120",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2500.0,
+          "amount": 2500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 450.0,
+          "amount": 450.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-021",
+      "invoice_number": "SI-021",
+      "date": "2026-11-22",
+      "customer_name": "Historical Customer 021",
+      "place_of_supply": "07",
+      "total": 2360.0,
+      "balance": 0.0,
+      "cgst_amount": 180.0,
+      "sgst_amount": 180.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-121",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1000.0,
+          "amount": 2000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 360.0,
+          "amount": 360.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-022",
+      "invoice_number": "SI-022",
+      "date": "2026-11-23",
+      "customer_name": "Historical Customer 022",
+      "place_of_supply": "27",
+      "total": 4425.0,
+      "balance": 4425.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 675.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-122",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1250.0,
+          "amount": 3750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 675.0,
+          "amount": 675.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-023",
+      "invoice_number": "SI-023",
+      "date": "2026-11-24",
+      "customer_name": "Historical Customer 023",
+      "place_of_supply": "07",
+      "total": 7080.0,
+      "balance": 3540.0,
+      "cgst_amount": 540.0,
+      "sgst_amount": 540.0,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-123",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1500.0,
+          "amount": 6000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1080.0,
+          "amount": 1080.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-024",
+      "invoice_number": "SI-024",
+      "date": "2026-11-25",
+      "customer_name": "Historical Customer 024",
+      "place_of_supply": "27",
+      "total": 10325.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1575.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-124",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1750.0,
+          "amount": 8750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1575.0,
+          "amount": 1575.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-025",
+      "invoice_number": "SI-025",
+      "date": "2026-11-26",
+      "customer_name": "Historical Customer 025",
+      "place_of_supply": "07",
+      "total": 2360.0,
+      "balance": 2360.0,
+      "cgst_amount": 180.0,
+      "sgst_amount": 180.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-125",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2000.0,
+          "amount": 2000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 360.0,
+          "amount": 360.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-026",
+      "invoice_number": "SI-026",
+      "date": "2026-11-27",
+      "customer_name": "Historical Customer 026",
+      "place_of_supply": "27",
+      "total": 5310.0,
+      "balance": 2655.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 810.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-126",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 2250.0,
+          "amount": 4500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 810.0,
+          "amount": 810.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-027",
+      "invoice_number": "SI-027",
+      "date": "2026-11-28",
+      "customer_name": "Historical Customer 027",
+      "place_of_supply": "07",
+      "total": 8850.0,
+      "balance": 0.0,
+      "cgst_amount": 675.0,
+      "sgst_amount": 675.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-127",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 2500.0,
+          "amount": 7500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1350.0,
+          "amount": 1350.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-028",
+      "invoice_number": "SI-028",
+      "date": "2026-11-01",
+      "customer_name": "Historical Customer 028",
+      "place_of_supply": "27",
+      "total": 4720.0,
+      "balance": 4720.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 720.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-128",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1000.0,
+          "amount": 4000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 720.0,
+          "amount": 720.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-029",
+      "invoice_number": "SI-029",
+      "date": "2026-11-02",
+      "customer_name": "Historical Customer 029",
+      "place_of_supply": "07",
+      "total": 7375.0,
+      "balance": 3687.5,
+      "cgst_amount": 562.5,
+      "sgst_amount": 562.5,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-129",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1250.0,
+          "amount": 6250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1125.0,
+          "amount": 1125.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-030",
+      "invoice_number": "SI-030",
+      "date": "2026-11-03",
+      "customer_name": "Historical Customer 030",
+      "place_of_supply": "27",
+      "total": 1770.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 270.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-130",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1500.0,
+          "amount": 1500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 270.0,
+          "amount": 270.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-031",
+      "invoice_number": "SI-031",
+      "date": "2026-11-04",
+      "customer_name": "Historical Customer 031",
+      "place_of_supply": "07",
+      "total": 4130.0,
+      "balance": 4130.0,
+      "cgst_amount": 315.0,
+      "sgst_amount": 315.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-131",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1750.0,
+          "amount": 3500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 630.0,
+          "amount": 630.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-032",
+      "invoice_number": "SI-032",
+      "date": "2026-11-05",
+      "customer_name": "Historical Customer 032",
+      "place_of_supply": "27",
+      "total": 7080.0,
+      "balance": 3540.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1080.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-132",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 2000.0,
+          "amount": 6000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1080.0,
+          "amount": 1080.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-033",
+      "invoice_number": "SI-033",
+      "date": "2026-11-06",
+      "customer_name": "Historical Customer 033",
+      "place_of_supply": "07",
+      "total": 10620.0,
+      "balance": 0.0,
+      "cgst_amount": 810.0,
+      "sgst_amount": 810.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-133",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 2250.0,
+          "amount": 9000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1620.0,
+          "amount": 1620.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-034",
+      "invoice_number": "SI-034",
+      "date": "2026-11-07",
+      "customer_name": "Historical Customer 034",
+      "place_of_supply": "27",
+      "total": 14750.0,
+      "balance": 14750.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 2250.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-134",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 2500.0,
+          "amount": 12500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 2250.0,
+          "amount": 2250.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-035",
+      "invoice_number": "SI-035",
+      "date": "2026-11-08",
+      "customer_name": "Historical Customer 035",
+      "place_of_supply": "07",
+      "total": 1180.0,
+      "balance": 590.0,
+      "cgst_amount": 90.0,
+      "sgst_amount": 90.0,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-135",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1000.0,
+          "amount": 1000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 180.0,
+          "amount": 180.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-036",
+      "invoice_number": "SI-036",
+      "date": "2026-11-09",
+      "customer_name": "Historical Customer 036",
+      "place_of_supply": "27",
+      "total": 2950.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 450.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-136",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1250.0,
+          "amount": 2500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 450.0,
+          "amount": 450.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-037",
+      "invoice_number": "SI-037",
+      "date": "2026-11-10",
+      "customer_name": "Historical Customer 037",
+      "place_of_supply": "07",
+      "total": 5310.0,
+      "balance": 5310.0,
+      "cgst_amount": 405.0,
+      "sgst_amount": 405.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-137",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1500.0,
+          "amount": 4500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 810.0,
+          "amount": 810.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-038",
+      "invoice_number": "SI-038",
+      "date": "2026-11-11",
+      "customer_name": "Historical Customer 038",
+      "place_of_supply": "27",
+      "total": 8260.0,
+      "balance": 4130.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1260.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-138",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1750.0,
+          "amount": 7000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1260.0,
+          "amount": 1260.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-039",
+      "invoice_number": "SI-039",
+      "date": "2026-11-12",
+      "customer_name": "Historical Customer 039",
+      "place_of_supply": "07",
+      "total": 11800.0,
+      "balance": 0.0,
+      "cgst_amount": 900.0,
+      "sgst_amount": 900.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-139",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 2000.0,
+          "amount": 10000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1800.0,
+          "amount": 1800.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-040",
+      "invoice_number": "SI-040",
+      "date": "2026-11-13",
+      "customer_name": "Historical Customer 040",
+      "place_of_supply": "27",
+      "total": 2655.0,
+      "balance": 2655.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 405.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-140",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2250.0,
+          "amount": 2250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 405.0,
+          "amount": 405.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-041",
+      "invoice_number": "SI-041",
+      "date": "2026-11-14",
+      "customer_name": "Historical Customer 041",
+      "place_of_supply": "07",
+      "total": 5900.0,
+      "balance": 2950.0,
+      "cgst_amount": 450.0,
+      "sgst_amount": 450.0,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-141",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 2500.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-042",
+      "invoice_number": "SI-042",
+      "date": "2026-11-15",
+      "customer_name": "Historical Customer 042",
+      "place_of_supply": "27",
+      "total": 3540.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 540.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-142",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1000.0,
+          "amount": 3000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 540.0,
+          "amount": 540.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-043",
+      "invoice_number": "SI-043",
+      "date": "2026-11-16",
+      "customer_name": "Historical Customer 043",
+      "place_of_supply": "07",
+      "total": 5900.0,
+      "balance": 5900.0,
+      "cgst_amount": 450.0,
+      "sgst_amount": 450.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-143",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1250.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-044",
+      "invoice_number": "SI-044",
+      "date": "2026-11-17",
+      "customer_name": "Historical Customer 044",
+      "place_of_supply": "27",
+      "total": 8850.0,
+      "balance": 4425.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1350.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-144",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1500.0,
+          "amount": 7500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1350.0,
+          "amount": 1350.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-045",
+      "invoice_number": "SI-045",
+      "date": "2026-11-18",
+      "customer_name": "Historical Customer 045",
+      "place_of_supply": "07",
+      "total": 2065.0,
+      "balance": 0.0,
+      "cgst_amount": 157.5,
+      "sgst_amount": 157.5,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-145",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1750.0,
+          "amount": 1750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 315.0,
+          "amount": 315.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-046",
+      "invoice_number": "SI-046",
+      "date": "2026-11-19",
+      "customer_name": "Historical Customer 046",
+      "place_of_supply": "27",
+      "total": 4720.0,
+      "balance": 4720.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 720.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-146",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 2000.0,
+          "amount": 4000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 720.0,
+          "amount": 720.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-047",
+      "invoice_number": "SI-047",
+      "date": "2026-11-20",
+      "customer_name": "Historical Customer 047",
+      "place_of_supply": "07",
+      "total": 7965.0,
+      "balance": 3982.5,
+      "cgst_amount": 607.5,
+      "sgst_amount": 607.5,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-147",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 2250.0,
+          "amount": 6750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1215.0,
+          "amount": 1215.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-048",
+      "invoice_number": "SI-048",
+      "date": "2026-11-21",
+      "customer_name": "Historical Customer 048",
+      "place_of_supply": "27",
+      "total": 11800.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1800.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-148",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 2500.0,
+          "amount": 10000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1800.0,
+          "amount": 1800.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-049",
+      "invoice_number": "SI-049",
+      "date": "2026-11-22",
+      "customer_name": "Historical Customer 049",
+      "place_of_supply": "07",
+      "total": 5900.0,
+      "balance": 5900.0,
+      "cgst_amount": 450.0,
+      "sgst_amount": 450.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-149",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1000.0,
+          "amount": 5000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 900.0,
+          "amount": 900.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-050",
+      "invoice_number": "SI-050",
+      "date": "2026-11-23",
+      "customer_name": "Historical Customer 050",
+      "place_of_supply": "27",
+      "total": 1475.0,
+      "balance": 737.5,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 225.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-150",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 1250.0,
+          "amount": 1250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 225.0,
+          "amount": 225.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-051",
+      "invoice_number": "SI-051",
+      "date": "2026-11-24",
+      "customer_name": "Historical Customer 051",
+      "place_of_supply": "07",
+      "total": 3540.0,
+      "balance": 0.0,
+      "cgst_amount": 270.0,
+      "sgst_amount": 270.0,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-151",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1500.0,
+          "amount": 3000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 540.0,
+          "amount": 540.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-052",
+      "invoice_number": "SI-052",
+      "date": "2026-11-25",
+      "customer_name": "Historical Customer 052",
+      "place_of_supply": "27",
+      "total": 6195.0,
+      "balance": 6195.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 945.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-152",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1750.0,
+          "amount": 5250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 945.0,
+          "amount": 945.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-053",
+      "invoice_number": "SI-053",
+      "date": "2026-11-26",
+      "customer_name": "Historical Customer 053",
+      "place_of_supply": "07",
+      "total": 9440.0,
+      "balance": 4720.0,
+      "cgst_amount": 720.0,
+      "sgst_amount": 720.0,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-153",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 2000.0,
+          "amount": 8000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1440.0,
+          "amount": 1440.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-054",
+      "invoice_number": "SI-054",
+      "date": "2026-11-27",
+      "customer_name": "Historical Customer 054",
+      "place_of_supply": "27",
+      "total": 13275.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 2025.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-154",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 2250.0,
+          "amount": 11250.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 2025.0,
+          "amount": 2025.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-055",
+      "invoice_number": "SI-055",
+      "date": "2026-11-28",
+      "customer_name": "Historical Customer 055",
+      "place_of_supply": "07",
+      "total": 2950.0,
+      "balance": 2950.0,
+      "cgst_amount": 225.0,
+      "sgst_amount": 225.0,
+      "igst_amount": 0.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-155",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2500.0,
+          "amount": 2500.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 450.0,
+          "amount": 450.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-056",
+      "invoice_number": "SI-056",
+      "date": "2026-11-01",
+      "customer_name": "Historical Customer 056",
+      "place_of_supply": "27",
+      "total": 2360.0,
+      "balance": 1180.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 360.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-156",
+          "name": "FDE Service",
+          "quantity": 2,
+          "rate": 1000.0,
+          "amount": 2000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 360.0,
+          "amount": 360.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-057",
+      "invoice_number": "SI-057",
+      "date": "2026-11-02",
+      "customer_name": "Historical Customer 057",
+      "place_of_supply": "07",
+      "total": 4425.0,
+      "balance": 0.0,
+      "cgst_amount": 337.5,
+      "sgst_amount": 337.5,
+      "igst_amount": 0.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-157",
+          "name": "FDE Service",
+          "quantity": 3,
+          "rate": 1250.0,
+          "amount": 3750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 675.0,
+          "amount": 675.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-058",
+      "invoice_number": "SI-058",
+      "date": "2026-11-03",
+      "customer_name": "Historical Customer 058",
+      "place_of_supply": "27",
+      "total": 7080.0,
+      "balance": 7080.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 1080.0,
+      "status": "sent",
+      "line_items": [
+        {
+          "item_id": "ITEM-158",
+          "name": "FDE Service",
+          "quantity": 4,
+          "rate": 1500.0,
+          "amount": 6000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1080.0,
+          "amount": 1080.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-059",
+      "invoice_number": "SI-059",
+      "date": "2026-11-04",
+      "customer_name": "Historical Customer 059",
+      "place_of_supply": "07",
+      "total": 10325.0,
+      "balance": 5162.5,
+      "cgst_amount": 787.5,
+      "sgst_amount": 787.5,
+      "igst_amount": 0.0,
+      "status": "overdue",
+      "line_items": [
+        {
+          "item_id": "ITEM-159",
+          "name": "FDE Service",
+          "quantity": 5,
+          "rate": 1750.0,
+          "amount": 8750.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 1575.0,
+          "amount": 1575.0
+        }
+      ]
+    },
+    {
+      "invoice_id": "INV-2026-060",
+      "invoice_number": "SI-060",
+      "date": "2026-11-05",
+      "customer_name": "Historical Customer 060",
+      "place_of_supply": "27",
+      "total": 2360.0,
+      "balance": 0.0,
+      "cgst_amount": 0.0,
+      "sgst_amount": 0.0,
+      "igst_amount": 360.0,
+      "status": "paid",
+      "line_items": [
+        {
+          "item_id": "ITEM-160",
+          "name": "FDE Service",
+          "quantity": 1,
+          "rate": 2000.0,
+          "amount": 2000.0
+        },
+        {
+          "item_id": "ITEM-GST",
+          "name": "GST 18%",
+          "quantity": 1,
+          "rate": 360.0,
+          "amount": 360.0
+        }
+      ]
+    }
+  ],
+  "forensic_assertions": {
+    "invoice_count": 60,
+    "total_invoiced_paisa": 36786500,
+    "total_balance_paisa": 17818000,
+    "fully_paid_count": 20,
+    "zero_paisa_drift": true,
+    "gst_splits_valid": true
+  }
+}
