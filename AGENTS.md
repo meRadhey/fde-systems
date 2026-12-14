@@ -76,3 +76,19 @@
 
 - **Google-First Lookup Priority:** Local Google/AGY Skills & MCPs (`~/.gemini/config/`, `.agents/skills/`, `fde-gateway`) -> Official Google/AGY/Cloud/Vertex Docs (`gemini-api-docs`, `developer-knowledge`) -> Web.
 - **Multi-Agent Orchestration:** Boss stays lean (zero direct code writes) and dispatches `researcher` (`flash_lite`) -> `builder` (`flash`) -> `verifier` (`flash_lite`) in parallel (definitions in `.agents/agents/` & `.agents/skills/`). Use single-track only for trivial 1-2 line lookups.
+
+---
+
+## 9. Law v2: Air-Gap Zero & Blind-Spot Invariants
+
+- **Path & Execution:** Canonicalize existing target paths (`realpath`, absolute POSIX) before edit; new files exempt until written. Single-writer isolated worktree; `Fail-Closed` on ambiguity.
+- **CL Size Cap:** Keep CLs `<= 300` lines; `> 300` lines = split before `bin/piper submit`.
+- **Air-Gap Zero (Tests vs. Prod):** Unit tests (`*_test.py`) MUST run offline (`--disable-socket`); prod APIs (`net/`, `services/`) exempt. Zero `assert True`, `pytest.skip`, `except: pass`, or `TODO/FIXME/NotImplementedError` stubs.
+- **4 Blind-Spot & Daemon Invariants (Enforced in `bin/piper doctor` / `PRESUBMIT.py`):**
+  1. **Timestamp:** Canonical ISO-8601 `timestamp_utc` only (no mixed Unix `minted_at`).
+  2. **Disk Parity:** `ls services/` count MUST equal `git` tracked services count.
+  3. **Kythe Hash:** Pin `sha256` alongside `total_imports` and `total_symbols`.
+  4. **CL Uniqueness:** Reject duplicate `cl_id` collisions across operations.
+  5. **Liveness & Leases:** Missing/dead daemon = `Exit 1` (never `ok: true`); expired `cl_unlock_leases` = `Exit 1`.
+- **Tier-2 Money Gate:** Autonomous loop halts for Human Gate + DB Snapshot on `services/vqlake`, `services/idfc_dispute`, and `util/currency.py`.
+- **Output Contract:** Emit full Autopsy Receipt (`Verdict`, `CL ID`, `Git SHA`, `Gates 1-4`, `pytest_exit`, `Files Mutated`, `SLO`, `COST`, `Next`) on CL-submit / mutation tasks; skip on pure Q&A.
