@@ -57,6 +57,7 @@ from production.rapid import list_deployable_services, run_canary_pipeline
 from production.runtime_guards import scan_repo_schema_wire_changes
 from production.slack_notifier import send_slack_alert
 from production.sre_gates import (
+    is_zero_tests_pytest,
     run_autopsy,
     run_cold_verify,
     run_pytest_verify,
@@ -258,7 +259,9 @@ def _restore_trunk_import_env(cand_resolved: Path, repo_resolved: Path, repo_roo
     sys.path.insert(0, repo_str)
 
 
-_POSTMORTEM_OR_ROI_RE = re.compile(r"(POSTMORTEM-[A-Za-z0-9_-]+|ROI:\s*\d)")
+_POSTMORTEM_OR_ROI_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(POSTMORTEM-[A-Za-z0-9][A-Za-z0-9_-]*|ROI:\s*\d+(?:\.\d+)?h/\d+(?:\.\d+)?h)(?![A-Za-z0-9_])"
+)
 
 
 def _validate_breakglass_justification(reason: Optional[str]) -> bool:
@@ -1671,7 +1674,7 @@ def _get_changed_files(repo_root: Path) -> list[str]:
     seen: set[str] = set()
     for cmd in (
         ["git", "diff", "--name-only", "HEAD"],
-        ["git", "status", "--porcelain"],
+        ["git", "status", "--porcelain", "-uall"],
     ):
         res = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
         if res.returncode != 0:
@@ -1680,6 +1683,7 @@ def _get_changed_files(repo_root: Path) -> list[str]:
             item = line[3:].strip() if cmd[1] == "status" and len(line) > 3 else line.strip()
             if " -> " in item:
                 item = item.split(" -> ", 1)[1].strip()
+            item = item.strip('"').replace("\\", "/")
             if item and item not in seen:
                 seen.add(item)
                 changed.append(item)
@@ -1768,7 +1772,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 text=True,
                 check=False,
             )
-            test_rc = res.returncode
+            pytest_out = f"{res.stdout or ''}\n{res.stderr or ''}"
+            test_rc = 1 if is_zero_tests_pytest(res.returncode, pytest_out) else res.returncode
             if not getattr(args, "json", False) and res.stdout:
                 print(res.stdout.strip())
             if test_rc != 0 and res.stderr:
@@ -2659,6 +2664,19 @@ def cmd_agy_run(args: argparse.Namespace) -> int:
     return agy_main(forward_args)
 
 
+def _resolve_dotted_pytest_target(target: str, wt_root: Path) -> str:
+    """Resolve dotted unittest nodeids (module, module.Class, module.Class.method) to pytest paths."""
+    if "::" in target or Path(target).exists() or "." not in target:
+        return target
+    parts = target.split(".")
+    for idx in range(len(parts), 0, -1):
+        file_candidate = "/".join(parts[:idx]) + ".py"
+        if (wt_root / file_candidate).is_file():
+            suffix = "::".join(parts[idx:])
+            return f"{file_candidate}::{suffix}" if suffix else file_candidate
+    return target
+
+
 def main() -> int:
     if len(sys.argv) > 1 and sys.argv[1] == "billing":
         return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
@@ -2998,16 +3016,19 @@ def main() -> int:
         wt_root = Path(__file__).resolve().parent.parent
         env = os.environ.copy()
         env["PYTHONPATH"] = "."
-        target = args.target
-        if "::" not in target and not Path(target).exists() and "." in target:
-            # Support dotted unittest nodeid (e.g. tests.test_hermetic_airgap.Class.method)
-            parts = target.split(".")
-            file_candidate = "/".join(parts[:-2]) + ".py" if len(parts) >= 3 else target
-            if (wt_root / file_candidate).exists():
-                target = f"{file_candidate}::{parts[-2]}::{parts[-1]}"
+        target = _resolve_dotted_pytest_target(args.target, wt_root)
         cmd = [sys.executable, "-m", "pytest", "--disable-socket", target]
-        proc = subprocess.run(cmd, cwd=wt_root, env=env)
-        rc = proc.returncode
+        proc = subprocess.run(cmd, cwd=wt_root, env=env, capture_output=True, text=True)
+        if proc.stdout:
+            print(proc.stdout, end="" if proc.stdout.endswith("\n") else "\n")
+        if proc.stderr:
+            print(proc.stderr, end="" if proc.stderr.endswith("\n") else "\n", file=sys.stderr)
+        combined_out = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+        if is_zero_tests_pytest(proc.returncode, combined_out):
+            print("❌ [PIPER-TEST] Fail-closed Exit 1: pytest collected 0 items.", file=sys.stderr)
+            rc = 1
+        else:
+            rc = proc.returncode
     elif args.subcommand == "canonicalize":
         import hashlib
         wt_root = Path(__file__).resolve().parent.parent

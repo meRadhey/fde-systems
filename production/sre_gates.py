@@ -68,6 +68,18 @@ def find_tautological_asserts(target_path: Path) -> List[Tuple[Path, int]]:
     return violations
 
 
+def is_zero_tests_pytest(returncode: int, output: str) -> bool:
+    """Return True if pytest exited 5 or reported 0 tests collected/ran."""
+    if returncode == 5:
+        return True
+    lowered = (output or "").lower()
+    return (
+        "collected 0 items" in lowered
+        or "0 tests collected" in lowered
+        or "no tests ran" in lowered
+    )
+
+
 def run_pytest_verify(
     target: str = "diff",
     bin_path: Optional[str | Path] = None,
@@ -125,6 +137,9 @@ def run_cold_verify(
             end="" if res.stderr.endswith("\n") else "\n",
             file=sys.stderr,
         )
+    combined_out = f"{res.stdout or ''}\n{res.stderr or ''}"
+    if is_zero_tests_pytest(res.returncode, combined_out):
+        return 1
     return 0 if res.returncode == 0 else 1
 
 

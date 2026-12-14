@@ -391,3 +391,109 @@ def test_presubmit_blindspots_and_liveness_gate_catches_all_breaches(tmp_path: P
     assert any("DAEMON_LIVENESS_FAIL" in e for e in errs)
 
 
+def test_presubmit_check_hermetic_tests_fails_closed_on_exit_5_and_collected_0_items(tmp_path: Path):
+    class MockExit5:
+        returncode = 5
+        stdout = "collected 0 items\n\nno tests ran in 0.01s\n"
+        stderr = ""
+
+    class MockExit0ZeroItems:
+        returncode = 0
+        stdout = "collected 0 items\n\nno tests ran in 0.01s\n"
+        stderr = ""
+
+    with patch.object(PRESUBMIT.subprocess, "run", return_value=MockExit5()):
+        errs = PRESUBMIT.CheckHermeticTests(str(tmp_path))
+        assert errs, "Exit 5 must fail closed in CheckHermeticTests"
+
+    with patch.object(PRESUBMIT.subprocess, "run", return_value=MockExit0ZeroItems()):
+        errs = PRESUBMIT.CheckHermeticTests(str(tmp_path))
+        assert errs, "collected 0 items with returncode=0 must fail closed in CheckHermeticTests"
+
+
+def test_cold_verify_fails_closed_on_exit_5_and_collected_0_items(tmp_path: Path):
+    pkg = tmp_path / "pkg"
+    pkg.mkdir()
+    (pkg / "empty_test.py").write_text("# empty\n", encoding="utf-8")
+
+    class MockExit5:
+        returncode = 5
+        stdout = "collected 0 items\n"
+        stderr = ""
+
+    class MockExit0ZeroItems:
+        returncode = 0
+        stdout = "collected 0 items\n"
+        stderr = ""
+
+    with patch("production.sre_gates.subprocess.run", return_value=MockExit5()):
+        assert run_cold_verify("pkg", repo_root=tmp_path) == 1
+
+    with patch("production.sre_gates.subprocess.run", return_value=MockExit0ZeroItems()):
+        assert run_cold_verify("pkg", repo_root=tmp_path) == 1
+
+
+def test_presubmit_build_visibility_ast_handles_multiline_private_and_blocks_multiline_public(tmp_path: Path):
+    for pkg in ("bin", "scripts", ".agents"):
+        (tmp_path / pkg).mkdir(parents=True)
+        (tmp_path / pkg / "BUILD.bazel").write_text("# ok\n", encoding="utf-8")
+        (tmp_path / pkg / "OWNERS").write_text("*\n", encoding="utf-8")
+
+    svc = tmp_path / "services" / "alpha"
+    svc.mkdir(parents=True)
+    (svc / "AGENTS.md").write_text("# //services/alpha cost_receipt\n", encoding="utf-8")
+    (svc / "GEMINI.md").write_text("# gemini\n", encoding="utf-8")
+    (svc / "OWNERS").write_text("*\n", encoding="utf-8")
+    (svc / "slo.json").write_text("{}\n", encoding="utf-8")
+    (svc / "CONTEXT.md").write_text("# ctx\n", encoding="utf-8")
+    (svc / "BUILD.bazel").write_text(
+        'package(\n    default_visibility = [\n        "//visibility:private",\n    ],\n)\n',
+        encoding="utf-8",
+    )
+    assert PRESUBMIT.check_service_canonical_parity(tmp_path) is True
+
+    # Multiline //visibility:public must be rejected even when default_visibility is on another line
+    (svc / "BUILD.bazel").write_text(
+        'package(\n    default_visibility = [\n        "//visibility:public",\n    ],\n)\n',
+        encoding="utf-8",
+    )
+    assert PRESUBMIT.check_service_canonical_parity(tmp_path) is False
+
+
+def test_presubmit_doc_drift_parses_multiline_frontmatter_and_skill_headers(tmp_path: Path):
+    (tmp_path / "services" / "alpha").mkdir(parents=True)
+    skill_dir = tmp_path / ".agents" / "skills"
+    (skill_dir / "piper").mkdir(parents=True)
+    (skill_dir / "piper" / "SKILL.md").write_text(
+        "---\n"
+        "name: piper\n"
+        "description: >\n"
+        "  Canonical runner for alpha --- and more.\n"
+        "---\n"
+        "Body mentions alpha.\n",
+        encoding="utf-8",
+    )
+    for sk in ("repo-map", "fix", "design", "build"):
+        (skill_dir / sk).mkdir(parents=True)
+        (skill_dir / sk / "SKILL.md").write_text(
+            f"---\nname: {sk}\ndescription: Valid frontmatter.\n---\nBody.\n",
+            encoding="utf-8",
+        )
+    assert PRESUBMIT.check_doc_canonical_drift(tmp_path) is True
+
+    # Body-only 'name: fix' without frontmatter must fail closed
+    (skill_dir / "fix" / "SKILL.md").write_text(
+        "# No frontmatter\nname: fix\ndescription: sneaky body match\n",
+        encoding="utf-8",
+    )
+    assert PRESUBMIT.check_doc_canonical_drift(tmp_path) is False
+
+
+def test_presubmit_cloud_run_gate_blocks_zero_padded_min_instances(tmp_path: Path):
+    svc_file = tmp_path / "services" / "alpha" / "deploy.sh"
+    svc_file.parent.mkdir(parents=True)
+    svc_file.write_text("gcloud run deploy alpha --min-instances=01 --max-instances=1\n", encoding="utf-8")
+    errs = PRESUBMIT.CheckCloudRunDeployGate(str(tmp_path), changed_files=["services/alpha/deploy.sh"])
+    assert any("Non-zero --min-instances" in e for e in errs)
+
+

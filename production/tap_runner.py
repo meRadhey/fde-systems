@@ -512,6 +512,16 @@ def _maybe_find_culprit_on_failure(
         return None, None
 
 
+def _is_zero_tests_output(output: str) -> bool:
+    """Return True if pytest output indicates 0 tests were collected or executed."""
+    lowered = (output or "").lower()
+    return (
+        "collected 0 items" in lowered
+        or "0 tests collected" in lowered
+        or "no tests ran" in lowered
+    )
+
+
 def _run_pytest_targets(
     targets: list[str],
     root: Path,
@@ -538,7 +548,10 @@ def _run_pytest_targets(
         check=False,
     )
     output_p = (res_p.stdout or "") + (res_p.stderr or "")
-    return res_p.returncode, output_p, _parse_pytest_passed_count(output_p)
+    rc_p = res_p.returncode
+    if rc_p == 5 or _is_zero_tests_output(output_p):
+        rc_p = 1
+    return rc_p, output_p, _parse_pytest_passed_count(output_p)
 
 
 def run_tap(

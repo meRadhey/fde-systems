@@ -36,7 +36,22 @@ _HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1")
 _DUMP_CMDS = frozenset({"cat", "nl", "less", "more"})
 _BOUNDED_READERS = frozenset({"rg", "head", "tail"})
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_REDIRECT_OPS = frozenset({">", ">>", "<", "1>", "1>>", "2>", "2>>", "&>", "&>>", ">&", "<&"})
+_REDIRECT_OPS = frozenset({
+    ">", ">>", "<", "<<", "<<-", "<<<",
+    "1>", "1>>", "2>", "2>>", "&>", "&>>", ">&", "<&",
+})
+_ENV_VALUE_FLAGS = frozenset({"-u", "--unset", "-C", "--chdir", "-S", "--split-string"})
+_GIT_GLOBAL_VALUE_FLAGS = frozenset({
+    "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+})
+_CDP_URL_RE = re.compile(r"^https?://(?:127\.0\.0\.1|localhost):9222(?:/|$)", re.IGNORECASE)
+_CDP_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost):9222(?:/|$)", re.IGNORECASE)
+_UNLOCK_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(POSTMORTEM-[A-Za-z0-9][A-Za-z0-9_-]*|ROI:\s*\d+(?:\.\d+)?h/\d+(?:\.\d+)?h)(?![A-Za-z0-9_])"
+)
+_UNLOCK_TOKEN_FULL_RE = re.compile(
+    r"^(?:POSTMORTEM-[A-Za-z0-9][A-Za-z0-9_-]*|ROI:\s*\d+(?:\.\d+)?h/\d+(?:\.\d+)?h)$"
+)
 _WORDCHARS = string.ascii_letters + string.digits + "_-./:~@+,=%^[]{}!$*?"
 _WORKER_ROLES = frozenset({"builder", "surgeon", "healer", "fde-builder", "fde-healer", "code-author", "worker"})
 _BOSS_ROLES = frozenset({"boss", "coordinator"})
@@ -158,6 +173,56 @@ def _resolve_active_cl_id(repo_root: Path, worktree_root: Path | None = None) ->
     return None
 
 
+def _has_active_intent_lock(repo_root: Path, worktree_root: Path | None = None) -> tuple[bool, str]:
+    """Fail-closed check requiring active intent_id in .citc/intent_lock.json or cl_id in .citc/active_session.json."""
+    citc_dir = repo_root / ".citc"
+    if not citc_dir.is_dir():
+        return True, "No .citc directory in repo_root"
+
+    intent_candidates: list[Path] = []
+    if worktree_root is not None:
+        intent_candidates.append(worktree_root / ".citc" / "intent_lock.json")
+    intent_candidates.append(citc_dir / "intent_lock.json")
+
+    for lock_path in intent_candidates:
+        if not lock_path.is_file():
+            continue
+        try:
+            lock_data = json.loads(lock_path.read_text(encoding="utf-8"))
+        except Exception as err:
+            _log_guard_error(repo_root, err)
+            continue
+        if isinstance(lock_data, dict):
+            intent_id = str(lock_data.get("intent_id") or "").strip()
+            status = str(lock_data.get("status") or "").strip().upper()
+            active_flag = lock_data.get("active")
+            if (
+                intent_id
+                and active_flag is not False
+                and status not in {"EXPIRED", "REVOKED", "CLOSED", "CANCELLED", "SUBMITTED"}
+            ):
+                return True, f"Intent lock active ({intent_id})"
+
+    for sess_path in _iter_active_session_paths(repo_root, worktree_root):
+        if not sess_path.is_file():
+            continue
+        try:
+            sess_data = json.loads(sess_path.read_text(encoding="utf-8"))
+        except Exception as err:
+            _log_guard_error(repo_root, err)
+            continue
+        if isinstance(sess_data, dict):
+            cl_id = str(sess_data.get("cl_id") or "").strip()
+            status = str(sess_data.get("status") or "").strip().upper()
+            if cl_id and status != "SUBMITTED":
+                return True, f"Session CL lock active ({cl_id})"
+
+    return False, (
+        "INTENT_LOCK_MISSING: Active intent_id in .citc/intent_lock.json or "
+        "cl_id in .citc/active_session.json required before write_file/edit_file."
+    )
+
+
 def _infer_worktree_from_cwd(repo_root: Path) -> Path | None:
     """Return active .citc/stream_* Path if cwd resides inside repo_root's CitC worktree."""
     try:
@@ -226,6 +291,49 @@ def _is_large_file(target_path: Path) -> bool:
         return False
 
 
+def _find_unquoted_heredoc_delim(line: str) -> str | None:
+    """Return heredoc delimiter only when << / <<- appears outside quotes and comments."""
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(line)
+    while idx < n:
+        ch = line[idx]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            idx += 1
+            continue
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            idx += 1
+            continue
+        if ch == "\\" and idx + 1 < n:
+            idx += 2
+            continue
+        if ch == "#":
+            if idx == 0 or line[idx - 1].isspace() or line[idx - 1] in ";|&<>()":
+                break
+        if ch == "'":
+            in_single = True
+            idx += 1
+            continue
+        if ch == '"':
+            in_double = True
+            idx += 1
+            continue
+        if ch == "<" and idx + 1 < n and line[idx + 1] == "<":
+            m = _HEREDOC_RE.match(line, idx)
+            if m:
+                return m.group(2)
+        idx += 1
+    return None
+
+
 def _strip_heredoc_bodies(cmd_str: str) -> str:
     """Strip heredoc body lines so <<EOF payloads are not parsed as commands."""
     kept: list[str] = []
@@ -236,9 +344,9 @@ def _strip_heredoc_bodies(cmd_str: str) -> str:
                 delim = None
             continue
         kept.append(line)
-        match = _HEREDOC_RE.search(line)
-        if match:
-            delim = match.group(2)
+        found = _find_unquoted_heredoc_delim(line)
+        if found:
+            delim = found
     return "\n".join(kept)
 
 
@@ -251,7 +359,7 @@ def _tokenize_shell(cmd_str: str) -> list[str]:
     try:
         return list(lexer)
     except ValueError:
-        return cleaned.split()
+        return re.findall(r"&&|\|\||<<-|<<|<<<|>>|[;|&<>]|[^\s;|&<>]+", cleaned)
 
 
 def _split_tokens(tokens: list[str], seps: set[str]) -> list[list[str]]:
@@ -271,14 +379,38 @@ def _split_tokens(tokens: list[str], seps: set[str]) -> list[list[str]]:
 
 
 def _extract_cmd_and_args(stage: list[str]) -> tuple[str, list[str]]:
-    """Skip env assignments/wrappers and return (command_basename, args)."""
+    """Skip env assignments/wrappers (and their flags) and return (command_basename, args)."""
     idx = 0
     while idx < len(stage):
         tok = stage[idx]
-        if _ENV_ASSIGN_RE.match(tok) or tok in {"env", "command"}:
+        if _ENV_ASSIGN_RE.match(tok):
             idx += 1
             continue
-        return Path(tok).name, stage[idx + 1 :]
+        base = Path(tok).name
+        if base == "env":
+            idx += 1
+            while idx < len(stage):
+                opt = stage[idx]
+                if opt == "--":
+                    idx += 1
+                    break
+                if opt in _ENV_VALUE_FLAGS:
+                    idx += 2
+                    continue
+                if opt.startswith("-") and len(opt) > 1:
+                    idx += 1
+                    continue
+                break
+            continue
+        if base in {"command", "nohup", "time", "exec"}:
+            idx += 1
+            while idx < len(stage) and stage[idx].startswith("-"):
+                if stage[idx] == "--":
+                    idx += 1
+                    break
+                idx += 1
+            continue
+        return base, stage[idx + 1 :]
     return "", []
 
 
@@ -306,8 +438,6 @@ def _has_large_dump_command(cmd_str: str, repo_root: Path) -> bool:
         for cmd_name, cmd_args in parsed_stages:
             if cmd_name not in _DUMP_CMDS:
                 continue
-            if any(arg.startswith("<<") for arg in cmd_args):
-                continue
             after_double_dash = False
             skip_next = False
             for arg in cmd_args:
@@ -318,6 +448,8 @@ def _has_large_dump_command(cmd_str: str, repo_root: Path) -> bool:
                     len(arg) >= 2 and arg[0].isdigit() and arg[1:] in _REDIRECT_OPS
                 ):
                     skip_next = True
+                    continue
+                if arg.startswith(("<<", ">>", ">", "<")):
                     continue
                 if not after_double_dash and arg == "--":
                     after_double_dash = True
@@ -401,10 +533,21 @@ def check_control_plane_and_read_receipts(
     )
     if active_receipt_files and target_exists:
         try:
-            combined_text = "\n".join(
-                p.read_text(encoding="utf-8", errors="ignore") for p in active_receipt_files
-            )
-            if rel_str not in combined_text:
+            recorded_targets: set[str] = set()
+            for receipt_file in active_receipt_files:
+                for raw_line in receipt_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(rec, dict):
+                        tf = _strip_dot_slash(str(rec.get("target_file") or ""))
+                        if tf:
+                            recorded_targets.add(tf)
+            if _strip_dot_slash(rel_str) not in recorded_targets:
                 return False, (
                     f"Missing .citc/ read receipt for '{rel_str}': "
                     f"call read_file (StartLine/EndLine <= 200) or rg/util/sniper.py on '{rel_str}' before editing."
@@ -459,9 +602,9 @@ def check_control_plane_and_read_receipts(
                         "CONTROL_PLANE_FREEZE: EXPIRED_CL_UNLOCK_LEASE (all leases expired; "
                         "run: bin/piper cl new 'ROI:4h/1h <desc>' --worktree)."
                     )
-            unlock_token = str(sess_data.get("unlock_metadata") or sess_data.get("description") or "")
+            unlock_token = str(sess_data.get("unlock_metadata") or sess_data.get("description") or "").strip()
             # Extract leading token if description starts with POSTMORTEM-xxx or ROI:xh/yh
-            m = re.search(r"(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)", unlock_token)
+            m = _UNLOCK_TOKEN_RE.search(unlock_token)
             if m:
                 unlock_token = m.group(1)
         except Exception as err:
@@ -473,7 +616,7 @@ def check_control_plane_and_read_receipts(
             except Exception:
                 pass
 
-    if re.match(r"^(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)$", unlock_token):
+    if _UNLOCK_TOKEN_FULL_RE.match(unlock_token):
         return True, f"CONTROL_PLANE_FREEZE unlocked via {unlock_token}"
 
     return False, (
@@ -925,22 +1068,69 @@ def _violates_cdp_only_guard(cmd_str: str) -> tuple[bool, str]:
         for stage in _split_tokens(statement, {"|"}):
             cmd_name, cmd_args = _extract_cmd_and_args(stage)
             if cmd_name in {"curl", "wget"}:
-                joined = " ".join(cmd_args)
-                if "127.0.0.1:9222" in joined or "localhost:9222" in joined:
-                    continue
-                return True, (
-                    "CDP-only guard: raw external curl/wget blocked; "
-                    "route browser/network probes through Chrome CDP Port 9222 (127.0.0.1:9222)."
+                all_urls = re.findall(r"https?://[^\s'\"<>]+", " ".join(cmd_args))
+                if any(not _CDP_URL_RE.match(u) for u in all_urls):
+                    return True, (
+                        "CDP-only guard: raw external curl/wget blocked; "
+                        "route browser/network probes through Chrome CDP Port 9222 (127.0.0.1:9222)."
+                    )
+                has_cdp_target = any(
+                    _CDP_URL_RE.match(arg) or _CDP_HOST_RE.match(arg)
+                    for arg in cmd_args
                 )
-    lowered = cmd_str.lower()
-    if ("python" in lowered and "-c" in lowered) and (
-        "import requests" in lowered or "from requests " in lowered or "playwright" in lowered or "selenium" in lowered
-    ):
-        if "9222" not in lowered and "cdp" not in lowered:
-            return True, (
-                "CDP-only guard: non-CDP requests/playwright/selenium inline call blocked; use CDP Port 9222."
-            )
+                if not has_cdp_target:
+                    return True, (
+                        "CDP-only guard: raw external curl/wget blocked; "
+                        "route browser/network probes through Chrome CDP Port 9222 (127.0.0.1:9222)."
+                    )
+            elif cmd_name.startswith("python") and "-c" in cmd_args:
+                c_idx = cmd_args.index("-c")
+                code_str = cmd_args[c_idx + 1] if c_idx + 1 < len(cmd_args) else ""
+                code_lower = code_str.lower()
+                if (
+                    "import requests" in code_lower
+                    or "from requests " in code_lower
+                    or "playwright" in code_lower
+                    or "selenium" in code_lower
+                ) and not re.search(r"(?:127\.0\.0\.1|localhost):9222", code_lower):
+                    return True, (
+                        "CDP-only guard: non-CDP requests/playwright/selenium inline call blocked; use CDP Port 9222."
+                    )
     return False, ""
+
+
+def _is_recursive_rm_stage(cmd_name: str, cmd_args: list[str]) -> bool:
+    """Return True if a stage invokes rm with recursive flags (-r/-R/-rf/-fr/--recursive)."""
+    if cmd_name != "rm":
+        return False
+    for arg in cmd_args:
+        if arg == "--":
+            break
+        if arg == "--recursive":
+            return True
+        if arg.startswith("-") and not arg.startswith("--") and ("r" in arg[1:] or "R" in arg[1:]):
+            return True
+    return False
+
+
+def _is_git_commit_or_push_stage(cmd_name: str, cmd_args: list[str]) -> bool:
+    """Return True if a stage invokes git commit or git push (even with -C/-c/--no-pager)."""
+    if cmd_name != "git":
+        return False
+    idx = 0
+    while idx < len(cmd_args):
+        arg = cmd_args[idx]
+        if arg == "--":
+            idx += 1
+            break
+        if arg in _GIT_GLOBAL_VALUE_FLAGS:
+            idx += 2
+            continue
+        if arg.startswith("-"):
+            idx += 1
+            continue
+        return arg in {"commit", "push"}
+    return False
 
 
 def main() -> int:
@@ -997,19 +1187,23 @@ def main() -> int:
     # Guard run_command against destructive commands, AI self-submit, & large file dumps
     if tool_name == "run_command":
         cmd_str = args.get("CommandLine") or args.get("command") or ""
-        cmd_lower = cmd_str.lower()
-        if "rm -rf" in cmd_lower or "rm -r " in cmd_lower:
+        tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+        statements = _split_tokens(tokens, {";", "&&", "||", "&"})
+        parsed_stages: list[tuple[list[str], str, list[str]]] = []
+        for statement in statements:
+            for stage in _split_tokens(statement, {"|"}):
+                cname, cargs = _extract_cmd_and_args(stage)
+                parsed_stages.append((stage, cname, cargs))
+
+        if any(_is_recursive_rm_stage(cname, cargs) for _, cname, cargs in parsed_stages):
             return _emit_deny(tool_name, "Destructive rm command hard-blocked by pre_tool_guard", repo_root=repo_root)
-        self_submit_patterns = (
-            "git commit",
-            "git push",
-        )
+
         # Allow git commit/push ONLY when cwd is a verified .citc/stream_* worktree or invoked via bin/piper
         cwd_str = str(Path.cwd()).lower()
         in_verified_worktree = "/.citc/stream_" in cwd_str
-        is_piper_cmd = "bin/piper" in cmd_lower or cmd_lower.strip().startswith("piper ")
-        is_citc_cmd = in_verified_worktree or is_piper_cmd
-        if any(pat in cmd_lower for pat in self_submit_patterns) and not is_citc_cmd:
+        if not in_verified_worktree and any(
+            _is_git_commit_or_push_stage(cname, cargs) for _, cname, cargs in parsed_stages
+        ):
             deny_reason = (
                 "🚨 SRE INVARIANT BREACH (Trunk Direct Mutation Prohibited):\n"
                 "Direct commits or pushes to master trunk are forbidden.\n"
@@ -1017,22 +1211,38 @@ def main() -> int:
             )
             return _emit_deny(tool_name, deny_reason, repo_root=repo_root)
         # Check for shell redirections or command injections targeting protected repo trunk directories outside CitC
-        redirection_tokens = (">", ">>", "| tee", "|tee", "sed -i", "truncate ")
+        write_redirect_ops = {">", ">>", "1>", "1>>", "2>", "2>>", "&>", "&>>"}
         protected_prefixes = (
             "services/", "base/", "net/", "util/", "production/", "third_party/",
             "BUILD.bazel", "WORKSPACE", "PRESUBMIT.py", ".agents/hooks.json"
         )
-        if not is_citc_cmd:
-            has_redirect = any(token in cmd_str for token in redirection_tokens)
-            targets_protected = any(p in cmd_str for p in protected_prefixes)
-            has_python_write = "open(" in cmd_str and any(m in cmd_str for m in ["'w'", '"w"', "'a'", '"a"'])
-            if (has_redirect and targets_protected) or (has_python_write and targets_protected):
-                deny_reason = (
-                    "🚨 SRE INVARIANT BREACH (Trunk Shell Redirection Prohibited):\n"
-                    "Direct shell output redirection (>, >>, tee, sed -i, open(...,'w')) to master trunk is blocked.\n"
-                    "Mutations must occur inside an isolated CitC workspace (.citc/stream_<cl_id>) via 'piper'."
+        if not in_verified_worktree:
+            for stage_toks, cname, _cargs in parsed_stages:
+                if cname == "piper":
+                    continue
+                stage_str = " ".join(stage_toks)
+                has_redirect = (
+                    any(
+                        tok in write_redirect_ops
+                        or (len(tok) >= 2 and tok[0].isdigit() and tok[1:] in write_redirect_ops)
+                        for tok in stage_toks
+                    )
+                    or cname in {"tee", "truncate"}
+                    or (cname == "sed" and any(t == "-i" or t.startswith("-i") for t in stage_toks))
                 )
-                return _emit_deny(tool_name, deny_reason, repo_root=repo_root)
+                targets_protected = any(p in stage_str for p in protected_prefixes)
+                has_python_write = (
+                    cname.startswith("python")
+                    and "open(" in stage_str
+                    and any(m in stage_str for m in ("'w'", '"w"', "'a'", '"a"', "'w+'", '"w+"', "'a+'", '"a+"'))
+                )
+                if (has_redirect and targets_protected) or (has_python_write and targets_protected):
+                    deny_reason = (
+                        "🚨 SRE INVARIANT BREACH (Trunk Shell Redirection Prohibited):\n"
+                        "Direct shell output redirection (>, >>, tee, sed -i, open(...,'w')) to master trunk is blocked.\n"
+                        "Mutations must occur inside an isolated CitC workspace (.citc/stream_<cl_id>) via 'piper'."
+                    )
+                    return _emit_deny(tool_name, deny_reason, repo_root=repo_root)
 
         if _has_large_dump_command(cmd_str, repo_root):
             return _emit_deny(
@@ -1201,6 +1411,14 @@ def main() -> int:
                 return _emit_deny(
                     tool_name,
                     _BOSS_LEAN_DENY_REASON,
+                    repo_root=repo_root,
+                    target=rel_path.as_posix(),
+                )
+            ok_lock, lock_reason = _has_active_intent_lock(repo_root, worktree_root=wt_root)
+            if not ok_lock:
+                return _emit_deny(
+                    tool_name,
+                    lock_reason,
                     repo_root=repo_root,
                     target=rel_path.as_posix(),
                 )

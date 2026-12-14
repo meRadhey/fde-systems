@@ -468,6 +468,78 @@ class TapRunnerTest(unittest.TestCase):
             cache_data = json.loads((root / ".citc" / "tap_cache.json").read_text(encoding="utf-8"))
             self.assertEqual(cache_data.get("last_green_sha"), "9999999abcdef")
 
+    def test_run_tap_fails_closed_on_pytest_exit_5(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / "production").mkdir()
+            (root / "production" / "empty_test.py").write_text("# no tests\n", encoding="utf-8")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run") as mock_run:
+                mock_run.return_value = SimpleNamespace(
+                    returncode=5,
+                    stdout="collected 0 items\n\nno tests ran in 0.01s\n",
+                    stderr="",
+                )
+                res = run_tap(repo_root=root, fast=False)
+                self.assertFalse(res.passed)
+                self.assertEqual(res.exit_code, 1)
+                self.assertFalse(res.pytest_passed)
+
+            with patch("production.tap_runner.discover_affected_tests", return_value=["production/empty_test.py"]), \
+                 patch("production.tap_runner.subprocess.run") as mock_run:
+                mock_run.return_value = SimpleNamespace(
+                    returncode=5,
+                    stdout="collected 0 items\n\nno tests ran in 0.01s\n",
+                    stderr="",
+                )
+                res_fast = run_tap(repo_root=root, fast=True)
+                self.assertFalse(res_fast.passed)
+                self.assertEqual(res_fast.exit_code, 1)
+                self.assertFalse(res_fast.pytest_passed)
+
+    def test_run_tap_fails_closed_on_collected_0_items_even_if_exit_0(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / "production").mkdir()
+            (root / "production" / "empty_test.py").write_text("# no tests\n", encoding="utf-8")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None), \
+                 patch("production.tap_runner.subprocess.run") as mock_run:
+                mock_run.return_value = SimpleNamespace(
+                    returncode=0,
+                    stdout="collected 0 items\n\nno tests ran in 0.01s\n",
+                    stderr="",
+                )
+                res = run_tap(repo_root=root, fast=False)
+                self.assertFalse(res.passed)
+                self.assertEqual(res.exit_code, 1)
+                self.assertFalse(res.pytest_passed)
+
+            with patch("production.tap_runner.discover_affected_tests", return_value=["production/empty_test.py"]), \
+                 patch("production.tap_runner.subprocess.run") as mock_run:
+                mock_run.return_value = SimpleNamespace(
+                    returncode=0,
+                    stdout="collected 0 items\n",
+                    stderr="",
+                )
+                res_fast = run_tap(repo_root=root, fast=True)
+                self.assertFalse(res_fast.passed)
+                self.assertEqual(res_fast.exit_code, 1)
+                self.assertFalse(res_fast.pytest_passed)
+
+    def test_run_tap_real_pytest_empty_test_file_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir).resolve()
+            (root / "production").mkdir()
+            (root / "production" / "empty_test.py").write_text("# intentionally empty\n", encoding="utf-8")
+
+            with patch("production.tap_runner.find_buildifier", return_value=None):
+                res = run_tap(repo_root=root, num_cores=1, fast=False, use_cache=False)
+            self.assertFalse(res.passed)
+            self.assertEqual(res.exit_code, 1)
+            self.assertFalse(res.pytest_passed)
+
 
 if __name__ == "__main__":
     unittest.main()

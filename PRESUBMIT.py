@@ -129,6 +129,18 @@ def CheckBuildifier(workspace_root, target_files: Optional[List[str]] = None):
     return []
 
 
+def _is_zero_tests_pytest(returncode: int, output: str) -> bool:
+    """Return True if pytest exited 5 or reported 0 tests collected/ran."""
+    if returncode == 5:
+        return True
+    lowered = (output or "").lower()
+    return (
+        "collected 0 items" in lowered
+        or "0 tests collected" in lowered
+        or "no tests ran" in lowered
+    )
+
+
 def CheckHermeticTests(workspace_root):
     """Asserts all unit tests pass hermetically without socket egress."""
     cmd = [
@@ -147,6 +159,12 @@ def CheckHermeticTests(workspace_root):
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     except subprocess.TimeoutExpired as exc:
         return [f"PYTEST_TIMEOUT: Hermetic test battery exceeded 90s:\n{exc.stdout or ''}\n{exc.stderr or ''}"]
+    combined = f"{res.stdout or ''}\n{res.stderr or ''}"
+    if _is_zero_tests_pytest(res.returncode, combined):
+        return [
+            f"PYTEST_ZERO_TESTS: Hermetic test run collected 0 items (Exit {res.returncode} -> Fail-Closed Exit 1):\n"
+            f"{res.stdout}\n{res.stderr}"
+        ]
     if res.returncode != 0:
         return [f"PYTEST_FAIL: Hermetic test failure (Exit {res.returncode}):\n{res.stdout}\n{res.stderr}"]
     return []
@@ -178,7 +196,7 @@ def CheckPortfolioCIOAndHooks(workspace_root):
             if isinstance(obj, dict):
                 cmd = obj.get("command")
                 if isinstance(cmd, str):
-                    hook_scripts.extend(re.findall(r"scripts/[^\s'\"]+\.py", cmd))
+                    hook_scripts.extend(re.findall(r"(?:\.agents/)?scripts/[^\s'\"]+\.py", cmd))
                 for val in obj.values():
                     _collect_hook_scripts(val)
             elif isinstance(obj, list):
@@ -414,6 +432,51 @@ def CheckG3docIntegrity(workspace_root):
     return errors
 
 
+def _extract_default_visibility(build_text: str) -> Optional[List[str]]:
+    """Extracts default_visibility string entries from package(...) via AST."""
+    tree = ast.parse(build_text)
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Expr)
+            and isinstance(node.value, ast.Call)
+            and isinstance(node.value.func, ast.Name)
+            and node.value.func.id == "package"
+        ):
+            for kw in node.value.keywords:
+                if kw.arg == "default_visibility":
+                    return [
+                        sub.value
+                        for sub in ast.walk(kw.value)
+                        if isinstance(sub, ast.Constant) and isinstance(sub.value, str)
+                    ]
+    return None
+
+
+def _parse_yaml_frontmatter(text: str) -> Tuple[str, str]:
+    """Splits leading YAML frontmatter anchored on --- line delimiters."""
+    m = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", text, re.DOTALL)
+    if not m:
+        return "", text
+    return m.group(1), text[m.end() :]
+
+
+def _extract_frontmatter_description(frontmatter: str) -> str:
+    """Extracts YAML frontmatter description value including multiline folded/block lines."""
+    lines = frontmatter.splitlines()
+    for idx, line in enumerate(lines):
+        m = re.match(r"^description:\s*(.*)$", line)
+        if not m:
+            continue
+        chunks = [m.group(1)]
+        for nxt in lines[idx + 1 :]:
+            if nxt.strip() == "" or nxt.startswith((" ", "\t")):
+                chunks.append(nxt.strip())
+            else:
+                break
+        return "\n".join(c for c in chunks if c)
+    return ""
+
+
 def check_service_canonical_parity(root: Path) -> bool:
     """Asserts every service under root/services contains the 6 canonical files and private default visibility."""
     services_dir = root / "services"
@@ -445,13 +508,15 @@ def check_service_canonical_parity(root: Path) -> bool:
                     missing_refs.append(f"services/{entry.name}/AGENTS.md (missing cost_receipt)")
             elif req_name == "BUILD.bazel":
                 build_text = req_path.read_text(encoding="utf-8")
-                if 'package(default_visibility = ["//visibility:private"])' not in build_text:
+                try:
+                    default_vis = _extract_default_visibility(build_text)
+                except SyntaxError as exc:
+                    visibility_violations.append(f"services/{entry.name}/BUILD.bazel (syntax error: {exc.msg})")
+                    continue
+                if default_vis is None or "//visibility:private" not in default_vis:
                     visibility_violations.append(f"services/{entry.name}/BUILD.bazel (missing private default_visibility)")
-                if "//visibility:public" in build_text and "default_visibility" in build_text:
-                    # Check for public leak in default_visibility
-                    lines = [ln.strip() for ln in build_text.splitlines() if "default_visibility" in ln]
-                    if any("//visibility:public" in ln for ln in lines):
-                        visibility_violations.append(f"services/{entry.name}/BUILD.bazel (contains //visibility:public in default_visibility)")
+                if default_vis and "//visibility:public" in default_vis:
+                    visibility_violations.append(f"services/{entry.name}/BUILD.bazel (contains //visibility:public in default_visibility)")
 
     for pkg in ("bin", "scripts", ".agents"):
         for req_name in ("BUILD.bazel", "OWNERS"):
@@ -498,16 +563,8 @@ def check_doc_canonical_drift(root: Path) -> bool:
         print("DOC_DRIFT_FAIL: Stale string '91 hermetic tests' found in .agents/skills/piper/SKILL.md", file=sys.stderr)
         return False
 
-    frontmatter = ""
-    body = content
-    if content.startswith("---"):
-        parts = content.split("---", 2)
-        if len(parts) == 3:
-            frontmatter = parts[1]
-            body = parts[2]
-
-    desc_lines = [line for line in frontmatter.splitlines() if line.strip().startswith("description:")]
-    description = desc_lines[0] if desc_lines else ""
+    frontmatter, body = _parse_yaml_frontmatter(content)
+    description = _extract_frontmatter_description(frontmatter)
 
     services_dir = root / "services"
     if not services_dir.is_dir():
@@ -538,7 +595,12 @@ def check_doc_canonical_drift(root: Path) -> bool:
             print(f"DOC_DRIFT_FAIL: Missing canonical skill .agents/skills/{skill_name}/SKILL.md", file=sys.stderr)
             return False
         s_text = s_path.read_text(encoding="utf-8")
-        if not s_text.startswith("---") or f"name: {skill_name}" not in s_text or "description:" not in s_text:
+        s_fm, _ = _parse_yaml_frontmatter(s_text)
+        if (
+            not s_fm
+            or not re.search(rf"^name:\s*{re.escape(skill_name)}\s*$", s_fm, re.MULTILINE)
+            or not re.search(r"^description:\s*", s_fm, re.MULTILINE)
+        ):
             print(f"DOC_DRIFT_FAIL: Invalid YAML frontmatter in .agents/skills/{skill_name}/SKILL.md", file=sys.stderr)
             return False
     for deprecated_wf in ("fix.md", "design.md", "build.md"):
@@ -669,7 +731,8 @@ def CheckHeadlessHealerLock(workspace_root):
             capture_output=True,
             text=True,
         )
-        if res.returncode != 0:
+        healer_out = f"{res.stdout or ''}\n{res.stderr or ''}"
+        if _is_zero_tests_pytest(res.returncode, healer_out) or res.returncode != 0:
             errors.append(
                 f"HEALER_PRESUBMIT_LOCK_FAIL: production/outage_e2e_test.py failed (exit={res.returncode}):\n{res.stdout}\n{res.stderr}"
             )
@@ -1021,7 +1084,7 @@ def CheckCloudRunDeployGate(
             except Exception as exc:
                 errors.append(f"CLOUD_RUN_DEPLOY_GATE_FAIL: services/{svc_dir.name}: {exc}")
 
-    paid_min_rx = re.compile(r"--min-instances(?:=|\s+)[1-9]\d*")
+    paid_min_rx = re.compile(r"--min-instances(?:=|\s+)0*[1-9]\d*")
     for rel in changed_files or []:
         rel_norm = rel.strip().replace("\\", "/")
         if not (rel_norm.startswith("production/") or rel_norm.startswith("services/")):
@@ -1195,16 +1258,9 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
     def CheckGoldenRouterAndG3docParity(workspace_root: str) -> List[str]:
         """Runs golden 0/1 router evals on skill/router changes and warns on public service symbol drift."""
         errors: List[str] = []
-        status_proc = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=workspace_root,
-            capture_output=True,
-            text=True,
-        )
-        if status_proc.returncode != 0:
+        changed = _get_changed_files(workspace_root)
+        if not changed:
             return errors
-
-        changed = [line[3:].strip() for line in status_proc.stdout.splitlines() if len(line) > 3]
         if any(p.startswith(".agents/skills/") or p == "production/deterministic_router.py" for p in changed):
             eval_proc = subprocess.run(
                 [sys.executable, "-m", "pytest", "--disable-socket", "production/deterministic_router_test.py"],
@@ -1212,7 +1268,8 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
                 capture_output=True,
                 text=True,
             )
-            if eval_proc.returncode != 0:
+            eval_out = f"{eval_proc.stdout or ''}\n{eval_proc.stderr or ''}"
+            if _is_zero_tests_pytest(eval_proc.returncode, eval_out) or eval_proc.returncode != 0:
                 errors.append(f"GOLDEN_EVAL_FAIL: deterministic_router_test.py failed:\n{eval_proc.stdout}\n{eval_proc.stderr}")
 
         g3doc_touched = any(p.startswith("g3doc/") for p in changed)

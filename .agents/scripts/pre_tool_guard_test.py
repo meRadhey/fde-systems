@@ -84,7 +84,7 @@ class PreToolGuardTest(unittest.TestCase):
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
             (tmp_root / ".citc" / "active_session.json").write_text(
-                json.dumps({"unlock_metadata": "POSTMORTEM-20261206"})
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "POSTMORTEM-20261206"})
             )
             (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
                 json.dumps({"target_file": "services/vqlake/whatsapp_daemon.py"}) + "\n"
@@ -176,6 +176,10 @@ class PreToolGuardTest(unittest.TestCase):
             )
 
             # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "intent_123"}),
+                encoding="utf-8",
+            )
             deny_payload = {
                 "toolCall": {
                     "name": "edit_file",
@@ -341,7 +345,7 @@ class PreToolGuardTest(unittest.TestCase):
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
             (tmp_root / ".citc" / "active_session.json").write_text(
-                json.dumps({"unlock_metadata": "POSTMORTEM-20261206"})
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "POSTMORTEM-20261206"})
             )
             (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
                 json.dumps({"target_file": ".agents/subagents/fde-verifier.md"}) + "\n"
@@ -433,6 +437,10 @@ class PreToolGuardTest(unittest.TestCase):
             )
 
             # 2. stream_* denial must emit to .citc/pre_tool_guard_audit.jsonl via _emit_deny
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "intent_123"}),
+                encoding="utf-8",
+            )
             deny_payload = {
                 "toolCall": {
                     "name": "edit_file",
@@ -781,7 +789,7 @@ class PreToolGuardTest(unittest.TestCase):
             target.write_text("print('trunk')\n", encoding="utf-8")
             (tmp_root / ".citc" / "read_receipts.jsonl").write_text("", encoding="utf-8")
             (tmp_root / ".citc" / "active_session.json").write_text(
-                json.dumps({"unlock_metadata": "ROI:4h/1h"}), encoding="utf-8"
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "ROI:4h/1h"}), encoding="utf-8"
             )
             payload = {
                 "toolCall": {
@@ -810,6 +818,9 @@ class PreToolGuardTest(unittest.TestCase):
             (tmp_root / ".citc").mkdir(parents=True)
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "intent_123"}), encoding="utf-8"
+            )
             payload = {
                 "toolCall": {
                     "name": "edit_file",
@@ -1034,7 +1045,7 @@ class PreToolGuardTest(unittest.TestCase):
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
             (tmp_root / ".citc" / "active_session.json").write_text(
-                json.dumps({"unlock_metadata": "ROI:4h/1h"}),
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "ROI:4h/1h"}),
                 encoding="utf-8",
             )
             (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
@@ -1081,7 +1092,7 @@ class PreToolGuardTest(unittest.TestCase):
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
             (tmp_root / ".citc" / "active_session.json").write_text(
-                json.dumps({"unlock_metadata": "ROI:4h/1h"}),
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "ROI:4h/1h"}),
                 encoding="utf-8",
             )
             (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
@@ -1201,6 +1212,10 @@ class PreToolGuardTest(unittest.TestCase):
             (tmp_root / ".citc").mkdir(parents=True)
             guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
             shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "intent_123"}),
+                encoding="utf-8",
+            )
             wt_root = tmp_root / ".citc" / "stream_cl_123"
             wt_target = wt_root / "services" / "vqlake" / "ledger.py"
             wt_target.parent.mkdir(parents=True)
@@ -1406,6 +1421,210 @@ class PreToolGuardTest(unittest.TestCase):
             self.assertEqual(res.returncode, 1, f"out={out} stderr={res.stderr}")
             self.assertEqual(out.get("decision"), "deny")
             self.assertIn("EXPIRED_CL_UNLOCK_LEASE", out.get("reason", ""))
+
+    def test_intent_lock_denies_write_when_missing_or_empty(self) -> None:
+        """write_file/edit_file must fail closed (Exit 1) when .citc/ exists without active intent_id or cl_id."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            wt_target = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "ledger.py"
+            wt_target.parent.mkdir(parents=True)
+            wt_target.write_text("x = 1\n", encoding="utf-8")
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/ledger.py"}) + "\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FDE_AGENT_ROLE": "builder"}
+
+            # Case 1: Neither intent_lock.json nor active_session.json exists
+            for tool_name in ("write_file", "edit_file"):
+                payload = {"toolCall": {"name": tool_name, "args": {"Path": str(wt_target)}}}
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 1, f"tool={tool_name} out={out} stderr={res.stderr}")
+                self.assertEqual(out.get("decision"), "deny")
+                self.assertIn("INTENT_LOCK_MISSING", out.get("reason", ""))
+
+            # Case 2: Empty intent_id and empty cl_id must still deny
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "   "}),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": ""}),
+                encoding="utf-8",
+            )
+            res_empty = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps({"toolCall": {"name": "edit_file", "args": {"Path": str(wt_target)}}}),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            out_empty = json.loads(res_empty.stdout.strip()) if res_empty.stdout.strip() else {}
+            self.assertEqual(res_empty.returncode, 1, f"out={out_empty} stderr={res_empty.stderr}")
+            self.assertEqual(out_empty.get("decision"), "deny")
+            self.assertIn("INTENT_LOCK_MISSING", out_empty.get("reason", ""))
+
+    def test_intent_lock_allows_write_with_intent_id_or_cl_id(self) -> None:
+        """write_file/edit_file is allowed when .citc/intent_lock.json has intent_id OR active_session.json has cl_id."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            wt_target = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "ledger.py"
+            wt_target.parent.mkdir(parents=True)
+            wt_target.write_text("x = 1\n", encoding="utf-8")
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/ledger.py"}) + "\n",
+                encoding="utf-8",
+            )
+            env = {**os.environ, "FDE_AGENT_ROLE": "builder"}
+
+            # 1. Valid intent_id in .citc/intent_lock.json
+            (tmp_root / ".citc" / "intent_lock.json").write_text(
+                json.dumps({"intent_id": "intent_20261214_abc"}),
+                encoding="utf-8",
+            )
+            for tool_name in ("write_file", "edit_file"):
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps({"toolCall": {"name": tool_name, "args": {"Path": str(wt_target)}}}),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 0, f"tool={tool_name} out={out} stderr={res.stderr}")
+                self.assertEqual(out.get("decision"), "allow")
+
+            # 2. Remove intent_lock.json; valid cl_id in .citc/active_session.json
+            (tmp_root / ".citc" / "intent_lock.json").unlink()
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_20261214_abc"}),
+                encoding="utf-8",
+            )
+            for tool_name in ("write_file", "edit_file"):
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps({"toolCall": {"name": tool_name, "args": {"Path": str(wt_target)}}}),
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 0, f"tool={tool_name} out={out} stderr={res.stderr}")
+                self.assertEqual(out.get("decision"), "allow")
+
+    def test_shell_parser_blocks_heredoc_quote_unclosed_quote_wrapper_and_cat_bypass(self) -> None:
+        """Quoted <<EOF, unclosed quotes, env -i wrappers, and cat file <<EOF must not bypass guards."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            large_file = tmp_root / "huge.py"
+            large_file.write_text("\n".join(f"x_{i} = {i}" for i in range(260)) + "\n", encoding="utf-8")
+
+            # 1. Quoted "<<EOF" must not swallow subsequent commands into heredoc strip
+            self.assertTrue(
+                pre_tool_guard._has_large_dump_command(f'echo "<<EOF"\ncat {large_file}', tmp_root)
+            )
+            # 2. cat <file> <<EOF still dumps <file> and must be caught
+            self.assertTrue(
+                pre_tool_guard._has_large_dump_command(f"cat {large_file} <<EOF\nhi\nEOF", tmp_root)
+            )
+            # 3. Wrapper flags like env -i must still resolve underlying cat command
+            self.assertTrue(
+                pre_tool_guard._has_large_dump_command(f"env -i cat {large_file}", tmp_root)
+            )
+            # 4. Unclosed quote must still split ; operators in _tokenize_shell
+            toks = pre_tool_guard._tokenize_shell('echo "unclosed; piper submit CL_123')
+            self.assertIn(";", toks)
+            self.assertEqual(pre_tool_guard._extract_submit_cl_id('echo "unclosed; piper submit CL_123'), "CL_123")
+
+    def test_run_command_blocks_compound_piper_bypass_git_flags_rm_fr_and_cdp_header_bypass(self) -> None:
+        """Compound piper+git, git -C commit, rm -fr, and curl header CDP bypasses must be denied."""
+        import shutil
+        denied_cmds = [
+            "echo bin/piper && git commit -m bypass",
+            "git -C . commit -m bypass",
+            "git --no-pager push origin master",
+            "echo bin/piper && echo x > services/vqlake/leak.py",
+            "rm -fr /tmp/some_dir",
+            "rm --recursive /tmp/some_dir",
+            'curl https://evil.example/api -H "Referer: http://127.0.0.1:9222"',
+            "curl https://127.0.0.1:9222.evil.example/api",
+            "python3 -c \"import requests; requests.get('https://evil.example') # cdp 9222\"",
+        ]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            for cmd in denied_cmds:
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": cmd}}}),
+                    capture_output=True,
+                    text=True,
+                    cwd=str(tmp_root),
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 1, f"Expected Exit 1 deny for bypassed cmd: {cmd!r}, got out={out}")
+                self.assertEqual(out.get("decision"), "deny", f"cmd={cmd!r}")
+
+    def test_read_receipt_requires_exact_target_and_unlock_token_rejects_malformed_roi(self) -> None:
+        """Read receipt must not match substring paths, and unlock_metadata must reject ROI:.h/.h."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / ".citc").mkdir(parents=True)
+            (repo / "bin").mkdir(parents=True)
+            (repo / "bin" / "piper").write_text("# piper\n", encoding="utf-8")
+            (repo / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "bin/piper_extra.py"}) + "\n",
+                encoding="utf-8",
+            )
+            (repo / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_1", "unlock_metadata": "ROI:4h/1h"}),
+                encoding="utf-8",
+            )
+            ok, reason = pre_tool_guard.check_control_plane_and_read_receipts(Path("bin/piper"), repo)
+            self.assertFalse(ok)
+            self.assertIn("Missing .citc/ read receipt", reason)
+
+            # Now write exact receipt, test malformed ROI:.h/.h vs valid POSTMORTEM-INC_1
+            (repo / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "bin/piper"}) + "\n",
+                encoding="utf-8",
+            )
+            (repo / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_1", "unlock_metadata": "ROI:.h/.h"}),
+                encoding="utf-8",
+            )
+            ok_bad_roi, _ = pre_tool_guard.check_control_plane_and_read_receipts(Path("bin/piper"), repo)
+            self.assertFalse(ok_bad_roi)
+
+            (repo / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_1", "unlock_metadata": "POSTMORTEM-INC_1"}),
+                encoding="utf-8",
+            )
+            ok_pm, _ = pre_tool_guard.check_control_plane_and_read_receipts(Path("bin/piper"), repo)
+            self.assertTrue(ok_pm)
 
 
 if __name__ == "__main__":
