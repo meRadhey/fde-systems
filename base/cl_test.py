@@ -123,3 +123,54 @@ def test_update_status(temp_git_repo):
 
     with pytest.raises(ValueError, match="Invalid status"):
         update_status(cl_id, "NON_EXISTENT_STATUS", repo_root=temp_git_repo)
+
+
+def test_create_cl_rejects_duplicate_cl_id_across_active_and_submitted(temp_git_repo):
+    from unittest.mock import patch
+    from base.cl import check_cl_id_collisions
+
+    cl1 = create_cl("First active CL", repo_root=temp_git_repo)
+    cid = cl1["cl_id"]
+
+    # Explicit duplicate against active DRAFT CL
+    with pytest.raises(ValueError, match="CL_ID_COLLISION"):
+        create_cl("Duplicate active CL", repo_root=temp_git_repo, cl_id=cid)
+
+    # Mark SUBMITTED and verify duplicate still rejected
+    update_status(cid, "SUBMITTED", repo_root=temp_git_repo)
+    with pytest.raises(ValueError, match="CL_ID_COLLISION"):
+        create_cl("Duplicate submitted CL", repo_root=temp_git_repo, cl_id=cid)
+
+    # Collision via mocked uuid.uuid4 hex suffix against submitted CL
+    suffix = cid.rsplit("_", 1)[-1]
+    with patch("base.cl.uuid.uuid4") as mock_uuid:
+        mock_uuid.return_value.hex = suffix + "0" * 24
+        with pytest.raises(ValueError, match="CL_ID_COLLISION"):
+            create_cl("UUID collision CL", repo_root=temp_git_repo)
+
+    # Collision detector catches active_session.json referencing SUBMITTED cl_id
+    citc_dir = temp_git_repo / ".citc"
+    citc_dir.mkdir(parents=True, exist_ok=True)
+    (citc_dir / "active_session.json").write_text(
+        json.dumps({"cl_id": cid, "status": "ACTIVE"}),
+        encoding="utf-8",
+    )
+    errs = check_cl_id_collisions(temp_git_repo)
+    assert any("CL_ID_COLLISION" in e and cid in e for e in errs)
+
+    # Collision detector catches duplicate cl_id across metadata files
+    other_dir = temp_git_repo / ".agents" / "cl" / "CL_20261214_other001"
+    other_dir.mkdir(parents=True, exist_ok=True)
+    (other_dir / "metadata.json").write_text(
+        json.dumps({
+            "cl_id": cid,
+            "description": "spoof",
+            "author": "a@b",
+            "status": "DRAFT",
+            "created_at": "2026-12-14T00:00:00+00:00",
+            "parent_sha": "abc",
+        }),
+        encoding="utf-8",
+    )
+    errs2 = check_cl_id_collisions(temp_git_repo)
+    assert any("CL_ID_COLLISION" in e for e in errs2)

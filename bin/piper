@@ -429,14 +429,29 @@ def _mint_cl_unlock_metadata(
         data["session_title"] = session_title
     if description is not None:
         data["description"] = description
+    now_dt = _dt.now(_tz.utc)
+    now_iso = now_dt.isoformat()
+    now_ts = int(_time.time())
+    data["timestamp_utc"] = now_iso
     data["unlock_metadata"] = justification
     leases = data.setdefault("cl_unlock_leases", {})
+    for existing_cid in list(leases.keys()):
+        entry = leases.get(existing_cid)
+        if not isinstance(entry, dict):
+            leases.pop(existing_cid, None)
+            continue
+        try:
+            if float(entry["ttl_sec"]) <= 0 or (float(entry["minted_at"]) + float(entry["ttl_sec"])) < now_ts:
+                leases.pop(existing_cid, None)
+        except (KeyError, TypeError, ValueError):
+            leases.pop(existing_cid, None)
     lease_entry = {
         "cl_id": cid,
         "unlock_metadata": justification,
         "allowed_paths": paths,
         "ttl_sec": ttl,
-        "minted_at": int(_time.time()),
+        "minted_at": now_ts,
+        "timestamp_utc": now_iso,
     }
     if description is not None:
         lease_entry["description"] = description
@@ -740,6 +755,12 @@ def _run_push_and_canary(
 def _cmd_submit_locked(args: argparse.Namespace, cl_id: str) -> int:
     submit_t0 = time.monotonic()
     cl_meta = get_cl(cl_id, repo_root=REPO_ROOT)
+    if cl_meta.get("status") == "SUBMITTED":
+        print(
+            f"[SUBMIT] ❌ CL_ID_COLLISION: CL '{cl_id}' is already SUBMITTED; duplicate submit rejected.",
+            file=sys.stderr,
+        )
+        return 1
     author = cl_meta.get("author", "unknown@local")
     breakglass = getattr(args, "breakglass", False)
     reason = getattr(args, "reason", None)
@@ -1754,7 +1775,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                 print(res.stderr.strip(), file=sys.stderr)
 
         gateway_rc = _probe_fde_gateway()
-        final_rc = test_rc if test_rc != 0 else gateway_rc
+        from production.drift_prober import run_blindspot_and_liveness_checks
+        blindspot_res = run_blindspot_and_liveness_checks(
+            _raw_root,
+            prune_leases=getattr(args, "prune_leases", False),
+            include_kythe_hash=False,
+        )
+        blindspot_rc = blindspot_res.get("exit_code", 1)
+        final_rc = test_rc if test_rc != 0 else (gateway_rc if gateway_rc != 0 else blindspot_rc)
         dur_ms = round((time.monotonic() - t0) * 1000.0, 2)
         if getattr(args, "json", False):
             print(
@@ -1768,11 +1796,14 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                         "kythe_impacted_tests_count": len(impacted_tests),
                         "impacted_tests": test_list,
                         "gateway_exit_code": gateway_rc,
+                        "blindspot_liveness": blindspot_res,
                     },
                     indent=2,
                 )
             )
         else:
+            for err in blindspot_res.get("violations", []):
+                print(f"❌ [DOCTOR] {err}")
             badge = "🟢 PASSED" if final_rc == 0 else "❌ FAILED"
             print(f"[DOCTOR --changed-only] {badge} · {len(test_list)} tests ({len(impacted_tests)} kythe) · {dur_ms}ms · Exit {final_rc}")
         return final_rc
@@ -1782,7 +1813,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     print("=" * 80)
     receipt = heal_monorepo()
     gateway_rc = _probe_fde_gateway()
-    return receipt.exit_code if receipt.exit_code != 0 else gateway_rc
+    from production.drift_prober import run_blindspot_and_liveness_checks
+    blindspot_res = run_blindspot_and_liveness_checks(
+        _raw_root,
+        prune_leases=getattr(args, "prune_leases", False),
+    )
+    for err in blindspot_res.get("violations", []):
+        print(f"❌ [DOCTOR] {err}")
+    blindspot_rc = blindspot_res.get("exit_code", 1)
+    if receipt.exit_code != 0:
+        return receipt.exit_code
+    if gateway_rc != 0:
+        return gateway_rc
+    return blindspot_rc
 
 
 def cmd_monarchy(args: argparse.Namespace) -> int:
@@ -2735,9 +2778,11 @@ def main() -> int:
     # Doctor subcommand (Build Doctor / Tricorder)
     doctor_p = subparsers.add_parser("doctor", help="Build Doctor / Tricorder autonomous self-healing")
     doctor_p.add_argument("--changed-only", action="store_true", help="Fast Kythe blast-radius check on changed files (<3s)")
+    doctor_p.add_argument("--prune-leases", action="store_true", help="Prune expired cl_unlock_leases in .citc/active_session.json")
     doctor_p.add_argument("--json", action="store_true", help="Emit JSON summary")
     heal_p = subparsers.add_parser("heal", help="Alias for doctor")
     heal_p.add_argument("--changed-only", action="store_true", help="Fast Kythe blast-radius check on changed files (<3s)")
+    heal_p.add_argument("--prune-leases", action="store_true", help="Prune expired cl_unlock_leases in .citc/active_session.json")
     heal_p.add_argument("--json", action="store_true", help="Emit JSON summary")
 
     # Preflight subcommand (Root-safe read-only diagnostic wrapper)

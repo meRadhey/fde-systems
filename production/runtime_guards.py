@@ -692,6 +692,7 @@ def evaluate_anti_drift_guard(spec: DriftGuardSpec) -> RuntimeGuardReceipt:
                 "edited_files": spec.edited_files,
                 "kythe_symbols": kythe_audit.get("total_symbols", 0),
                 "kythe_imports": kythe_audit.get("total_imports", 0),
+                "sha256": kythe_audit.get("sha256", ""),
             },
         )
 
@@ -706,6 +707,7 @@ def evaluate_anti_drift_guard(spec: DriftGuardSpec) -> RuntimeGuardReceipt:
             "edited_files": spec.edited_files,
             "kythe_symbols": kythe_audit.get("total_symbols", 0),
             "kythe_imports": kythe_audit.get("total_imports", 0),
+            "sha256": kythe_audit.get("sha256", ""),
         },
     )
 

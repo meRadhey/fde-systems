@@ -112,3 +112,33 @@ def test_select_incremental_targets_and_owners_routing(sample_repo):
     # Negative test: empty changed_files fails closed with exit_code=1
     neg = select_incremental_targets([], repo_root=sample_repo)
     assert neg["exit_code"] == 1
+
+
+def test_audit_graph_connectivity_includes_deterministic_sha256(sample_repo):
+    import re
+    from util.kythe import validate_kythe_report_hash
+
+    audit1 = audit_graph_connectivity(sample_repo)
+    audit2 = audit_graph_connectivity(sample_repo)
+    assert "total_imports" in audit1 and "total_symbols" in audit1
+    assert "sha256" in audit1
+    assert re.fullmatch(r"[0-9a-f]{64}", audit1["sha256"])
+    assert audit1["sha256"] == audit2["sha256"]
+    assert validate_kythe_report_hash(audit1) == []
+
+    # Mutating code changes the sha256 hash
+    (sample_repo / "base" / "math_lib.py").write_text(
+        "def calculate_tax(amount: float, rate: float) -> float:\n    return amount * rate * 1.0\n",
+        encoding="utf-8",
+    )
+    audit3 = audit_graph_connectivity(sample_repo)
+    assert audit3["sha256"] != audit1["sha256"]
+
+    # Negative: missing/invalid sha256 on total_imports/total_symbols report fails closed
+    errs_missing = validate_kythe_report_hash({"total_imports": 3, "total_symbols": 5})
+    assert len(errs_missing) == 1
+    assert "KYTHE_HASH_MISSING" in errs_missing[0]
+
+    errs_bad = validate_kythe_report_hash({"total_imports": 3, "total_symbols": 5, "sha256": "not-a-hash"})
+    assert len(errs_bad) == 1
+    assert "KYTHE_HASH_MISSING" in errs_bad[0]

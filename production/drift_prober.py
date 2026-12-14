@@ -120,7 +120,7 @@ def _is_trunk_sealed_fast(root: Path) -> bool:
 
 
 def _query_launchctl_services() -> set[str]:
-    """Returns active `com.fde.*` launchd labels on macOS, or empty set if unavailable."""
+    """Returns active running `com.fde.*` launchd labels on macOS, or empty set if unavailable."""
     if sys.platform != "darwin":
         return set()
     try:
@@ -139,11 +139,403 @@ def _query_launchctl_services() -> set[str]:
     labels: set[str] = set()
     for line in proc.stdout.splitlines():
         parts = line.split()
-        if parts:
-            label = parts[-1].strip()
-            if label.startswith("com.fde."):
-                labels.add(label)
+        if not parts:
+            continue
+        label = parts[-1].strip()
+        if not label.startswith("com.fde."):
+            continue
+        # launchctl list columns: <pid_or_-> <last_exit_status> <label>
+        if len(parts) >= 3 and parts[0] == "-" and parts[1] != "0":
+            continue
+        labels.add(label)
     return labels
+
+
+def _is_pid_alive(raw_pid: Any) -> bool:
+    """Returns True only if raw_pid is a positive integer and OS process exists."""
+    try:
+        pid = int(raw_pid)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _check_pid_file_alive(root: Path, pid_file_str: str) -> tuple[bool, str]:
+    """Verifies a PID file exists, parses to a positive integer, and references a live process."""
+    p = Path(pid_file_str)
+    if not p.is_absolute():
+        p = root / p
+    if not p.is_file():
+        return False, f"missing pid_file '{p}'"
+    try:
+        raw = p.read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        return False, f"unreadable pid_file '{p}': {exc}"
+    if not raw or not _is_pid_alive(raw):
+        return False, f"dead/invalid PID {raw!r} in '{p}'"
+    return True, "ok"
+
+
+def _is_valid_iso8601(val: Any) -> bool:
+    """Returns True only for timezone-aware or valid ISO-8601 timestamp strings (never Unix epochs)."""
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or s.isdigit() or ("-" not in s and "T" not in s):
+        return False
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return dt.tzinfo is not None
+    except ValueError:
+        return False
+
+
+def check_timestamp_skew(repo_root: Path) -> list[str]:
+    """Flags mixed Unix minted_at without ISO-8601 timestamp_utc in .citc/active_session.json & ledgers."""
+    root = Path(repo_root).resolve()
+    citc_dir = root / ".citc"
+    if not citc_dir.is_dir():
+        return []
+
+    errors: list[str] = []
+
+    def _walk(obj: Any, rel_path: str, ctx: str) -> None:
+        if isinstance(obj, dict):
+            if "minted_at" in obj and not _is_valid_iso8601(obj.get("timestamp_utc")):
+                errors.append(
+                    f"TIMESTAMP_SKEW: {rel_path} ({ctx}) has Unix minted_at={obj.get('minted_at')!r} without ISO-8601 timestamp_utc"
+                )
+            elif "timestamp_utc" in obj and not _is_valid_iso8601(obj.get("timestamp_utc")):
+                errors.append(
+                    f"TIMESTAMP_SKEW: {rel_path} ({ctx}) has non-ISO-8601 timestamp_utc={obj.get('timestamp_utc')!r}"
+                )
+            for k, v in obj.items():
+                if isinstance(v, (dict, list)):
+                    _walk(v, rel_path, f"{ctx}.{k}")
+        elif isinstance(obj, list):
+            for idx, item in enumerate(obj):
+                if isinstance(item, (dict, list)):
+                    _walk(item, rel_path, f"{ctx}[{idx}]")
+
+    ledger_files: list[Path] = []
+    active_sess = citc_dir / "active_session.json"
+    if active_sess.is_file():
+        ledger_files.append(active_sess)
+    for p in sorted(citc_dir.iterdir()):
+        if not p.is_file() or p == active_sess:
+            continue
+        if p.suffix in (".json", ".jsonl"):
+            ledger_files.append(p)
+
+    for lf in ledger_files:
+        rel = f".citc/{lf.name}"
+        try:
+            text = lf.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            errors.append(f"TIMESTAMP_SKEW_READ_ERROR: {rel}: {exc}")
+            continue
+        if lf.suffix == ".jsonl":
+            for lineno, line in enumerate(text.splitlines(), start=1):
+                stripped = line.strip()
+                if not stripped:
+                    continue
+                try:
+                    rec = json.loads(stripped)
+                except json.JSONDecodeError:
+                    continue
+                _walk(rec, rel, f"line {lineno}")
+        else:
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            _walk(data, rel, "root")
+
+    return errors
+
+
+def check_services_disk_git_parity(repo_root: Path) -> list[str]:
+    """Asserts services/ disk directory count and names match git ls-files services/ package count."""
+    root = Path(repo_root).resolve()
+    services_dir = root / "services"
+    has_git = (root / ".git").exists()
+    if not has_git and not services_dir.is_dir():
+        return []
+
+    disk_pkgs = (
+        sorted(
+            p.name
+            for p in services_dir.iterdir()
+            if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__"
+        )
+        if services_dir.is_dir()
+        else []
+    )
+    proc = subprocess.run(
+        ["git", "ls-files", "services/"],
+        cwd=str(root),
+        env=_clean_git_env(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return [
+            f"SERVICES_DISK_GIT_PARITY_ERROR: git ls-files services/ failed (exit {proc.returncode}): {proc.stderr.strip()}"
+        ]
+
+    git_pkg_set: set[str] = set()
+    for raw in proc.stdout.splitlines():
+        parts = Path(raw.strip()).parts
+        if len(parts) >= 2 and parts[0] == "services" and not parts[1].startswith(".") and parts[1] != "__pycache__":
+            git_pkg_set.add(parts[1])
+    git_pkgs = sorted(git_pkg_set)
+
+    if len(disk_pkgs) != len(git_pkgs) or disk_pkgs != git_pkgs:
+        return [
+            f"SERVICES_DISK_GIT_PARITY_DRIFT: services/ disk count ({len(disk_pkgs)}: {disk_pkgs}) != "
+            f"git ls-files services/ package count ({len(git_pkgs)}: {git_pkgs})"
+        ]
+    return []
+
+
+def check_daemon_liveness(
+    repo_root: Path,
+    daemons: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Checks daemon liveness from registry/PIDs/ports; missing or dead daemons return exit_code=1, ok=False."""
+    root = Path(repo_root).resolve()
+    dead_daemons: list[str] = []
+    checked_count = 0
+    active_labels: Optional[set[str]] = None
+
+    def _get_active_labels() -> set[str]:
+        nonlocal active_labels
+        if active_labels is None:
+            active_labels = _query_launchctl_services()
+        return active_labels
+
+    reg_path = root / "production" / "port_registry.json"
+    registry: dict[str, Any] = {}
+    if reg_path.is_file():
+        try:
+            loaded = json.loads(reg_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict):
+                return {
+                    "ok": False,
+                    "exit_code": 1,
+                    "checked_count": 0,
+                    "dead_daemons": ["DAEMON_LIVENESS_FAIL: corrupt port_registry.json (non-object)"],
+                }
+            registry = loaded
+        except (OSError, json.JSONDecodeError) as exc:
+            return {
+                "ok": False,
+                "exit_code": 1,
+                "checked_count": 0,
+                "dead_daemons": [f"DAEMON_LIVENESS_FAIL: failed reading port_registry.json: {exc}"],
+            }
+
+    targets: list[dict[str, Any]] = []
+    daemons_cfg = registry.get("daemons", {})
+    if isinstance(daemons_cfg, dict):
+        for lbl, cfg in sorted(daemons_cfg.items()):
+            if isinstance(cfg, dict) and (
+                cfg.get("required") is True or cfg.get("pid") is not None or cfg.get("pid_file")
+            ):
+                targets.append({"label": lbl, **cfg})
+
+    ports_cfg = registry.get("ports", {})
+    if isinstance(ports_cfg, dict):
+        for port_str, pinfo in sorted(ports_cfg.items()):
+            if isinstance(pinfo, dict) and pinfo.get("required") is True:
+                targets.append({"port": port_str, "service": pinfo.get("service", port_str), "label": pinfo.get("label")})
+
+    if daemons:
+        targets.extend(daemons)
+
+    for entry in targets:
+        checked_count += 1
+        name = str(entry.get("label") or entry.get("service") or entry.get("port") or "daemon")
+        if entry.get("pid") is not None:
+            if not _is_pid_alive(entry.get("pid")):
+                dead_daemons.append(f"DAEMON_LIVENESS_FAIL: '{name}' PID {entry.get('pid')!r} is dead/missing")
+                continue
+        if entry.get("pid_file"):
+            ok_pf, pf_err = _check_pid_file_alive(root, str(entry["pid_file"]))
+            if not ok_pf:
+                dead_daemons.append(f"DAEMON_LIVENESS_FAIL: '{name}' {pf_err}")
+                continue
+        if entry.get("port") is not None:
+            try:
+                pnum = int(entry["port"])
+                with socket.create_connection(("127.0.0.1", pnum), timeout=0.2):
+                    pass
+            except (OSError, ValueError, TypeError) as exc:
+                dead_daemons.append(f"DAEMON_LIVENESS_FAIL: '{name}' port {entry.get('port')} unreachable: {exc}")
+                continue
+        if entry.get("label") and entry.get("required") is True and entry.get("pid") is None and not entry.get("pid_file") and entry.get("port") is None:
+            if str(entry["label"]) not in _get_active_labels():
+                dead_daemons.append(f"DAEMON_LIVENESS_FAIL: required daemon '{entry['label']}' not running")
+
+    ok = len(dead_daemons) == 0
+    return {
+        "ok": ok,
+        "exit_code": 0 if ok else 1,
+        "checked_count": checked_count,
+        "dead_daemons": dead_daemons,
+    }
+
+
+def validate_and_prune_cl_unlock_leases(
+    repo_root: Path,
+    now_utc: Optional[datetime] = None,
+    prune: bool = False,
+) -> dict[str, Any]:
+    """Detects expired cl_unlock_leases in .citc/active_session.json and optionally prunes them atomically."""
+    root = Path(repo_root).resolve()
+    sess_file = root / ".citc" / "active_session.json"
+    if not sess_file.is_file():
+        return {
+            "ok": True,
+            "exit_code": 0,
+            "expired_leases": [],
+            "pruned_leases": [],
+            "active_leases": [],
+            "violations": [],
+        }
+
+    try:
+        data = json.loads(sess_file.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False,
+            "exit_code": 1,
+            "expired_leases": [],
+            "pruned_leases": [],
+            "active_leases": [],
+            "violations": [f"EXPIRED_CL_UNLOCK_LEASE: corrupt active_session.json: {exc}"],
+        }
+
+    if not isinstance(data, dict) or "cl_unlock_leases" not in data:
+        return {
+            "ok": True,
+            "exit_code": 0,
+            "expired_leases": [],
+            "pruned_leases": [],
+            "active_leases": [],
+            "violations": [],
+        }
+
+    leases = data.get("cl_unlock_leases")
+    if not isinstance(leases, dict):
+        return {
+            "ok": False,
+            "exit_code": 1,
+            "expired_leases": [],
+            "pruned_leases": [],
+            "active_leases": [],
+            "violations": ["EXPIRED_CL_UNLOCK_LEASE: cl_unlock_leases must be a JSON object"],
+        }
+
+    now_ts = (now_utc or datetime.now(timezone.utc)).timestamp()
+    expired: list[str] = []
+    active: list[str] = []
+    violations: list[str] = []
+
+    for cid, lease in sorted(leases.items()):
+        if not isinstance(lease, dict):
+            expired.append(cid)
+            violations.append(f"EXPIRED_CL_UNLOCK_LEASE: '{cid}' malformed lease entry")
+            continue
+        try:
+            minted = float(lease["minted_at"])
+            ttl = float(lease["ttl_sec"])
+        except (KeyError, TypeError, ValueError):
+            expired.append(cid)
+            violations.append(f"EXPIRED_CL_UNLOCK_LEASE: '{cid}' missing numeric minted_at/ttl_sec")
+            continue
+        if ttl <= 0 or (minted + ttl) < now_ts:
+            expired.append(cid)
+            violations.append(
+                f"EXPIRED_CL_UNLOCK_LEASE: '{cid}' expired (minted_at={minted}, ttl_sec={ttl}, now={int(now_ts)})"
+            )
+        else:
+            active.append(cid)
+
+    pruned: list[str] = []
+    if prune and expired:
+        for cid in expired:
+            leases.pop(cid, None)
+            pruned.append(cid)
+        data["cl_unlock_leases"] = leases
+        _atomic_write_json(sess_file, data)
+
+    ok = len(expired) == 0
+    return {
+        "ok": ok,
+        "exit_code": 0 if ok else 1,
+        "expired_leases": expired,
+        "pruned_leases": pruned,
+        "active_leases": active,
+        "violations": violations,
+    }
+
+
+def run_blindspot_and_liveness_checks(
+    repo_root: Path,
+    *,
+    prune_leases: bool = False,
+    now_utc: Optional[datetime] = None,
+    include_kythe_hash: bool = True,
+) -> dict[str, Any]:
+    """Runs all 5 deterministic blind-spot & liveness checks against repo_root."""
+    from base.cl import check_cl_id_collisions
+    from util.kythe import audit_graph_connectivity, validate_kythe_report_hash
+
+    root = Path(repo_root).resolve()
+    violations: list[str] = []
+
+    violations.extend(check_timestamp_skew(root))
+    violations.extend(check_services_disk_git_parity(root))
+
+    kythe_sha = ""
+    if include_kythe_hash:
+        kythe_audit = audit_graph_connectivity(root)
+        violations.extend(validate_kythe_report_hash(kythe_audit))
+        kythe_sha = kythe_audit.get("sha256", "")
+
+    violations.extend(check_cl_id_collisions(root))
+
+    liveness_res = check_daemon_liveness(root)
+    if liveness_res.get("exit_code", 1) != 0 or not liveness_res.get("ok"):
+        violations.extend(liveness_res.get("dead_daemons") or ["DAEMON_LIVENESS_FAIL: daemon offline"])
+
+    lease_res = validate_and_prune_cl_unlock_leases(root, now_utc=now_utc, prune=prune_leases)
+    if lease_res.get("violations"):
+        violations.extend(lease_res["violations"])
+
+    ok = len(violations) == 0
+    return {
+        "ok": ok,
+        "exit_code": 0 if ok else 1,
+        "violations": violations,
+        "kythe_sha256": kythe_sha,
+        "liveness": liveness_res,
+        "leases": lease_res,
+    }
 
 
 def _get_head_sha(root: Path) -> str:
@@ -301,8 +693,19 @@ def _probe_daemon_registry(
     active_labels = _query_launchctl_services()
     required_labels: set[str] = set()
     for lbl, cfg in daemons_cfg.items():
-        if isinstance(cfg, dict) and cfg.get("required") is True:
+        if not isinstance(cfg, dict):
+            continue
+        if cfg.get("required") is True:
             required_labels.add(str(lbl))
+        pid_val = cfg.get("pid")
+        if pid_val is not None:
+            if not _is_pid_alive(pid_val):
+                blocking.append(f"DAEMON_OFFLINE_DRIFT: Daemon '{lbl}' PID {pid_val!r} is dead/unreachable.")
+        pid_file_val = cfg.get("pid_file")
+        if pid_file_val:
+            ok_pf, pf_err = _check_pid_file_alive(root, str(pid_file_val))
+            if not ok_pf:
+                blocking.append(f"DAEMON_OFFLINE_DRIFT: Daemon '{lbl}' {pf_err}")
 
     ports_cfg = registry.get("ports", {})
     if not isinstance(ports_cfg, dict):
@@ -432,7 +835,7 @@ def _execute_probes(
         kythe_summary: dict[str, Any] = {"mode": "lightweight"}
     else:
         from util.ast_visitor import scan_services_visibility
-        from util.kythe import audit_graph_connectivity
+        from util.kythe import audit_graph_connectivity, validate_kythe_report_hash
 
         kythe_audit = audit_graph_connectivity(root)
         for bi in kythe_audit.get("broken_imports", []):
@@ -443,11 +846,14 @@ def _execute_probes(
             vis_errors.append(f"BUILD_MISSING: {mb}")
         for ub in kythe_audit.get("unlisted_build_files", []):
             vis_errors.append(f"BUILD_ORPHAN_FILE: {ub}")
+        vis_errors.extend(validate_kythe_report_hash(kythe_audit))
         vis_errors.extend(scan_services_visibility(root))
         kythe_summary = {
             "total_imports": kythe_audit.get("total_imports", 0),
             "total_symbols": kythe_audit.get("total_symbols", 0),
+            "sha256": kythe_audit.get("sha256", ""),
         }
+        vis_errors.extend(validate_kythe_report_hash(kythe_summary))
 
     # Deduplicate visibility errors preserving order
     dedup_vis = list(dict.fromkeys(vis_errors))
@@ -468,7 +874,10 @@ def _execute_probes(
     if daemon_fatal:
         return 2, [], [], [], probes, daemon_fatal
     warnings.extend(daemon_warnings)
-    probes["daemon_registry"] = {"ok": daemon_ok, **daemon_details}
+    probes["daemon_registry"] = {
+        "ok": daemon_ok and len(daemon_details.get("missing_labels", [])) == 0,
+        **daemon_details,
+    }
     if not daemon_ok:
         _add_code("DAEMON_OFFLINE_DRIFT")
         for err in daemon_blocking:

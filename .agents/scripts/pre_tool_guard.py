@@ -429,7 +429,36 @@ def check_control_plane_and_read_receipts(
     unlock_token = ""
     if active_sess.exists():
         try:
+            import time as _time
             sess_data = json.loads(active_sess.read_text(encoding="utf-8"))
+            leases = sess_data.get("cl_unlock_leases")
+            if isinstance(leases, dict) and leases:
+                active_cid = os.environ.get("FDE_CL_ID", "").strip() or str(sess_data.get("cl_id") or "").strip()
+                now_ts = _time.time()
+                if active_cid and active_cid in leases:
+                    lease = leases[active_cid]
+                    try:
+                        minted = float(lease["minted_at"])
+                        ttl = float(lease["ttl_sec"])
+                    except (KeyError, TypeError, ValueError):
+                        return False, f"CONTROL_PLANE_FREEZE: EXPIRED_CL_UNLOCK_LEASE for '{active_cid}' (invalid lease fields)"
+                    if ttl <= 0 or (minted + ttl) < now_ts:
+                        return False, (
+                            f"CONTROL_PLANE_FREEZE: EXPIRED_CL_UNLOCK_LEASE for '{active_cid}' "
+                            f"(run: bin/piper cl new 'ROI:4h/1h <desc>' --worktree)."
+                        )
+                elif all(
+                    not isinstance(l, dict)
+                    or not isinstance(l.get("minted_at"), (int, float))
+                    or not isinstance(l.get("ttl_sec"), (int, float))
+                    or float(l["ttl_sec"]) <= 0
+                    or (float(l["minted_at"]) + float(l["ttl_sec"])) < now_ts
+                    for l in leases.values()
+                ):
+                    return False, (
+                        "CONTROL_PLANE_FREEZE: EXPIRED_CL_UNLOCK_LEASE (all leases expired; "
+                        "run: bin/piper cl new 'ROI:4h/1h <desc>' --worktree)."
+                    )
             unlock_token = str(sess_data.get("unlock_metadata") or sess_data.get("description") or "")
             # Extract leading token if description starts with POSTMORTEM-xxx or ROI:xh/yh
             m = re.search(r"(POSTMORTEM-\d+|ROI:[0-9.]+h/[0-9.]+h)", unlock_token)

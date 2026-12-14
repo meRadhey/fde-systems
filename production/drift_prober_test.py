@@ -506,3 +506,174 @@ def test_auto_heal_tier2_money_guard_fail_closed(
     assert rep.auto_healed is False
     assert called is False
     assert any("TIER2_MONEY_GUARD_BLOCKED" in w for w in rep.warnings)
+
+
+def test_timestamp_skew_flags_mixed_unix_minted_at_without_iso_timestamp_utc(tmp_path: Path) -> None:
+    from production.drift_prober import check_timestamp_skew
+
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True)
+    # Valid: both minted_at and ISO-8601 timestamp_utc
+    (citc_dir / "active_session.json").write_text(
+        json.dumps({
+            "cl_id": "CL_20261214_11112222",
+            "timestamp_utc": "2026-12-14T08:00:00+00:00",
+            "cl_unlock_leases": {
+                "CL_20261214_11112222": {
+                    "cl_id": "CL_20261214_11112222",
+                    "minted_at": 1797235200,
+                    "timestamp_utc": "2026-12-14T08:00:00+00:00",
+                    "ttl_sec": 1800,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    assert check_timestamp_skew(tmp_path) == []
+
+    # Skewed: Unix minted_at without ISO-8601 timestamp_utc
+    (citc_dir / "active_session.json").write_text(
+        json.dumps({
+            "cl_id": "CL_20261214_11112222",
+            "cl_unlock_leases": {
+                "CL_20261214_11112222": {
+                    "cl_id": "CL_20261214_11112222",
+                    "minted_at": 1797235200,
+                    "ttl_sec": 1800,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    errs = check_timestamp_skew(tmp_path)
+    assert len(errs) >= 1
+    assert any("TIMESTAMP_SKEW" in e and "minted_at" in e for e in errs)
+
+    # Skewed ledger entry in .citc/*.jsonl
+    (citc_dir / "active_session.json").unlink()
+    (citc_dir / "lease_ledger.jsonl").write_text(
+        json.dumps({"cl_id": "CL_20261214_11112222", "minted_at": 1797235200}) + "\n",
+        encoding="utf-8",
+    )
+    ledger_errs = check_timestamp_skew(tmp_path)
+    assert any("TIMESTAMP_SKEW" in e and "lease_ledger.jsonl" in e for e in ledger_errs)
+
+
+def test_services_disk_git_parity_detects_untracked_or_missing_service_dir(sandbox_repo: Path) -> None:
+    from production.drift_prober import check_services_disk_git_parity
+
+    assert check_services_disk_git_parity(sandbox_repo) == []
+
+    unseal_trunk(sandbox_repo)
+    rogue_svc = sandbox_repo / "services" / "shadow_svc"
+    rogue_svc.mkdir(parents=True)
+    (rogue_svc / "app.py").write_text("X = 1\n", encoding="utf-8")
+
+    errs = check_services_disk_git_parity(sandbox_repo)
+    assert len(errs) == 1
+    assert "SERVICES_DISK_GIT_PARITY_DRIFT" in errs[0]
+
+
+def test_kythe_probe_includes_sha256_and_flags_missing_hash(
+    sandbox_repo: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import re
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    report = run_drift_probe(sandbox_repo, auto_heal=False, notify_slack=False, lightweight=False)
+    assert report.exit_code == 0
+    kv = report.probes["kythe_visibility"]
+    assert "total_imports" in kv and "total_symbols" in kv
+    assert re.fullmatch(r"[0-9a-f]{64}", kv.get("sha256", ""))
+
+
+def test_daemon_liveness_dead_or_missing_returns_exit_1_never_ok_true(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from production.drift_prober import check_daemon_liveness
+
+    prod_dir = tmp_path / "production"
+    prod_dir.mkdir(parents=True)
+    missing_pid_file = tmp_path / ".citc" / "missing.pid"
+    (prod_dir / "port_registry.json").write_text(
+        json.dumps({
+            "ports": {},
+            "daemons": {
+                "com.fde.test.daemon": {
+                    "required": True,
+                    "pid_file": str(missing_pid_file),
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(drift_prober, "_query_launchctl_services", lambda: set())
+    res = check_daemon_liveness(tmp_path)
+    assert res["exit_code"] == 1
+    assert res["ok"] is False
+    assert len(res["dead_daemons"]) >= 1
+
+    # Also dead numeric PID (99999999 or mocked os.kill ProcessLookupError)
+    (prod_dir / "port_registry.json").write_text(
+        json.dumps({
+            "ports": {},
+            "daemons": {
+                "com.fde.test.pid": {"pid": 99999999},
+            },
+        }),
+        encoding="utf-8",
+    )
+    res_pid = check_daemon_liveness(tmp_path)
+    assert res_pid["exit_code"] == 1
+    assert res_pid["ok"] is False
+
+
+def test_cl_unlock_leases_expired_fail_and_prune_cleanly(tmp_path: Path) -> None:
+    from datetime import datetime, timezone
+    from production.drift_prober import validate_and_prune_cl_unlock_leases
+
+    now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+    now_ts = int(now.timestamp())
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True)
+    sess_file = citc_dir / "active_session.json"
+    sess_file.write_text(
+        json.dumps({
+            "cl_id": "CL_20261214_active01",
+            "timestamp_utc": now.isoformat(),
+            "cl_unlock_leases": {
+                "CL_20261214_expired1": {
+                    "cl_id": "CL_20261214_expired1",
+                    "minted_at": now_ts - 3600,
+                    "timestamp_utc": "2026-12-14T11:00:00+00:00",
+                    "ttl_sec": 1800,
+                },
+                "CL_20261214_active01": {
+                    "cl_id": "CL_20261214_active01",
+                    "minted_at": now_ts - 60,
+                    "timestamp_utc": "2026-12-14T11:59:00+00:00",
+                    "ttl_sec": 1800,
+                },
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    # Validation without prune fails with exit_code=1 and ok=False
+    res_fail = validate_and_prune_cl_unlock_leases(tmp_path, now_utc=now, prune=False)
+    assert res_fail["exit_code"] == 1
+    assert res_fail["ok"] is False
+    assert res_fail["expired_leases"] == ["CL_20261214_expired1"]
+
+    # Prune cleans expired lease while preserving active lease
+    res_prune = validate_and_prune_cl_unlock_leases(tmp_path, now_utc=now, prune=True)
+    assert res_prune["pruned_leases"] == ["CL_20261214_expired1"]
+    assert res_prune["active_leases"] == ["CL_20261214_active01"]
+
+    # Subsequent validation passes cleanly
+    res_after = validate_and_prune_cl_unlock_leases(tmp_path, now_utc=now, prune=False)
+    assert res_after["exit_code"] == 0
+    assert res_after["ok"] is True
+    persisted = json.loads(sess_file.read_text(encoding="utf-8"))
+    assert list(persisted["cl_unlock_leases"].keys()) == ["CL_20261214_active01"]

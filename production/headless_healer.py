@@ -303,6 +303,19 @@ def _probe_net_wiring(repo_root: Path) -> Tuple[bool, str]:
     return True, "slack_socket_listener + cdp_client wiring ok"
 
 
+def _probe_daemon_liveness(repo_root: Path) -> Tuple[bool, str]:
+    """Probe 4: Verify required and PID-backed daemons are alive (never ok=True when dead/missing)."""
+    try:
+        from production.drift_prober import check_daemon_liveness
+        res = check_daemon_liveness(repo_root)
+    except Exception as exc:
+        return False, f"daemon liveness check failed: {exc}"
+    if res.get("exit_code", 1) != 0 or not res.get("ok"):
+        dead = res.get("dead_daemons") or []
+        return False, "; ".join(str(d) for d in dead) or "daemon liveness check failed"
+    return True, f"checked {res.get('checked_count', 0)} daemon(s) ok"
+
+
 def run_live_probes(repo_root: Path, max_retries: int = 2) -> dict:
     """Runs bounded live probes (MAX_RETRIES=2 circuit breaker) with MetaScuba/Slack alert on Exit 1."""
     root = Path(repo_root).resolve()
@@ -330,14 +343,16 @@ def run_live_probes(repo_root: Path, max_retries: int = 2) -> dict:
         gw_ok, gw_detail = _probe_fde_gateway(root)
         svc_ok, svc_detail = _probe_services(root)
         net_ok, net_detail = _probe_net_wiring(root)
+        daemon_ok, daemon_detail = _probe_daemon_liveness(root)
 
         probes_result = {
             "fde_gateway": {"ok": gw_ok, "detail": gw_detail},
             "services": {"ok": svc_ok, "detail": svc_detail},
             "net_wiring": {"ok": net_ok, "detail": net_detail},
+            "daemon_liveness": {"ok": daemon_ok, "detail": daemon_detail},
         }
 
-        if gw_ok and svc_ok and net_ok:
+        if gw_ok and svc_ok and net_ok and daemon_ok:
             _reset_circuit_breaker(root)
             return {
                 "ok": True,

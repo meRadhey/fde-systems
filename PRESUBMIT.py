@@ -1039,6 +1039,21 @@ def CheckCloudRunDeployGate(
     return errors
 
 
+def CheckBlindspotsAndLiveness(workspace_root: str) -> List[str]:
+    """Enforces timestamp skew, disk/git parity, Kythe sha256, CL ID collision, and daemon/lease liveness."""
+    root_str = str(workspace_root)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    presubmit_dir = str(Path(__file__).resolve().parent)
+    if presubmit_dir not in sys.path:
+        sys.path.insert(0, presubmit_dir)
+
+    from production.drift_prober import run_blindspot_and_liveness_checks
+
+    res = run_blindspot_and_liveness_checks(Path(workspace_root), prune_leases=False)
+    return list(res.get("violations") or [])
+
+
 def _handle_presubmit_breach(workspace_root: str, errors: List[str]) -> int:
     """Dispatches production/headless_healer.py and alerts #meta-scuba-ui-watchdog on Exit 1."""
     root_str = str(workspace_root)
@@ -1161,6 +1176,9 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
 
     print("[PRESUBMIT] Running Deterministic Service Contract Gate...")
     errors.extend(CheckDeterministicServiceContract(workspace_root))
+
+    print("[PRESUBMIT] Running Blind-Spots & Air-Gap Liveness Gate...")
+    errors.extend(CheckBlindspotsAndLiveness(workspace_root))
 
     if tricorder_plan["run_gcp_billing_watchdog"] or os.environ.get("GCP_BILLING_SNAPSHOT_JSON"):
         print("[PRESUBMIT] Running GCP Billing & Quota Watchdog Gate...")

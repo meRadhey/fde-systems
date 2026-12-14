@@ -1355,6 +1355,58 @@ class PreToolGuardTest(unittest.TestCase):
                 self.assertEqual(res.returncode, 0, f"Expected Exit 0 for {payload}: stderr={res.stderr} out={out}")
                 self.assertEqual(out.get("decision"), "allow")
 
+    def test_expired_cl_unlock_lease_denies_control_plane_mutation(self) -> None:
+        """Expired cl_unlock_leases for active CL must deny control-plane edits cleanly."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            (tmp_root / "production").mkdir(parents=True)
+            (tmp_root / "production" / "drift_prober.py").write_text("# probe\n", encoding="utf-8")
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            cl_id = "CL_20261214_exp00001"
+            wt_dir = tmp_root / ".citc" / f"stream_{cl_id.lower()}" / "production"
+            wt_dir.mkdir(parents=True)
+            wt_target = wt_dir / "drift_prober.py"
+            wt_target.write_text("# probe\n", encoding="utf-8")
+
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({
+                    "cl_id": cl_id,
+                    "unlock_metadata": "ROI:3h/0.2h",
+                    "cl_unlock_leases": {
+                        cl_id: {
+                            "cl_id": cl_id,
+                            "unlock_metadata": "ROI:3h/0.2h",
+                            "minted_at": 1000,
+                            "timestamp_utc": "1970-01-01T00:16:40+00:00",
+                            "ttl_sec": 60,
+                        }
+                    },
+                }),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "production/drift_prober.py"}) + "\n",
+                encoding="utf-8",
+            )
+            payload = {"toolCall": {"name": "edit_file", "args": {"Path": str(wt_target)}}}
+            res = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder", "FDE_CL_ID": cl_id},
+            )
+            out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+            self.assertEqual(res.returncode, 1, f"out={out} stderr={res.stderr}")
+            self.assertEqual(out.get("decision"), "deny")
+            self.assertIn("EXPIRED_CL_UNLOCK_LEASE", out.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

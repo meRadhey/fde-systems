@@ -98,6 +98,134 @@ def get_head_sha(repo_root: Optional[Path] = None) -> str:
         return "0000000000000000000000000000000000000000"
 
 
+def _collect_known_cl_ids(root: Path) -> set[str]:
+    """Collects all CL IDs across active and submitted operations."""
+    known: set[str] = set()
+    cl_base = root / ".agents" / "cl"
+    if cl_base.is_dir():
+        for item in cl_base.iterdir():
+            if item.is_dir():
+                known.add(item.name)
+                meta_p = item / "metadata.json"
+                if meta_p.is_file():
+                    try:
+                        data = json.loads(meta_p.read_text(encoding="utf-8"))
+                        if isinstance(data, dict) and data.get("cl_id"):
+                            known.add(str(data["cl_id"]).strip())
+                    except (OSError, json.JSONDecodeError):
+                        pass
+
+    sess_file = root / ".citc" / "active_session.json"
+    if sess_file.is_file():
+        try:
+            sess = json.loads(sess_file.read_text(encoding="utf-8"))
+            if isinstance(sess, dict):
+                if sess.get("cl_id"):
+                    known.add(str(sess["cl_id"]).strip())
+                leases = sess.get("cl_unlock_leases")
+                if isinstance(leases, dict):
+                    for k in leases:
+                        known.add(str(k).strip())
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    citc_dir = root / ".citc"
+    if citc_dir.is_dir():
+        for wt in citc_dir.iterdir():
+            if wt.is_dir() and wt.name.startswith("stream_cl_"):
+                known.add("CL_" + wt.name[len("stream_cl_"):])
+    return known
+
+
+def check_cl_id_collisions(repo_root: Optional[str | Path] = None) -> List[str]:
+    """Detects duplicate or collided cl_id entries across active and submitted operations."""
+    root = Path(repo_root).resolve() if repo_root else find_repo_root()
+    errors: List[str] = []
+    seen_cl_ids: Dict[str, str] = {}
+    submitted_ids: set[str] = set()
+
+    cl_base = root / ".agents" / "cl"
+    if cl_base.is_dir():
+        for item in sorted(cl_base.iterdir()):
+            if not item.is_dir():
+                continue
+            meta_p = item / "metadata.json"
+            if not meta_p.is_file():
+                continue
+            try:
+                data = json.loads(meta_p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                errors.append(f"CL_METADATA_CORRUPT: {meta_p}: {exc}")
+                continue
+            if not isinstance(data, dict):
+                continue
+            cid = str(data.get("cl_id") or "").strip()
+            if not cid:
+                errors.append(f"CL_ID_COLLISION: missing cl_id in {meta_p}")
+                continue
+            if cid != item.name:
+                errors.append(
+                    f"CL_ID_COLLISION: directory '{item.name}' does not match metadata cl_id '{cid}'"
+                )
+            if cid in seen_cl_ids:
+                errors.append(
+                    f"CL_ID_COLLISION: duplicate cl_id '{cid}' in {item.name} and {seen_cl_ids[cid]}"
+                )
+            else:
+                seen_cl_ids[cid] = item.name
+            if data.get("status") == "SUBMITTED":
+                submitted_ids.add(cid)
+
+    sess_file = root / ".citc" / "active_session.json"
+    if sess_file.is_file():
+        try:
+            sess = json.loads(sess_file.read_text(encoding="utf-8"))
+            if isinstance(sess, dict):
+                active_cid = str(sess.get("cl_id") or "").strip()
+                if active_cid and sess.get("status") != "SUBMITTED" and active_cid in submitted_ids:
+                    errors.append(
+                        f"CL_ID_COLLISION: active session references already-SUBMITTED cl_id '{active_cid}'"
+                    )
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    sessions_dir = root / ".citc" / "sessions"
+    if sessions_dir.is_dir():
+        session_cl_owners: Dict[str, str] = {}
+        for s_file in sorted(sessions_dir.glob("*.json")):
+            try:
+                s_data = json.loads(s_file.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if not isinstance(s_data, dict):
+                continue
+            scid = str(s_data.get("cl_id") or "").strip()
+            if not scid or s_data.get("status") == "SUBMITTED":
+                continue
+            if scid in submitted_ids:
+                errors.append(
+                    f"CL_ID_COLLISION: session '{s_file.name}' references already-SUBMITTED cl_id '{scid}'"
+                )
+            elif scid in session_cl_owners:
+                errors.append(
+                    f"CL_ID_COLLISION: duplicate active cl_id '{scid}' across {session_cl_owners[scid]} and {s_file.name}"
+                )
+            else:
+                session_cl_owners[scid] = s_file.name
+
+    citc_dir = root / ".citc"
+    if citc_dir.is_dir():
+        for wt in sorted(citc_dir.iterdir()):
+            if wt.is_dir() and wt.name.startswith("stream_cl_"):
+                wt_cid = "CL_" + wt.name[len("stream_cl_"):]
+                if wt_cid in submitted_ids:
+                    errors.append(
+                        f"CL_ID_COLLISION: active worktree '{wt.name}' collides with SUBMITTED cl_id '{wt_cid}'"
+                    )
+
+    return errors
+
+
 def create_cl(
     description: str,
     repo_root: Optional[str | Path] = None,
@@ -105,21 +233,28 @@ def create_cl(
     parent_sha: Optional[str] = None,
     workspace_dir: Optional[str] = None,
     stream_name: Optional[str] = None,
+    cl_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Allocates an immutable CL ID and creates .agents/cl/<cl_id>/metadata.json."""
     root = Path(repo_root).resolve() if repo_root else find_repo_root()
     cl_date = datetime.now(timezone.utc).strftime("%Y%m%d")
     random_hash = uuid.uuid4().hex[:8]
-    cl_id = f"CL_{cl_date}_{random_hash}"
+    resolved_cl_id = (cl_id or f"CL_{cl_date}_{random_hash}").strip()
+
+    known_ids = _collect_known_cl_ids(root)
+    cl_dir = root / ".agents" / "cl" / resolved_cl_id
+    if resolved_cl_id in known_ids or cl_dir.exists():
+        raise ValueError(
+            f"CL_ID_COLLISION: duplicate cl_id '{resolved_cl_id}' across active/submitted operations"
+        )
 
     author = author or get_default_author(root)
     parent_sha = parent_sha or get_head_sha(root)
 
-    cl_dir = root / ".agents" / "cl" / cl_id
     cl_dir.mkdir(parents=True, exist_ok=True)
 
     metadata = CLMetadata(
-        cl_id=cl_id,
+        cl_id=resolved_cl_id,
         description=description,
         author=author,
         status="DRAFT",

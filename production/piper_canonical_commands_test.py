@@ -440,3 +440,93 @@ def test_doctor_fails_closed_when_fde_gateway_probe_fails(monkeypatch, tmp_path:
     assert rc_empty_search != 0
     assert "❌" in captured_empty.out
 
+
+def test_doctor_fails_closed_on_blindspots_and_prunes_expired_leases(monkeypatch, tmp_path: Path, capsys):
+    """cmd_doctor enforces timestamp skew, disk/git parity, kythe sha256, cl_id collision, and liveness/leases."""
+    import json
+    from types import SimpleNamespace
+
+    piper = _load_piper_module()
+    monkeypatch.setattr(piper, "heal_monorepo", lambda: SimpleNamespace(exit_code=0))
+    monkeypatch.setattr(piper, "_probe_fde_gateway", lambda: 0)
+    monkeypatch.setattr(piper, "_raw_root", tmp_path)
+
+    # Create timestamp skew + expired lease in tmp_path/.citc/active_session.json
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True)
+    sess_file = citc_dir / "active_session.json"
+    sess_file.write_text(
+        json.dumps({
+            "cl_id": "CL_20261214_deadbeef",
+            "cl_unlock_leases": {
+                "CL_20261214_deadbeef": {
+                    "cl_id": "CL_20261214_deadbeef",
+                    "minted_at": 1000,
+                    "ttl_sec": 60,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+
+    rc = piper.cmd_doctor(SimpleNamespace(prune_leases=True))
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert "TIMESTAMP_SKEW" in captured.out or "EXPIRED_CL_UNLOCK_LEASE" in captured.out
+    persisted = json.loads(sess_file.read_text(encoding="utf-8"))
+    assert persisted["cl_unlock_leases"] == {}
+
+
+def test_mint_cl_unlock_metadata_stamps_iso_timestamp_utc_and_prunes_expired(tmp_path: Path):
+    import json
+    from datetime import datetime
+
+    piper = _load_piper_module()
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True)
+    sess_file = citc_dir / "active_session.json"
+    sess_file.write_text(
+        json.dumps({
+            "cl_unlock_leases": {
+                "CL_20261208_old00001": {
+                    "cl_id": "CL_20261208_old00001",
+                    "minted_at": 1000,
+                    "ttl_sec": 1800,
+                }
+            }
+        }),
+        encoding="utf-8",
+    )
+    piper._mint_cl_unlock_metadata(tmp_path, cl_id="CL_20261214_new00001", justification="ROI:3h/0.2h")
+    saved = json.loads(sess_file.read_text(encoding="utf-8"))
+    assert "CL_20261208_old00001" not in saved["cl_unlock_leases"]
+    lease = saved["cl_unlock_leases"]["CL_20261214_new00001"]
+    assert "timestamp_utc" in lease
+    dt = datetime.fromisoformat(lease["timestamp_utc"])
+    assert dt.tzinfo is not None
+    assert "timestamp_utc" in saved
+
+
+def test_submit_rejects_duplicate_already_submitted_cl(monkeypatch, tmp_path: Path, capsys):
+    piper = _load_piper_module()
+    cl_id = "CL_20261214_dup00001"
+    stream = f"stream_{cl_id.lower()}"
+    ws_path = tmp_path / ".citc" / stream
+    ws_path.mkdir(parents=True)
+    args = _patch_submit_mocks(monkeypatch, piper, tmp_path, cl_id, stream, ws_path)
+    monkeypatch.setattr(
+        piper,
+        "get_cl",
+        lambda cid, repo_root=None: {
+            "cl_id": cid,
+            "status": "SUBMITTED",
+            "author": "alice@local",
+            "stream_name": stream,
+            "workspace_dir": str(ws_path),
+            "description": "ROI:4h/1h base: already submitted",
+        },
+    )
+    rc = piper._cmd_submit_locked(args, cl_id)
+    assert rc == 1
+    assert "CL_ID_COLLISION" in capsys.readouterr().err
+

@@ -10,8 +10,11 @@ and cross-reference index without probabilistic guessing. Provides instantaneous
 
 import ast
 from dataclasses import asdict, dataclass, field
+import hashlib
+import json
 import os
 from pathlib import Path
+import re
 from typing import Any, Dict, List, Optional, Set
 
 from base.cl import find_repo_root
@@ -348,7 +351,49 @@ def audit_graph_connectivity(
         "total_symbols": sum(len(v) for v in cg.symbols.values()),
         "total_calls": len(cg.calls),
         "total_imports": len(cg.imports),
+        "sha256": compute_graph_sha256(cg),
     }
+
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def compute_graph_sha256(cg: CodeGraph) -> str:
+    """Computes deterministic SHA-256 digest over sorted symbols, calls, and imports."""
+    payload = {
+        "symbols": sorted(
+            (s.file_path, s.line_number, s.kind, s.name)
+            for syms in cg.symbols.values()
+            for s in syms
+        ),
+        "calls": sorted(
+            (c.file_path, c.line_number, c.caller, c.callee)
+            for c in cg.calls
+        ),
+        "imports": sorted(
+            (imp.source_file, imp.line_number, imp.target_module)
+            for imp in cg.imports
+        ),
+    }
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def validate_kythe_report_hash(report: Dict[str, Any]) -> List[str]:
+    """Ensures any Kythe report containing total_imports/total_symbols includes a valid sha256 hash."""
+    if not isinstance(report, dict):
+        return ["KYTHE_HASH_MISSING: Kythe report is not a dict"]
+    has_counts = any(
+        k in report for k in ("total_imports", "total_symbols", "kythe_imports", "kythe_symbols")
+    )
+    if not has_counts:
+        return []
+    digest = str(report.get("sha256") or "").strip().lower()
+    if not _SHA256_HEX_RE.fullmatch(digest):
+        return [
+            "KYTHE_HASH_MISSING: Kythe total_imports/total_symbols report missing valid 64-hex sha256 hash"
+        ]
+    return []
 
 
 def select_incremental_targets(

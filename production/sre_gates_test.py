@@ -357,3 +357,37 @@ def test_presubmit_blocks_ds_store_artifact(tmp_path: Path):
     assert PRESUBMIT.CheckDSStoreArtifact(str(tmp_path)) == []
 
 
+def test_presubmit_blindspots_and_liveness_gate_catches_all_breaches(tmp_path: Path):
+    import json
+
+    assert PRESUBMIT.CheckBlindspotsAndLiveness(str(tmp_path)) == []
+
+    # 1. Timestamp skew + expired cl_unlock_leases
+    citc_dir = tmp_path / ".citc"
+    citc_dir.mkdir(parents=True, exist_ok=True)
+    (citc_dir / "active_session.json").write_text(
+        json.dumps({
+            "cl_id": "CL_20261214_deadbeef",
+            "cl_unlock_leases": {
+                "CL_20261214_deadbeef": {
+                    "cl_id": "CL_20261214_deadbeef",
+                    "minted_at": 1000,
+                    "ttl_sec": 60,
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    # 2. Missing/dead daemon in port_registry.json
+    prod_dir = tmp_path / "production"
+    prod_dir.mkdir(parents=True, exist_ok=True)
+    (prod_dir / "port_registry.json").write_text(
+        json.dumps({"ports": {}, "daemons": {"com.fde.dead": {"required": True, "pid": 99999999}}}),
+        encoding="utf-8",
+    )
+    errs = PRESUBMIT.CheckBlindspotsAndLiveness(str(tmp_path))
+    assert any("TIMESTAMP_SKEW" in e for e in errs)
+    assert any("EXPIRED_CL_UNLOCK_LEASE" in e for e in errs)
+    assert any("DAEMON_LIVENESS_FAIL" in e for e in errs)
+
+

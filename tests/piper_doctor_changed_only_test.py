@@ -26,8 +26,16 @@ def _load_piper_module():
 
 
 def test_piper_doctor_changed_only_uses_kythe_and_runs_fast(tmp_path: Path) -> None:
+    import subprocess as _real_subprocess
+
     piper_mod = _load_piper_module()
     args = SimpleNamespace(changed_only=True, json=True)
+    orig_run = _real_subprocess.run
+
+    def _selective_run(cmd, *a, **kw):
+        if any("pytest" in str(part) for part in cmd):
+            return SimpleNamespace(returncode=0, stdout="1 passed\n", stderr="")
+        return orig_run(cmd, *a, **kw)
 
     with (
         patch.object(piper_mod, "_get_changed_files", return_value=["production/gate_runner.py"]),
@@ -43,7 +51,7 @@ def test_piper_doctor_changed_only_uses_kythe_and_runs_fast(tmp_path: Path) -> N
         patch.object(
             piper_mod.subprocess,
             "run",
-            return_value=SimpleNamespace(returncode=0, stdout="1 passed\n", stderr=""),
+            side_effect=_selective_run,
         ) as mock_run,
         patch.object(piper_mod, "_probe_fde_gateway", return_value=0),
     ):
