@@ -1,0 +1,25 @@
+{
+  "author": "unknown@local",
+  "author_type": "HUMAN",
+  "cl_id": "CL_CORRUPT",
+  "exit_code": 2,
+  "gate_integrity_sha256": "",
+  "gate_integrity_verified": false,
+  "overall_decision": "ERROR",
+  "results": [
+    {
+      "details": "CL bundle source does not exist: /non/existent/bundle/path.json",
+      "duration_ms": 0.0,
+      "exit_code": 2,
+      "gate_name": "bundle_loader",
+      "metadata": {},
+      "sre_stage": "Presubmit Initialization",
+      "status": "ERROR"
+    }
+  ],
+  "stage": "TEST",
+  "summary": {
+    "error": "CL bundle source does not exist: /non/existent/bundle/path.json"
+  },
+  "timestamp_utc": "2026-12-14T12:14:11.741595+00:00"
+}

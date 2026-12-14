@@ -35,7 +35,12 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from production.artifact_gates import emit_gate_receipt, scrub_pii, single_writer_lock
+from production.artifact_gates import (
+    emit_gate_receipt,
+    quarantine_artifact,
+    scrub_pii,
+    single_writer_lock,
+)
 
 
 # Canonical gate files monitored for tampering
@@ -112,6 +117,8 @@ def _write_gate_receipt(repo_root: Path, summary_payload: Dict[str, Any], exit_c
     scrubbed = _scrub_receipt_value(summary_payload)
     with single_writer_lock(citc_dir / "gate_runner.lock"):
         summary_path.parent.mkdir(parents=True, exist_ok=True)
+        if exit_code != 0 and (summary_path.exists() or os.path.islink(summary_path)):
+            quarantine_artifact(summary_path, Path(repo_root) / ".quarantine")
         summary_path.write_text(json.dumps(scrubbed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         return emit_gate_receipt(summary_path, exit_code, citc_dir / "gate_runner_receipt.json")
 

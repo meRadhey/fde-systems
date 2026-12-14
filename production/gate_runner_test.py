@@ -924,3 +924,31 @@ class TestFourWiredGatesAndAutoHeal(unittest.TestCase):
                     run_presubmit_pipeline(
                         cl_bundle_source=bad_bundle, cl_id="CL_LOCK", skip_unit_tests=True, repo_root=tmp_root,
                     )
+
+    def test_gate_runner_quarantines_failed_summary_on_nonzero_exit(self) -> None:
+        from production.gate_runner import _write_gate_receipt
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            bad_bundle = tmp_root / "missing_bundle.json"
+            q_dir = tmp_root / ".quarantine"
+
+            first = run_presubmit_pipeline(
+                cl_bundle_source=bad_bundle, cl_id="CL_FAIL_1", skip_unit_tests=True, repo_root=tmp_root,
+            )
+            self.assertEqual(first.exit_code, 2)
+            self.assertFalse(q_dir.exists())
+
+            second = run_presubmit_pipeline(
+                cl_bundle_source=bad_bundle, cl_id="CL_FAIL_2", skip_unit_tests=True, repo_root=tmp_root,
+            )
+            self.assertEqual(second.exit_code, 2)
+            quarantined = list(q_dir.glob("*_gate_runner_summary.json"))
+            self.assertEqual(len(quarantined), 1)
+            self.assertEqual(json.loads(quarantined[0].read_text(encoding="utf-8"))["cl_id"], "CL_FAIL_1")
+
+            summary_path = tmp_root / ".citc" / "gate_runner_summary.json"
+            self.assertEqual(json.loads(summary_path.read_text(encoding="utf-8"))["cl_id"], "CL_FAIL_2")
+
+            _write_gate_receipt(tmp_root, {"cl_id": "CL_OK"}, 0)
+            self.assertEqual(len(list(q_dir.glob("*_gate_runner_summary.json"))), 1)
