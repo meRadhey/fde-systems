@@ -813,6 +813,34 @@ def CheckDeterministicServiceContract(workspace_root: str) -> List[str]:
                             errors.append(f"CheckDeterministicServiceContract: Tautological constant equality assert in {rel}:{node.lineno}.")
             except SyntaxError:
                 pass
+        if rel != "PRESUBMIT.py":
+            try:
+                c_tree = ast.parse(p.read_text(encoding="utf-8", errors="ignore"), filename=rel)
+                for node in ast.walk(c_tree):
+                    if isinstance(node, ast.ExceptHandler) and len(node.body) == 1:
+                        stmt = node.body[0]
+                        if isinstance(stmt, ast.Continue) or (
+                            isinstance(stmt, ast.Return)
+                            and (stmt.value is None or (isinstance(stmt.value, ast.Constant) and stmt.value.value is None))
+                        ):
+                            errors.append(
+                                f"CheckDeterministicServiceContract: Silent except ({type(stmt).__name__.lower()}) in changed file {rel}:{node.lineno}."
+                            )
+            except SyntaxError:
+                pass
+            diff_res = subprocess.run(
+                ["git", "diff", "-U0", "HEAD", "--", rel],
+                cwd=root,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            for line in diff_res.stdout.splitlines():
+                if line.startswith("+") and not line.startswith("+++"):
+                    if re.search(r"\b(TODO|FIXME|NotImplementedError)\b", line):
+                        errors.append(
+                            f"CheckDeterministicServiceContract: Stub/TODO/NotImplementedError added in {rel}: {line[1:].strip()[:80]}"
+                        )
 
     # (c) & (d) Service change parity + Monarchy CL + progressive_rollout.py check
     svc_changed = [f for f in changed_files if f.startswith("services/") and f.endswith(".py") and "test" not in Path(f).name]
