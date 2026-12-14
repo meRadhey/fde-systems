@@ -64,6 +64,29 @@ class CanonicalOrder(BaseModel):
     bank_account: str = "PayZapp"
     carrier: Optional[str] = None
 
+
+def persist_canonical_order_to_ssot(
+    order_id: str,
+    raw_text: str,
+    store: Optional[Any],
+    normalized_text: Optional[str] = None,
+    sender: str = "Operator",
+    time_str: str = "",
+) -> Tuple[Optional[WhatsAppOrderRecord], CanonicalOrder]:
+    """Validates raw_text via CanonicalOrder (extra='forbid') and persists to SQLite SSOT."""
+    canonical = WhatsAppNormalizer.canonicalize(raw_text, sender=sender, store=store)
+    norm_txt = normalized_text if normalized_text is not None else WhatsAppNormalizer.normalize(raw_text, sender=sender, store=store)
+    order_rec = WhatsAppNormalizer.to_order_record(
+        order_id=order_id,
+        raw_text=raw_text,
+        normalized_text=norm_txt,
+        sender=sender,
+        time_str=time_str,
+    )
+    if store and order_rec:
+        store.save_order(order_rec)
+    return order_rec, canonical
+
 logger = logging.getLogger("vqlake_whatsapp_daemon")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -1530,16 +1553,15 @@ def poll_and_dispatch(
                     reason_suffix = f" ({credit_conf.rejection_reason})" if credit_conf and credit_conf.rejection_reason else ""
                     formatted_order += f"\nPayment Note: UPI {slip.upi_app} (UTR: {masked_utr_val}) · Settlement pending{reason_suffix}"
 
-        # Persist to SQLite SSOT (status: INGESTED)
-        order_rec = WhatsAppNormalizer.to_order_record(
+        # Persist to SQLite SSOT (status: INGESTED) via strict CanonicalOrder gate
+        order_rec, _canonical_receipt = persist_canonical_order_to_ssot(
             order_id=msg_hash[:16],
             raw_text=raw_text,
             normalized_text=formatted_order,
+            store=store,
             sender=sender_str,
             time_str=time_str,
         )
-        if store and order_rec:
-            store.save_order(order_rec)
 
         if dry_run:
             logger.info("[DRY-RUN] Would post to Slack.")

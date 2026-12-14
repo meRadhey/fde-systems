@@ -1,0 +1,12 @@
+{
+  "blocking_violations": [
+    "Eval dataset error: File not found: /nonexistent/evals.json"
+  ],
+  "cl_id": "CL_20261127_PIPER",
+  "decision": "INVALID_INPUT",
+  "exit_code": 2,
+  "gates": {},
+  "passed": false,
+  "service": "production",
+  "timestamp_utc": "2026-12-14T13:05:51.359465+00:00"
+}

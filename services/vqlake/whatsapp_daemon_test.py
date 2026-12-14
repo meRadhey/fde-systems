@@ -798,4 +798,33 @@ class TestCanonicalOrderIngressGate(unittest.TestCase):
         self.assertEqual(receipt.payment_mode, "Prepaid")
         self.assertEqual(receipt.carrier, "Shipmozo")
 
+    def test_persist_canonical_order_to_ssot_writes_sqlite(self) -> None:
+        from services.vqlake.ssot_store import SSOTStore
+        from services.vqlake.whatsapp_daemon import persist_canonical_order_to_ssot
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            store = SSOTStore(Path(tmpdir) / "test_ssot.db")
+            raw = (
+                "Abdulla\n9373892042\nabdulla14110@gmail.com\n"
+                "A & block:, D-1, AKURDI INDUSTRIAL ESTATE, Maharashtra 411019.\n"
+                "Troikka 50 x 350 =17500 + 1500(previous pending)\n"
+                "Courier charge 500\n"
+                "19.500/- BALANCE\n"
+                "Sending 30 pcs\nTRACKON Prepaid\nYour order is confirmed"
+            )
+            order_rec, canonical = persist_canonical_order_to_ssot(
+                order_id="ord_canonical_01",
+                raw_text=raw,
+                store=store,
+                sender="Operator",
+                time_str="18:30",
+            )
+            self.assertIsNotNone(order_rec)
+            self.assertEqual(canonical.total_amount, 19500)
+            saved = store.get_order("ord_canonical_01")
+            self.assertIsNotNone(saved)
+            self.assertEqual(saved.customer_name, "Abdulla")
+            self.assertEqual(saved.phone, "9373892042")
+
+
 
