@@ -13,6 +13,8 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from production.artifact_gates import check_broken_symlinks, check_zero_byte_artifacts
+
 PRESUBMIT_VERSION = "2.1.0"
 
 
@@ -900,6 +902,45 @@ def CheckDSStoreArtifact(workspace_root: str) -> List[str]:
     return errors
 
 
+_ARTIFACT_EXCLUDED_DIRS = frozenset({".git", ".citc", ".quarantine", "node_modules"})
+
+
+def CheckArtifactAndSymlinkGate(root_dir: str = ".") -> List[str]:
+    """Fail-closed gate checking broken symlinks and 0-byte tracked/changed artifacts."""
+    root = Path(root_dir)
+    issues: List[str] = []
+    for issue in check_broken_symlinks(root):
+        if issue.startswith("BROKEN_SYMLINK: "):
+            cand = Path(issue[len("BROKEN_SYMLINK: "):])
+            try:
+                rel_parts = cand.relative_to(root).parts
+            except ValueError:
+                rel_parts = cand.parts
+            if any(p in _ARTIFACT_EXCLUDED_DIRS for p in rel_parts):
+                continue
+        issues.append(f"PRESUBMIT_BLOCKED [{issue}]")
+
+    ls_res = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        cwd=str(root), capture_output=True, text=True, check=False,
+    )
+    if ls_res.returncode == 0:
+        rels = [Path(r.strip()) for r in ls_res.stdout.splitlines() if r.strip()]
+        target_paths = [
+            root / rp for rp in rels
+            if not any(p in _ARTIFACT_EXCLUDED_DIRS for p in rp.parts) and not (root / rp).is_symlink()
+        ]
+    else:
+        target_paths = [
+            Path(dp) / fn
+            for dp, dns, fns in os.walk(root, followlinks=False)
+            if not dns.__setitem__(slice(None), sorted(d for d in dns if d not in _ARTIFACT_EXCLUDED_DIRS))
+            for fn in sorted(fns)
+            if not (Path(dp) / fn).is_symlink()
+        ]
+    return issues + [f"PRESUBMIT_BLOCKED [{z}]" for z in check_zero_byte_artifacts(target_paths)]
+
+
 def CheckPIIAndSecretGate(
     workspace_root: str,
     *,
@@ -1233,6 +1274,9 @@ def _run_presubmit_gates(workspace_root, changed_files: Optional[List[str]] = No
 
     print("[PRESUBMIT] Running Permanent .DS_Store Artifact Blocker Gate...")
     errors.extend(CheckDSStoreArtifact(workspace_root))
+
+    print("[PRESUBMIT] Running Artifact & Symlink Integrity Gate...")
+    errors.extend(CheckArtifactAndSymlinkGate(workspace_root))
 
     print("[PRESUBMIT] Running Permanent PII & Secret Blocker Gate...")
     errors.extend(CheckPIIAndSecretGate(workspace_root))

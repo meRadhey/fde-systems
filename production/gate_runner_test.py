@@ -896,3 +896,31 @@ class TestFourWiredGatesAndAutoHeal(unittest.TestCase):
                 mock_popen.assert_called_once()
                 cmd = mock_popen.call_args[0][0]
                 self.assertTrue(any("headless_healer" in str(p) for p in cmd))
+
+    def test_gate_runner_emits_scrubbed_receipt_under_lock(self) -> None:
+        import hashlib
+        from production.artifact_gates import single_writer_lock
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            secret = "xoxb-" + "1234567890-abcdef"
+            bad_bundle = tmp_root / f"missing_{secret}.json"
+            report = run_presubmit_pipeline(
+                cl_bundle_source=bad_bundle, cl_id="CL_RECEIPT_TEST", skip_unit_tests=True, repo_root=tmp_root,
+            )
+            self.assertEqual(report.exit_code, 2)
+            self.assertNotIn(secret, str(report.summary.get("error", "")))
+            self.assertIn("[REDACTED]", str(report.summary.get("error", "")))
+
+            receipt_path = tmp_root / ".citc" / "gate_runner_receipt.json"
+            summary_path = tmp_root / ".citc" / "gate_runner_summary.json"
+            receipt_data = json.loads(receipt_path.read_text(encoding="utf-8"))
+            self.assertEqual(receipt_data["exit_code"], 2)
+            self.assertEqual(receipt_data["hash"], hashlib.sha256(summary_path.read_bytes()).hexdigest())
+            self.assertNotIn(secret, summary_path.read_text(encoding="utf-8"))
+
+            with single_writer_lock(tmp_root / ".citc" / "gate_runner.lock"):
+                with self.assertRaises(BlockingIOError):
+                    run_presubmit_pipeline(
+                        cl_bundle_source=bad_bundle, cl_id="CL_LOCK", skip_unit_tests=True, repo_root=tmp_root,
+                    )

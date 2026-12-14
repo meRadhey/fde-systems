@@ -128,3 +128,23 @@ def test_scrub_pii_redacts_secrets_and_preserves_safe_text() -> None:
     assert cleaned.count("[REDACTED]") == 8
     assert "status=OK" in cleaned
     assert scrub_pii("clean log line code=200") == "clean log line code=200"
+
+
+def test_presubmit_check_artifact_and_symlink_gate(tmp_path: Path) -> None:
+    import PRESUBMIT
+
+    (tmp_path / "good.py").write_text("x = 1\n", encoding="utf-8")
+    for excluded in (".git", ".citc", ".quarantine", "node_modules"):
+        d = tmp_path / excluded
+        d.mkdir()
+        (d / "dead_link").symlink_to(tmp_path / f"missing_{excluded}")
+
+    assert PRESUBMIT.CheckArtifactAndSymlinkGate(str(tmp_path)) == []
+
+    (tmp_path / "empty.json").write_text("", encoding="utf-8")
+    (tmp_path / "dead_root_link").symlink_to(tmp_path / "missing_target")
+    issues = PRESUBMIT.CheckArtifactAndSymlinkGate(str(tmp_path))
+    assert len(issues) == 2
+    assert any("dead_root_link" in msg for msg in issues)
+    assert any("empty.json" in msg for msg in issues)
+

@@ -35,6 +35,8 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+from production.artifact_gates import emit_gate_receipt, scrub_pii, single_writer_lock
+
 
 # Canonical gate files monitored for tampering
 GATE_FILE_PATTERNS = [
@@ -90,6 +92,28 @@ class PresubmitReport:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+def _scrub_receipt_value(value: Any, key: Optional[str] = None) -> Any:
+    if isinstance(value, str):
+        if key in {"timestamp_utc", "gate_integrity_sha256", "hash", "cl_id"}:
+            return value
+        return scrub_pii(value)
+    if isinstance(value, list):
+        return [_scrub_receipt_value(item, key=key) for item in value]
+    if isinstance(value, dict):
+        return {k: _scrub_receipt_value(v, key=k) for k, v in value.items()}
+    return value
+
+
+def _write_gate_receipt(repo_root: Path, summary_payload: Dict[str, Any], exit_code: int) -> Dict[str, Any]:
+    citc_dir = repo_root / ".citc"
+    summary_path = citc_dir / "gate_runner_summary.json"
+    scrubbed = _scrub_receipt_value(summary_payload)
+    with single_writer_lock(citc_dir / "gate_runner.lock"):
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(scrubbed, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        return emit_gate_receipt(summary_path, exit_code, citc_dir / "gate_runner_receipt.json")
 
 
 def find_repo_root(start_path: Optional[str | Path] = None) -> Path:
@@ -1499,7 +1523,8 @@ def run_presubmit_pipeline(
     author_type = bundle.get("author_type", "HUMAN").upper()
 
     if load_err:
-        return PresubmitReport(
+        safe_err = scrub_pii(load_err)
+        err_report = PresubmitReport(
             cl_id=target_cl_id,
             gate_integrity_sha256="",
             gate_integrity_verified=False,
@@ -1512,15 +1537,17 @@ def run_presubmit_pipeline(
                     exit_code=2,
                     status="ERROR",
                     duration_ms=0.0,
-                    details=load_err,
+                    details=safe_err,
                 )
             ],
             timestamp_utc=ts_now.isoformat(),
             author=author,
             author_type=author_type,
             stage=stage,
-            summary={"error": load_err},
+            summary={"error": safe_err},
         )
+        _write_gate_receipt(root, err_report.to_dict(), err_report.exit_code)
+        return err_report
 
     all_results: List[GateResult] = []
 
@@ -1627,7 +1654,7 @@ def run_presubmit_pipeline(
     skipped_count = sum(1 for r in all_results if r.status == "SKIPPED")
     failed_count = sum(1 for r in all_results if r.exit_code != 0)
 
-    return PresubmitReport(
+    report = PresubmitReport(
         cl_id=target_cl_id,
         gate_integrity_sha256=master_hash,
         gate_integrity_verified=integrity_ok,
@@ -1646,6 +1673,8 @@ def run_presubmit_pipeline(
             "integrity_verified": integrity_ok,
         },
     )
+    _write_gate_receipt(root, report.to_dict(), report.exit_code)
+    return report
 
 
 def format_text_report(report: PresubmitReport) -> str:
@@ -1668,10 +1697,10 @@ def format_text_report(report: PresubmitReport) -> str:
     for idx, r in enumerate(report.results):
         r_icon = "🟢" if r.exit_code == 0 else "❌" if r.exit_code == 1 else "⚠️"
         lines.append(f"    {r_icon} [{r.status:<7}] {r.sre_stage} ({r.duration_ms:.1f}ms)")
-        lines.append(f"             • {r.details}")
+        lines.append(f"             • {scrub_pii(r.details)}")
         if r.exit_code != 0 and isinstance(r.metadata, dict):
             for v in (r.metadata.get("violations") or [])[:5]:
-                lines.append(f"               - {v}")
+                lines.append(f"               - {scrub_pii(str(v))}")
 
     lines.append("================================================================================")
     return "\n".join(lines)
@@ -2365,7 +2394,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         emergency_p0_incident=args.emergency_p0_incident,
     )
 
+    root = Path(args.repo_root).resolve() if args.repo_root else find_repo_root()
     out_dict = asdict(verdict)
+    _write_gate_receipt(root, out_dict, verdict.exit_code)
     if args.json:
         print(json.dumps(out_dict, indent=2))
     else:
@@ -2380,7 +2411,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if verdict.blocking_violations:
             print("  • Blocking Invariants:")
             for v in verdict.blocking_violations:
-                print(f"     - {v}")
+                print(f"     - {scrub_pii(str(v))}")
 
     should_alert = (
         args.alert_on_failure
