@@ -44,6 +44,150 @@ _BOSS_LEAN_DENY_REASON = (
     "BOSS_LEAN_INVARIANT: Boss cannot write/edit code directly; "
     "dispatch builder via invoke_subagent."
 )
+_RG_VALUE_FLAGS = frozenset({
+    "-e", "--regexp", "-f", "--file", "-g", "--glob", "-t", "--type",
+    "-T", "--type-not", "-m", "--max-count", "-A", "--after-context",
+    "-B", "--before-context", "-C", "--context", "-j", "--threads",
+    "--max-depth", "--sort", "--sortr", "--color", "--colors",
+})
+_SUBMIT_TOOL_NAMES = frozenset({"submit", "done", "cl_submit", "piper_submit", "mark_done"})
+_DONE_STATUSES = frozenset({"DONE", "SUBMITTED", "COMPLETED"})
+_SUBMIT_STATUS_RE = re.compile(
+    r'"(?:status|overall_status)"\s*:\s*"(?:DONE|SUBMITTED|COMPLETED)"',
+    re.IGNORECASE,
+)
+
+
+def _log_guard_error(repo_root: Path | None, err: Exception) -> None:
+    """Append guard runtime errors to .citc/pre_tool_guard_errors.jsonl without raising."""
+    try:
+        err_log = (repo_root or Path.cwd()) / ".citc" / "pre_tool_guard_errors.jsonl"
+        err_log.parent.mkdir(parents=True, exist_ok=True)
+        with err_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"error": str(err)}) + "\n")
+    except OSError:
+        return
+
+
+def _strip_dot_slash(path_str: str) -> str:
+    """Strip leading './' segments without corrupting dotfiles like '.agents'."""
+    norm = path_str.replace("\\", "/").strip()
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _normalize_rel_path(
+    raw_path: Path | str,
+    repo_root: Path,
+    worktree_root: Path | None = None,
+) -> str:
+    """Normalize a file path relative to worktree_root or repo_root (stripping .citc/stream_*)."""
+    raw_str = str(raw_path or "").strip()
+    if not raw_str:
+        return ""
+    p = Path(os.path.expanduser(raw_str))
+    if p.is_absolute():
+        resolved = p.resolve()
+        for base in ([worktree_root, repo_root] if worktree_root is not None else [repo_root]):
+            try:
+                rel = resolved.relative_to(base.resolve())
+                parts = rel.parts
+                if len(parts) >= 3 and parts[0] == ".citc" and parts[1].startswith("stream_"):
+                    return Path(*parts[2:]).as_posix()
+                return rel.as_posix()
+            except ValueError:
+                continue
+        parts = resolved.parts
+        for idx in range(len(parts) - 2):
+            if parts[idx] == ".citc" and parts[idx + 1].startswith("stream_"):
+                return Path(*parts[idx + 2 :]).as_posix()
+        return resolved.as_posix()
+    norm = _strip_dot_slash(p.as_posix())
+    parts = Path(norm).parts
+    if len(parts) >= 3 and parts[0] == ".citc" and parts[1].startswith("stream_"):
+        return Path(*parts[2:]).as_posix()
+    return norm
+
+
+def _iter_active_session_paths(repo_root: Path, worktree_root: Path | None = None) -> list[Path]:
+    """Return candidate .citc/active_session.json paths in priority order."""
+    candidates: list[Path] = []
+    if worktree_root is not None:
+        candidates.append(worktree_root / ".citc" / "active_session.json")
+    candidates.append(repo_root / ".citc" / "active_session.json")
+    if repo_root.parent.name == ".citc":
+        candidates.append(repo_root.parent.parent / ".citc" / "active_session.json")
+    return candidates
+
+
+def _session_flag_enabled(
+    repo_root: Path,
+    key: str,
+    worktree_root: Path | None = None,
+) -> bool:
+    """Return True if key is truthy in .citc/active_session.json."""
+    for sess_path in _iter_active_session_paths(repo_root, worktree_root):
+        if not sess_path.is_file():
+            continue
+        try:
+            sess = json.loads(sess_path.read_text(encoding="utf-8"))
+            if isinstance(sess, dict) and key in sess:
+                return bool(sess.get(key))
+        except Exception as err:
+            _log_guard_error(repo_root, err)
+    return False
+
+
+def _resolve_active_cl_id(repo_root: Path, worktree_root: Path | None = None) -> str | None:
+    """Resolve active CL ID from env, worktree name, or .citc/active_session.json."""
+    env_cl = os.environ.get("FDE_CL_ID", "").strip()
+    if env_cl:
+        return env_cl
+    if worktree_root is not None and worktree_root.name.startswith("stream_cl_"):
+        return "CL_" + worktree_root.name[len("stream_cl_") :]
+    for sess_path in _iter_active_session_paths(repo_root, worktree_root):
+        if not sess_path.is_file():
+            continue
+        try:
+            sess = json.loads(sess_path.read_text(encoding="utf-8"))
+            if isinstance(sess, dict) and sess.get("cl_id"):
+                return str(sess["cl_id"]).strip()
+        except Exception as err:
+            _log_guard_error(repo_root, err)
+    return None
+
+
+def _infer_worktree_from_cwd(repo_root: Path) -> Path | None:
+    """Return active .citc/stream_* Path if cwd resides inside repo_root's CitC worktree."""
+    try:
+        cwd_res = Path.cwd().resolve()
+        repo_res = repo_root.resolve()
+        rel = cwd_res.relative_to(repo_res)
+    except (OSError, ValueError):
+        if repo_root.parent.name == ".citc" and repo_root.name.startswith("stream_"):
+            return repo_root
+        return None
+    parts = rel.parts
+    if len(parts) >= 2 and parts[0] == ".citc" and parts[1].startswith("stream_"):
+        return repo_res / parts[0] / parts[1]
+    if repo_root.parent.name == ".citc" and repo_root.name.startswith("stream_"):
+        return repo_root
+    return None
+
+
+def _extract_submit_cl_id(cmd_str: str) -> str | None:
+    """Extract CL ID argument from a `piper submit <CL_ID>` shell command if present."""
+    tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+    for statement in _split_tokens(tokens, {";", "&&", "||", "&"}):
+        for stage in _split_tokens(statement, {"|"}):
+            cmd_name, cmd_args = _extract_cmd_and_args(stage)
+            if cmd_name == "piper" and "submit" in cmd_args:
+                idx = cmd_args.index("submit")
+                for arg in cmd_args[idx + 1 :]:
+                    if not arg.startswith("-"):
+                        return arg
+    return None
 
 
 def _is_worker_role() -> bool:
@@ -416,6 +560,335 @@ def _has_budget_exhausted(repo_root: Path) -> tuple[bool, float | None]:
     return False, None
 
 
+def rg_proof(
+    target_path: Path | str,
+    repo_root: Path,
+    worktree_root: Path | None = None,
+    symbol: str | None = None,
+    require: bool = False,
+) -> tuple[bool, str]:
+    """Verify target path/symbol was checked via rg/grep_search before write_file/edit_file.
+
+    Fail-closed when explicitly required (require=True, FDE_REQUIRE_RG_PROOF=1,
+    active_session.json require_rg_proof) or when .citc/rg_proofs.jsonl is active.
+    """
+    rel_str = _normalize_rel_path(target_path, repo_root, worktree_root)
+    sym_str = str(symbol or "").strip()
+    explicit_required = (
+        require
+        or os.environ.get("FDE_REQUIRE_RG_PROOF") == "1"
+        or _session_flag_enabled(repo_root, "require_rg_proof", worktree_root)
+    )
+    receipt_candidates = [repo_root / ".citc" / "rg_proofs.jsonl"]
+    if worktree_root is not None:
+        receipt_candidates.append(worktree_root / ".citc" / "rg_proofs.jsonl")
+    active_files = [p for p in receipt_candidates if p.is_file()]
+
+    if not explicit_required and not active_files:
+        return True, "rg_proof not explicitly required"
+    if not active_files:
+        label = rel_str or sym_str or "target"
+        return False, (
+            f"RG_PROOF_MISSING: Missing .citc/rg_proofs.jsonl proof for '{label}'; "
+            f"run rg -n on target path/symbol before write_file/edit_file."
+        )
+
+    for proof_file in active_files:
+        try:
+            lines = proof_file.read_text(encoding="utf-8", errors="ignore").splitlines()
+        except OSError as err:
+            _log_guard_error(repo_root, err)
+            continue
+        for raw_line in lines:
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(rec, dict):
+                continue
+            rc = rec.get("exit_code")
+            if rc is not None and (type(rc) is not int or rc != 0):
+                continue
+
+            rec_target = _normalize_rel_path(
+                rec.get("target_file") or rec.get("path") or "",
+                repo_root,
+                worktree_root,
+            )
+            rec_files = [
+                _normalize_rel_path(f, repo_root, worktree_root)
+                for f in (rec.get("files") or rec.get("matched_files") or [])
+                if isinstance(f, str) and f.strip()
+            ]
+            rec_search_path = _normalize_rel_path(
+                rec.get("search_path") or "",
+                repo_root,
+                worktree_root,
+            )
+            if rel_str:
+                path_ok = (
+                    (rec_target == rel_str)
+                    or (rel_str in rec_files)
+                    or (
+                        bool(rec_search_path)
+                        and rec_search_path != "."
+                        and (
+                            rel_str == rec_search_path
+                            or rel_str.startswith(rec_search_path.rstrip("/") + "/")
+                        )
+                    )
+                )
+            else:
+                path_ok = True
+
+            if sym_str:
+                rec_sym = str(
+                    rec.get("symbol") or rec.get("pattern") or rec.get("query") or ""
+                ).strip()
+                rec_syms = [
+                    str(s).strip()
+                    for s in (rec.get("symbols") or [])
+                    if isinstance(s, str)
+                ]
+                sym_ok = (rec_sym == sym_str) or (sym_str in rec_syms)
+            else:
+                sym_ok = True
+
+            if path_ok and sym_ok:
+                return True, f"rg_proof verified for '{rel_str or sym_str}'"
+
+    if sym_str:
+        return False, (
+            f"RG_PROOF_MISSING: Missing rg_proof for '{rel_str}' and symbol '{sym_str}' "
+            f"in .citc/rg_proofs.jsonl; run rg -n '{sym_str}' '{rel_str}' before write_file/edit_file."
+        )
+    return False, (
+        f"RG_PROOF_MISSING: Missing rg_proof for '{rel_str}' in .citc/rg_proofs.jsonl; "
+        f"run rg -n on '{rel_str}' before write_file/edit_file."
+    )
+
+
+def _record_rg_proof(
+    repo_root: Path,
+    target_paths: list[str],
+    symbol: str = "",
+    worktree_root: Path | None = None,
+    search_path: str = "",
+) -> None:
+    """Append rg/grep_search proof entries when rg_proof tracking is active or required."""
+    from datetime import datetime, timezone
+
+    active_or_required = (
+        os.environ.get("FDE_REQUIRE_RG_PROOF") == "1"
+        or _session_flag_enabled(repo_root, "require_rg_proof", worktree_root)
+        or (repo_root / ".citc" / "rg_proofs.jsonl").is_file()
+        or (worktree_root is not None and (worktree_root / ".citc" / "rg_proofs.jsonl").is_file())
+    )
+    if not active_or_required:
+        return
+
+    norm_targets: list[str] = []
+    inferred_wt = worktree_root
+    for raw in target_paths:
+        if not raw:
+            continue
+        raw_path = Path(os.path.expanduser(raw))
+        if inferred_wt is None and raw_path.is_absolute():
+            parts = raw_path.resolve().parts
+            for idx in range(len(parts) - 2):
+                if parts[idx] == ".citc" and parts[idx + 1].startswith("stream_"):
+                    inferred_wt = Path(*parts[: idx + 2])
+                    break
+        norm = _normalize_rel_path(raw, repo_root, inferred_wt)
+        if norm and not norm.startswith(".citc/"):
+            norm_targets.append(norm)
+
+    norm_search = _normalize_rel_path(search_path, repo_root, inferred_wt) if search_path else ""
+    if not norm_targets and not norm_search and not symbol:
+        return
+
+    dest_files = [repo_root / ".citc" / "rg_proofs.jsonl"]
+    if inferred_wt is not None:
+        dest_files.append(inferred_wt / ".citc" / "rg_proofs.jsonl")
+
+    entries = norm_targets or [""]
+    ts = datetime.now(timezone.utc).isoformat()
+    for dest in dest_files:
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("a", encoding="utf-8") as fh:
+                for tgt in entries:
+                    rec: dict[str, object] = {
+                        "ts": ts,
+                        "tool": "rg",
+                        "exit_code": 0,
+                    }
+                    if tgt:
+                        rec["target_file"] = tgt
+                    if norm_search:
+                        rec["search_path"] = norm_search
+                    if symbol:
+                        rec["symbol"] = symbol
+                    fh.write(json.dumps(rec) + "\n")
+        except OSError as err:
+            _log_guard_error(repo_root, err)
+
+
+def _maybe_record_rg_proof_from_command(cmd_str: str, repo_root: Path) -> None:
+    """Extract rg invocations from run_command and record rg_proof entries when active."""
+    tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+    for statement in _split_tokens(tokens, {";", "&&", "||", "&"}):
+        for stage in _split_tokens(statement, {"|"}):
+            cmd_name, cmd_args = _extract_cmd_and_args(stage)
+            if cmd_name != "rg":
+                continue
+            pattern = ""
+            positionals: list[str] = []
+            idx = 0
+            after_double_dash = False
+            while idx < len(cmd_args):
+                arg = cmd_args[idx]
+                if not after_double_dash and arg == "--":
+                    after_double_dash = True
+                    idx += 1
+                    continue
+                if not after_double_dash and arg in _RG_VALUE_FLAGS:
+                    if arg in {"-e", "--regexp"} and idx + 1 < len(cmd_args) and not pattern:
+                        pattern = cmd_args[idx + 1]
+                    idx += 2
+                    continue
+                if not after_double_dash and arg.startswith("-"):
+                    idx += 1
+                    continue
+                positionals.append(arg)
+                idx += 1
+            if not pattern and positionals:
+                pattern = positionals[0]
+                paths = positionals[1:]
+            else:
+                paths = positionals
+            _record_rg_proof(
+                repo_root,
+                paths,
+                symbol=pattern,
+                worktree_root=_infer_worktree_from_cwd(repo_root),
+            )
+
+
+def _validate_pytest_receipt_record(rec: object, cl_id: str | None = None) -> tuple[bool, str]:
+    """Validate a single parsed pytest receipt record; fail-closed on non-zero/invalid."""
+    if not isinstance(rec, dict):
+        return False, "PYTEST_EXIT_0_REQUIRED: pytest receipt must be a JSON object."
+    rc = rec["exit_code"] if "exit_code" in rec else rec.get("returncode")
+    if type(rc) is not int or rc != 0:
+        return False, f"PYTEST_EXIT_0_REQUIRED: pytest receipt exit_code={rc!r} != 0."
+    if "passed" in rec and rec["passed"] is not True:
+        return False, f"PYTEST_EXIT_0_REQUIRED: pytest receipt passed={rec['passed']!r} != True."
+    status = str(rec.get("status", "")).strip().upper()
+    if status in {"FAIL", "FAILED", "ERROR", "BLOCKED"}:
+        return False, f"PYTEST_EXIT_0_REQUIRED: pytest receipt status={status!r}."
+    for fail_key in ("failed", "tests_failed"):
+        fail_val = rec.get(fail_key)
+        if type(fail_val) is int and fail_val > 0:
+            return False, f"PYTEST_EXIT_0_REQUIRED: pytest receipt {fail_key}={fail_val} > 0."
+    rec_cl = str(rec.get("cl_id") or "").strip()
+    if cl_id and rec_cl and rec_cl != cl_id:
+        return False, f"PYTEST_EXIT_0_REQUIRED: pytest receipt cl_id={rec_cl!r} != {cl_id!r}."
+    return True, "pytest_exit_0 verified (exit_code=0)"
+
+
+def pytest_exit_0(
+    repo_root: Path,
+    worktree_root: Path | None = None,
+    cl_id: str | None = None,
+) -> tuple[bool, str]:
+    """Verify a test exit_code == 0 receipt exists before submit/done (fail-closed)."""
+    scopes: list[Path] = []
+    if worktree_root is not None:
+        wt_candidates = [
+            worktree_root / ".citc" / "pytest_receipt.json",
+            worktree_root / ".citc" / "pytest_receipts.jsonl",
+        ]
+        if any(p.is_file() for p in wt_candidates):
+            scopes.append(worktree_root)
+    if not scopes:
+        scopes.append(repo_root)
+
+    for scope_root in scopes:
+        json_path = scope_root / ".citc" / "pytest_receipt.json"
+        if json_path.is_file():
+            try:
+                rec = json.loads(json_path.read_text(encoding="utf-8"))
+            except Exception:
+                return False, (
+                    f"PYTEST_EXIT_0_REQUIRED: Corrupt or empty pytest receipt at '{json_path}'."
+                )
+            return _validate_pytest_receipt_record(rec, cl_id=cl_id)
+
+        jsonl_path = scope_root / ".citc" / "pytest_receipts.jsonl"
+        if jsonl_path.is_file():
+            try:
+                lines = [
+                    ln.strip()
+                    for ln in jsonl_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                    if ln.strip()
+                ]
+            except OSError:
+                return False, f"PYTEST_EXIT_0_REQUIRED: Unable to read '{jsonl_path}'."
+            if not lines:
+                return False, f"PYTEST_EXIT_0_REQUIRED: Empty pytest receipt log '{jsonl_path}'."
+            try:
+                latest_rec = json.loads(lines[-1])
+            except json.JSONDecodeError:
+                return False, f"PYTEST_EXIT_0_REQUIRED: Corrupt latest entry in '{jsonl_path}'."
+            return _validate_pytest_receipt_record(latest_rec, cl_id=cl_id)
+
+    return False, (
+        "PYTEST_EXIT_0_REQUIRED: Missing .citc/pytest_receipt.json (exit_code=0) before submit/done."
+    )
+
+
+def _is_submit_command(cmd_str: str) -> bool:
+    """Return True if shell command invokes piper submit or git push."""
+    tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
+    for statement in _split_tokens(tokens, {";", "&&", "||", "&"}):
+        for stage in _split_tokens(statement, {"|"}):
+            cmd_name, cmd_args = _extract_cmd_and_args(stage)
+            if cmd_name == "piper" and "submit" in cmd_args:
+                return True
+            if cmd_name == "git" and "push" in cmd_args:
+                return True
+    return False
+
+
+def _is_submit_or_done_metadata_write(rel_path: Path, args: dict, data: dict) -> bool:
+    """Return True if write/edit targets CL/handoff metadata marking a task done/submitted."""
+    parts = rel_path.parts
+    is_meta_target = (
+        (len(parts) == 2 and parts[0] == ".agents" and parts[1] == "handoff.json")
+        or (len(parts) >= 2 and parts[0] == ".agents" and parts[1] == "cl")
+        or (len(parts) == 2 and parts[0] == ".citc" and parts[1] == "active_session.json")
+    )
+    if not is_meta_target:
+        return False
+    if os.environ.get("FDE_REQUIRE_PYTEST_EXIT_0") == "1" or bool(
+        args.get("require_pytest_exit_0") or data.get("require_pytest_exit_0")
+    ):
+        return True
+    for key in ("status", "overall_status", "action"):
+        val = str(args.get(key) or "").strip().upper()
+        if val in _DONE_STATUSES:
+            return True
+    for key in ("Content", "content", "Replacement", "CodeContent", "NewString"):
+        body = args.get(key)
+        if isinstance(body, str) and _SUBMIT_STATUS_RE.search(body):
+            return True
+    return False
+
+
 def _violates_cdp_only_guard(cmd_str: str) -> tuple[bool, str]:
     """Enforce CDP-only network/browser policy: block raw external curl/wget/requests outside CDP 9222."""
     tokens = _tokenize_shell(cmd_str.replace("\n", " ; "))
@@ -479,6 +952,19 @@ def main() -> int:
                 repo_root=repo_root,
             )
 
+    # 0d. Explicit submit/done tool gate (requires pytest exit_code=0 receipt)
+    if (
+        tool_name.lower() in _SUBMIT_TOOL_NAMES
+        or str(args.get("action") or "").strip().lower() in {"submit", "done"}
+    ):
+        wt_root = _infer_worktree_from_cwd(repo_root)
+        cl_id = str(args.get("cl_id") or "").strip() or _resolve_active_cl_id(repo_root, wt_root)
+        ok_pytest, pytest_reason = pytest_exit_0(repo_root, worktree_root=wt_root, cl_id=cl_id)
+        if not ok_pytest:
+            return _emit_deny(tool_name, pytest_reason, repo_root=repo_root, target=cl_id or "submit")
+        print(json.dumps({"decision": "allow", "reason": pytest_reason}))
+        return 0
+
     # Guard run_command against destructive commands, AI self-submit, & large file dumps
     if tool_name == "run_command":
         cmd_str = args.get("CommandLine") or args.get("command") or ""
@@ -528,6 +1014,17 @@ def main() -> int:
         cdp_blocked, cdp_reason = _violates_cdp_only_guard(cmd_str)
         if cdp_blocked:
             return _emit_deny(tool_name, cdp_reason, repo_root=repo_root)
+        if _is_submit_command(cmd_str):
+            wt_root = _infer_worktree_from_cwd(repo_root)
+            cl_id = (
+                str(args.get("cl_id") or "").strip()
+                or _extract_submit_cl_id(cmd_str)
+                or _resolve_active_cl_id(repo_root, wt_root)
+            )
+            ok_pytest, pytest_reason = pytest_exit_0(repo_root, worktree_root=wt_root, cl_id=cl_id)
+            if not ok_pytest:
+                return _emit_deny(tool_name, pytest_reason, repo_root=repo_root, target=cmd_str.strip())
+        _maybe_record_rg_proof_from_command(cmd_str, repo_root)
         print(json.dumps({"decision": "allow"}))
         return 0
 
@@ -543,6 +1040,16 @@ def main() -> int:
         )
         if target_path_str:
             _record_read_receipt(repo_root, Path(target_path_str))
+        if tool_name == "grep_search":
+            query = str(args.get("Query") or args.get("query") or "").strip()
+            search_path = str(args.get("SearchPath") or args.get("Path") or "").strip()
+            _record_rg_proof(
+                repo_root,
+                [search_path] if search_path else [],
+                symbol=query,
+                worktree_root=_infer_worktree_from_cwd(repo_root),
+                search_path=search_path,
+            )
         if tool_name in ("view_file", "grep_search"):
             print(json.dumps({"decision": "allow"}))
             return 0
@@ -652,7 +1159,13 @@ def main() -> int:
         if len(parts) >= 3 and parts[1].startswith("stream_"):
             stream_id = parts[1]
             inner_rel = Path(*parts[2:])
+            wt_root = repo_root / ".citc" / stream_id
             if _is_state_path(inner_rel.parts):
+                if _is_submit_or_done_metadata_write(inner_rel, args, data):
+                    cl_id = str(args.get("cl_id") or "").strip() or _resolve_active_cl_id(repo_root, wt_root)
+                    ok_pytest, pytest_reason = pytest_exit_0(repo_root, worktree_root=wt_root, cl_id=cl_id)
+                    if not ok_pytest:
+                        return _emit_deny(tool_name, pytest_reason, repo_root=repo_root, target=rel_path.as_posix())
                 print(json.dumps({"decision": "allow", "reason": "CitC worktree state mutation allowed"}))
                 return 0
             if not _is_worker_role():
@@ -702,8 +1215,30 @@ def main() -> int:
             allowed, reason = check_control_plane_and_read_receipts(inner_rel, repo_root, worktree_root=wt_root)
             if not allowed:
                 return _emit_deny(tool_name, reason, repo_root=repo_root, target=rel_path.as_posix())
+            req_rg = bool(args.get("require_rg_proof") or data.get("require_rg_proof"))
+            rg_symbol = str(args.get("rg_symbol") or args.get("symbol") or "").strip() or None
+            rg_ok, rg_reason = rg_proof(
+                inner_rel,
+                repo_root,
+                worktree_root=wt_root,
+                symbol=rg_symbol,
+                require=req_rg,
+            )
+            if not rg_ok:
+                return _emit_deny(tool_name, rg_reason, repo_root=repo_root, target=rel_path.as_posix())
+        if _is_submit_or_done_metadata_write(rel_path, args, data):
+            cl_id = str(args.get("cl_id") or "").strip() or _resolve_active_cl_id(repo_root)
+            ok_pytest, pytest_reason = pytest_exit_0(repo_root, cl_id=cl_id)
+            if not ok_pytest:
+                return _emit_deny(tool_name, pytest_reason, repo_root=repo_root, target=rel_path.as_posix())
         print(json.dumps({"decision": "allow", "reason": "CitC isolated workspace mutation allowed"}))
         return 0
+
+    if _is_submit_or_done_metadata_write(rel_path, args, data):
+        cl_id = str(args.get("cl_id") or "").strip() or _resolve_active_cl_id(repo_root)
+        ok_pytest, pytest_reason = pytest_exit_0(repo_root, cl_id=cl_id)
+        if not ok_pytest:
+            return _emit_deny(tool_name, pytest_reason, repo_root=repo_root, target=rel_path.as_posix())
 
     # Allow runtime state paths on trunk:
     # - .sessions/

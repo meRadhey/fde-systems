@@ -1151,6 +1151,210 @@ class PreToolGuardTest(unittest.TestCase):
                     self.assertEqual(res.returncode, 0, f"role={role!r} target={target} stderr={res.stderr}")
                     self.assertEqual(out.get("decision"), "allow")
 
+    def test_rg_proof_helper_allows_when_unrequired_and_fails_closed_when_required(self) -> None:
+        """rg_proof allows when unrequired/absent, and fails closed when required or mismatched."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / ".citc").mkdir(parents=True)
+            target = Path("services/vqlake/ledger.py")
+
+            ok_opt, _ = pre_tool_guard.rg_proof(target, repo)
+            self.assertTrue(ok_opt)
+
+            ok_req, reason_req = pre_tool_guard.rg_proof(target, repo, require=True)
+            self.assertFalse(ok_req)
+            self.assertIn("RG_PROOF_MISSING", reason_req)
+
+            proof_file = repo / ".citc" / "rg_proofs.jsonl"
+            proof_file.write_text(
+                "{malformed json\n"
+                + json.dumps({"target_file": "services/vqlake/ledger.py", "symbol": "validate_invoice", "exit_code": 2})
+                + "\n",
+                encoding="utf-8",
+            )
+            ok_bad_rc, reason_bad_rc = pre_tool_guard.rg_proof(target, repo, symbol="validate_invoice")
+            self.assertFalse(ok_bad_rc)
+            self.assertIn("RG_PROOF_MISSING", reason_bad_rc)
+
+            with proof_file.open("a", encoding="utf-8") as fh:
+                fh.write(
+                    json.dumps({"target_file": "services/vqlake/ledger.py", "symbol": "validate_invoice", "exit_code": 0})
+                    + "\n"
+                )
+            ok_match, _ = pre_tool_guard.rg_proof(target, repo, symbol="validate_invoice")
+            self.assertTrue(ok_match)
+
+            ok_sym_miss, _ = pre_tool_guard.rg_proof(target, repo, symbol="other_symbol")
+            self.assertFalse(ok_sym_miss)
+
+            ok_path_miss, _ = pre_tool_guard.rg_proof(Path("services/vqlake/other.py"), repo)
+            self.assertFalse(ok_path_miss)
+
+    def test_rg_proof_gate_in_main_records_rg_and_blocks_missing_proof(self) -> None:
+        """FDE_REQUIRE_RG_PROOF=1 denies edit_file until rg/grep_search records matching rg_proof."""
+        import os
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            wt_root = tmp_root / ".citc" / "stream_cl_123"
+            wt_target = wt_root / "services" / "vqlake" / "ledger.py"
+            wt_target.parent.mkdir(parents=True)
+            wt_target.write_text("def validate_invoice():\n    return True\n", encoding="utf-8")
+
+            env = {**os.environ, "FDE_AGENT_ROLE": "builder", "FDE_REQUIRE_RG_PROOF": "1"}
+            edit_payload = {
+                "toolCall": {
+                    "name": "edit_file",
+                    "args": {"Path": str(wt_target), "rg_symbol": "validate_invoice"},
+                }
+            }
+            res_deny = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(edit_payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            out_deny = json.loads(res_deny.stdout.strip())
+            self.assertEqual(res_deny.returncode, 1)
+            self.assertEqual(out_deny.get("decision"), "deny")
+            self.assertIn("RG_PROOF_MISSING", out_deny.get("reason", ""))
+
+            rg_payload = {
+                "toolCall": {
+                    "name": "run_command",
+                    "args": {"CommandLine": f"rg -n validate_invoice {wt_target}"},
+                }
+            }
+            res_rg = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(rg_payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(res_rg.returncode, 0, res_rg.stderr)
+
+            res_allow = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(edit_payload),
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            out_allow = json.loads(res_allow.stdout.strip())
+            self.assertEqual(res_allow.returncode, 0, f"stderr={res_allow.stderr} out={out_allow}")
+            self.assertEqual(out_allow.get("decision"), "allow")
+
+    def test_pytest_exit_0_helper_validates_receipt_and_fails_closed(self) -> None:
+        """pytest_exit_0 fails closed on missing, corrupt, non-zero, bool, or stale receipts."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            wt = repo / ".citc" / "stream_cl_123"
+            (repo / ".citc").mkdir(parents=True)
+            (wt / ".citc").mkdir(parents=True)
+
+            ok_missing, reason_missing = pre_tool_guard.pytest_exit_0(repo)
+            self.assertFalse(ok_missing)
+            self.assertIn("PYTEST_EXIT_0_REQUIRED", reason_missing)
+
+            receipt_path = repo / ".citc" / "pytest_receipt.json"
+            receipt_path.write_text("{bad json", encoding="utf-8")
+            ok_corrupt, _ = pre_tool_guard.pytest_exit_0(repo)
+            self.assertFalse(ok_corrupt)
+
+            receipt_path.write_text(json.dumps({"exit_code": 1, "passed": False}), encoding="utf-8")
+            ok_fail, _ = pre_tool_guard.pytest_exit_0(repo)
+            self.assertFalse(ok_fail)
+
+            receipt_path.write_text(json.dumps({"exit_code": True}), encoding="utf-8")
+            ok_bool, _ = pre_tool_guard.pytest_exit_0(repo)
+            self.assertFalse(ok_bool)
+
+            receipt_path.write_text(json.dumps({"exit_code": 0, "passed": True, "cl_id": "CL_123"}), encoding="utf-8")
+            ok_pass, _ = pre_tool_guard.pytest_exit_0(repo, cl_id="CL_123")
+            self.assertTrue(ok_pass)
+
+            ok_cl_miss, _ = pre_tool_guard.pytest_exit_0(repo, cl_id="CL_OTHER")
+            self.assertFalse(ok_cl_miss)
+
+            # Worktree failing receipt must override trunk passing receipt
+            (wt / ".citc" / "pytest_receipt.json").write_text(
+                json.dumps({"exit_code": 1, "cl_id": "CL_123"}),
+                encoding="utf-8",
+            )
+            ok_wt_fail, _ = pre_tool_guard.pytest_exit_0(repo, worktree_root=wt, cl_id="CL_123")
+            self.assertFalse(ok_wt_fail)
+
+            # JSONL latest record determines pass/fail
+            (wt / ".citc" / "pytest_receipt.json").unlink()
+            jsonl_path = wt / ".citc" / "pytest_receipts.jsonl"
+            jsonl_path.write_text(
+                json.dumps({"exit_code": 0, "cl_id": "CL_123"})
+                + "\n"
+                + json.dumps({"exit_code": 1, "cl_id": "CL_123"})
+                + "\n",
+                encoding="utf-8",
+            )
+            ok_jsonl_fail, _ = pre_tool_guard.pytest_exit_0(repo, worktree_root=wt, cl_id="CL_123")
+            self.assertFalse(ok_jsonl_fail)
+
+    def test_pytest_exit_0_gate_blocks_submit_and_done_until_exit_0_receipt(self) -> None:
+        """submit/done tool calls, piper submit, and SUBMITTED CL writes require pytest exit_code 0 receipt."""
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo = Path(tmpdir)
+            (repo / ".agents" / "scripts").mkdir(parents=True)
+            (repo / ".citc").mkdir(parents=True)
+            guard_copy = repo / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+
+            blocked_payloads = [
+                {"toolCall": {"name": "run_command", "args": {"CommandLine": "bin/piper submit CL_123"}}},
+                {"toolCall": {"name": "done", "args": {"cl_id": "CL_123"}}},
+                {
+                    "toolCall": {
+                        "name": "write_file",
+                        "args": {
+                            "Path": str(repo / ".agents" / "cl" / "CL_123.json"),
+                            "Content": json.dumps({"cl_id": "CL_123", "status": "SUBMITTED"}),
+                        },
+                    }
+                },
+            ]
+            for payload in blocked_payloads:
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                )
+                out = json.loads(res.stdout.strip())
+                self.assertEqual(res.returncode, 1, f"Expected Exit 1 for {payload}: out={out}")
+                self.assertEqual(out.get("decision"), "deny")
+                self.assertIn("PYTEST_EXIT_0_REQUIRED", out.get("reason", ""))
+
+            (repo / ".citc" / "pytest_receipt.json").write_text(
+                json.dumps({"exit_code": 0, "passed": True, "cl_id": "CL_123"}),
+                encoding="utf-8",
+            )
+            for payload in blocked_payloads:
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                )
+                out = json.loads(res.stdout.strip())
+                self.assertEqual(res.returncode, 0, f"Expected Exit 0 for {payload}: stderr={res.stderr} out={out}")
+                self.assertEqual(out.get("decision"), "allow")
+
 
 if __name__ == "__main__":
     unittest.main()
