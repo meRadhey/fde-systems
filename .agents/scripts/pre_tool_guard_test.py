@@ -1626,6 +1626,109 @@ class PreToolGuardTest(unittest.TestCase):
             ok_pm, _ = pre_tool_guard.check_control_plane_and_read_receipts(Path("bin/piper"), repo)
             self.assertTrue(ok_pm)
 
+    def test_zero_byte_write_denied(self) -> None:
+        """write_file with empty 0-byte Content must return Exit 1 and ZERO_BYTE_WRITE_DENIED."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "ROI:2h/0.2h"}),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/ledger.py"}) + "\n",
+                encoding="utf-8",
+            )
+            wt_target = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake" / "ledger.py"
+            wt_target.parent.mkdir(parents=True)
+
+            deny_payload = {
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": str(wt_target),
+                        "Content": "",
+                    },
+                }
+            }
+            res_deny = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(deny_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
+            )
+            out_deny = json.loads(res_deny.stdout.strip()) if res_deny.stdout.strip() else {}
+            self.assertEqual(res_deny.returncode, 1, f"Expected Exit 1, got {res_deny.returncode}: {res_deny.stdout}")
+            self.assertEqual(out_deny.get("decision"), "deny")
+            self.assertIn("ZERO_BYTE_WRITE_DENIED", out_deny.get("reason", ""))
+
+            # Non-empty Content must still be allowed
+            allow_payload = {
+                "toolCall": {
+                    "name": "write_file",
+                    "args": {
+                        "Path": str(wt_target),
+                        "Content": "x = 1\n",
+                    },
+                }
+            }
+            res_allow = subprocess.run(
+                [sys.executable, str(guard_copy)],
+                input=json.dumps(allow_payload),
+                capture_output=True,
+                text=True,
+                env={**os.environ, "FDE_AGENT_ROLE": "builder"},
+            )
+            out_allow = json.loads(res_allow.stdout.strip()) if res_allow.stdout.strip() else {}
+            self.assertEqual(res_allow.returncode, 0, f"stderr={res_allow.stderr} stdout={res_allow.stdout}")
+            self.assertEqual(out_allow.get("decision"), "allow")
+
+    def test_broken_symlink_denied(self) -> None:
+        """write_file/edit_file targeting a broken symlink must return Exit 1 and BROKEN_SYMLINK_DENIED."""
+        import os
+        import shutil
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            (tmp_root / ".agents" / "scripts").mkdir(parents=True)
+            (tmp_root / ".citc").mkdir(parents=True)
+            guard_copy = tmp_root / ".agents" / "scripts" / "pre_tool_guard.py"
+            shutil.copy2(GUARD_SCRIPT, guard_copy)
+            (tmp_root / ".citc" / "active_session.json").write_text(
+                json.dumps({"cl_id": "CL_123", "unlock_metadata": "ROI:2h/0.2h"}),
+                encoding="utf-8",
+            )
+            (tmp_root / ".citc" / "read_receipts.jsonl").write_text(
+                json.dumps({"target_file": "services/vqlake/broken.py"}) + "\n",
+                encoding="utf-8",
+            )
+            wt_dir = tmp_root / ".citc" / "stream_cl_123" / "services" / "vqlake"
+            wt_dir.mkdir(parents=True)
+            broken_link = wt_dir / "broken.py"
+            os.symlink(str(wt_dir / "missing_target.py"), str(broken_link))
+
+            for tool_name in ("write_file", "edit_file"):
+                args = {"Path": str(broken_link)}
+                if tool_name == "write_file":
+                    args["Content"] = "x = 1\n"
+                payload = {"toolCall": {"name": tool_name, "args": args}}
+                res = subprocess.run(
+                    [sys.executable, str(guard_copy)],
+                    input=json.dumps(payload),
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "FDE_AGENT_ROLE": "builder"},
+                )
+                out = json.loads(res.stdout.strip()) if res.stdout.strip() else {}
+                self.assertEqual(res.returncode, 1, f"tool={tool_name} out={out}")
+                self.assertEqual(out.get("decision"), "deny")
+                self.assertIn("BROKEN_SYMLINK_DENIED", out.get("reason", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

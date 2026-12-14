@@ -1382,6 +1382,30 @@ def main() -> int:
         print(json.dumps({"decision": "allow"}))
         return 0
 
+    raw_target = Path(os.path.expanduser(target_path_str))
+    symlink_candidates = [raw_target] if raw_target.is_absolute() else [raw_target, repo_root / raw_target]
+    for candidate in symlink_candidates:
+        if os.path.islink(candidate) and not os.path.exists(candidate):
+            return _emit_deny(
+                tool_name,
+                f"BROKEN_SYMLINK_DENIED: Target path '{target_path_str}' is a broken symlink.",
+                repo_root=repo_root,
+                target=target_path_str,
+            )
+
+    if tool_name in {"write_file", "write_to_file"}:
+        for content_key in ("Content", "content", "CodeContent"):
+            if content_key in args:
+                content_val = args.get(content_key)
+                if content_val is None or (isinstance(content_val, str) and len(content_val) == 0):
+                    return _emit_deny(
+                        tool_name,
+                        f"ZERO_BYTE_WRITE_DENIED: {tool_name} cannot write 0-byte empty Content to '{target_path_str}'.",
+                        repo_root=repo_root,
+                        target=target_path_str,
+                    )
+                break
+
     target_path = Path(target_path_str).resolve()
 
     # Allow paths outside repo_root (e.g., /tmp or brain artifacts under ~/.gemini)
