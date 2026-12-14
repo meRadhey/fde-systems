@@ -7,6 +7,7 @@ py_library(
     srcs = [
         "__init__.py",
         "agent_sandbox_gate.py",
+        "artifact_gates.py",
         "autopsy_schema_gate.py",
         "canary_metrics.py",
         "circuit_breaker.py",
@@ -570,5 +571,11 @@ py_test(
 py_test(
     name = "watchdog_daemon_test",
     srcs = ["watchdog_daemon_test.py"],
+    deps = [":production"],
+)
+
+py_test(
+    name = "artifact_gates_test",
+    srcs = ["artifact_gates_test.py"],
     deps = [":production"],
 )
