@@ -14,6 +14,34 @@ import sys
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from production.artifact_gates import check_broken_symlinks, check_zero_byte_artifacts
+from production.gate_runner import (
+    GateViolation,
+    gate_bounded_timeouts,
+    gate_budget,
+    gate_canonicalize,
+    gate_capped_tokens,
+    gate_cost,
+    gate_decompose,
+    gate_error_budget,
+    gate_fan_in,
+    gate_fan_out,
+    gate_latency,
+    gate_topological,
+)
+
+ORCHESTRATION_GATES = {
+    "canonicalize": gate_canonicalize,
+    "decompose": gate_decompose,
+    "topological": gate_topological,
+    "fan_out": gate_fan_out,
+    "fan_in": gate_fan_in,
+    "latency": gate_latency,
+    "cost": gate_cost,
+    "budget": gate_budget,
+    "error_budget": gate_error_budget,
+    "bounded_timeouts": gate_bounded_timeouts,
+    "capped_tokens": gate_capped_tokens,
+}
 
 PRESUBMIT_VERSION = "2.1.0"
 

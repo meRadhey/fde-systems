@@ -952,3 +952,121 @@ class TestFourWiredGatesAndAutoHeal(unittest.TestCase):
 
             _write_gate_receipt(tmp_root, {"cl_id": "CL_OK"}, 0)
             self.assertEqual(len(list(q_dir.glob("*_gate_runner_summary.json"))), 1)
+
+
+class TestOrchestrationGates(unittest.TestCase):
+    """Verifies the 5 deterministic orchestration gates fail closed on invalid input."""
+
+    def test_gate_canonicalize(self):
+        from production.gate_runner import GateViolation, gate_canonicalize
+
+        cleaned = gate_canonicalize({"a": "  hello  ", "b": 42}, {"a", "b"})
+        self.assertEqual(cleaned, {"a": "hello", "b": 42})
+        with self.assertRaises(GateViolation):
+            gate_canonicalize({"a": "ok", "extra": 1}, {"a"})
+
+    def test_gate_decompose(self):
+        from production.gate_runner import GateViolation, gate_decompose
+
+        gate_decompose([{"files": ["a.py"]}, {"files": ["b.py"]}])
+        with self.assertRaises(GateViolation):
+            gate_decompose([{"files": ["a.py"]}, {"files": ["./a.py"]}])
+
+    def test_gate_topological(self):
+        from production.gate_runner import GateViolation, gate_topological
+
+        self.assertEqual(gate_topological([("a", "b"), ("b", "c")]), ["a", "b", "c"])
+        with self.assertRaises(GateViolation):
+            gate_topological([("a", "b"), ("b", "a")])
+        with self.assertRaises(GateViolation):
+            gate_topological([("", "b")])
+
+    def test_gate_fan_out(self):
+        from production.gate_runner import GateViolation, gate_fan_out
+
+        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as w1, tempfile.TemporaryDirectory() as w2:
+            gate_fan_out([w1, w2], root)
+            with self.assertRaises(GateViolation):
+                gate_fan_out([root], root)
+            with self.assertRaises(GateViolation):
+                gate_fan_out([w1, w1], root)
+
+    def test_gate_fan_in(self):
+        import fcntl
+        from production.gate_runner import GateViolation, gate_fan_in
+
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = os.path.join(tmp, "merge.lock")
+            gate_fan_in(lock_path, "coord-1")
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self.assertRaises(GateViolation):
+                    gate_fan_in(lock_path, "coord-2")
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+
+
+class TestTelemetryAndBudgetGates(unittest.TestCase):
+    """Verifies gate_latency, gate_cost, gate_budget, and gate_error_budget fail closed."""
+
+    def test_gate_latency_breach_vs_slo_json(self):
+        import time
+        from production.gate_runner import GateViolation, gate_latency
+
+        slo_path = Path(__file__).resolve().parent.parent / "services" / "vqlake" / "slo.json"
+        with self.assertRaises(GateViolation):
+            gate_latency(time.perf_counter() - 20.0, slo_path=slo_path)
+
+    def test_gate_cost_over_cap_and_unmapped_model(self):
+        from decimal import Decimal
+        from production.gate_runner import GateViolation, gate_cost
+
+        with self.assertRaises(GateViolation):
+            gate_cost("unknown-model-xyz", 100, 50)
+        with self.assertRaises(GateViolation):
+            gate_cost("gemini-3.5-pro", 1_000_000, 1_000_000, max_run_usd=Decimal("0.20"))
+
+    def test_gate_budget_breach_via_compute_session_cost(self):
+        from decimal import Decimal
+        from production.gate_runner import GateViolation, gate_budget
+        from production.session_cost import append_turn_usage
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = Path(tmp) / "session_ledger.jsonl"
+            append_turn_usage(
+                ledger_path=ledger,
+                model="gemini-3.5-pro",
+                uncached_input_tokens=1_000_000,
+                output_tokens=100_000,
+                max_budget_usd=Decimal("0.50"),
+            )
+            with self.assertRaises(GateViolation):
+                gate_budget(ledger, max_budget_usd=Decimal("0.50"))
+
+    def test_gate_error_budget_exhaustion(self):
+        from production.gate_runner import GateViolation, gate_error_budget
+
+        slo_path = Path(__file__).resolve().parent.parent / "services" / "vqlake" / "slo.json"
+        with self.assertRaises(GateViolation):
+            gate_error_budget(slo_path, [("double_entry_ledger_integrity", False)] * 10, trace_id="test-trace")
+
+    def test_gate_bounded_timeouts_and_capped_tokens(self):
+        from production.gate_runner import GateViolation, gate_bounded_timeouts, gate_capped_tokens
+
+        repo_root = Path(__file__).resolve().parent.parent
+        gate_bounded_timeouts(repo_root / "services" / "vqlake")
+        gate_capped_tokens(repo_root)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_timeout = Path(tmp) / "bad_timeout.py"
+            bad_timeout.write_text("import subprocess\nsubprocess.run(['ls'])\n", encoding="utf-8")
+            with self.assertRaises(GateViolation):
+                gate_bounded_timeouts(tmp)
+
+            svc_dir = Path(tmp) / "services"
+            svc_dir.mkdir()
+            (svc_dir / "bad_llm.py").write_text("client.generate_content(model='x', contents='hi')\n", encoding="utf-8")
+            with self.assertRaises(GateViolation):
+                gate_capped_tokens(tmp)

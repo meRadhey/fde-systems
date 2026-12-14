@@ -1,0 +1,239 @@
+{
+  "author": "bob@local",
+  "author_type": "HUMAN",
+  "cl_id": "CL_CLI_002",
+  "exit_code": 1,
+  "gate_integrity_sha256": "39613db2b334b9553d94db344ca9f8bef0e49c3bc73e0f47ea302bfe10e4a414",
+  "gate_integrity_verified": false,
+  "overall_decision": "BLOCKED",
+  "results": [
+    {
+      "details": "CRITICAL GATE TAMPER DETECTED: Computed gate SHA-256 '39613db2b334b9553d94db344ca9f8bef0e49c3bc73e0f47ea302bfe10e4a414' does not match expected 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff'.",
+      "duration_ms": 0.95,
+      "exit_code": 1,
+      "gate_name": "gate_tamper_check",
+      "metadata": {
+        "computed_sha256": "39613db2b334b9553d94db344ca9f8bef0e49c3bc73e0f47ea302bfe10e4a414",
+        "expected_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "tampered": true
+      },
+      "sre_stage": "Gate 0: Gate Tamper & Source Hash Integrity",
+      "status": "FAILED"
+    },
+    {
+      "details": "Unit test battery execution skipped via --skip-unit-tests flag.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "unit_tests",
+      "metadata": {},
+      "sre_stage": "Gate 1: Hermetic Unit & Boundary Tests",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Author is HUMAN and no agent manifest present; gate not applicable.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "agent_sandbox_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.1: Agent Sandbox & AI Governance Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No test history / quarantine manifest provided; gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "flake_quarantine",
+      "metadata": {},
+      "sre_stage": "Gate 2.2: Sponge Flaky Test Auto-Quarantine Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No service telemetry provided; error budget gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "error_budget",
+      "metadata": {},
+      "sre_stage": "Gate 2.3: Multi-Window SLO Burn-Rate & Error Budget Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No service name or postmortem ledger provided; gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "postmortem_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.4: Blameless Postmortem & Attestation Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Stage 'TEST' is not a canary/promote stage or no canary input; gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "canary_metrics",
+      "metadata": {},
+      "sre_stage": "Gate 2.5: Automated Kayenta Metric Canary Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Non-idfc dispute change; gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "idfc_forensic_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.7: IDFC Dispute Forensic Manifest & Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No rollback_spec provided; gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "rollback_controller",
+      "metadata": {},
+      "sre_stage": "Gate 2.6: Hermetic N-1 Compatibility & Rollback Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Decision: APPROVED | Violations: 0 | Errors: 0",
+      "duration_ms": 2.05,
+      "exit_code": 0,
+      "gate_name": "visibility_governance_gate",
+      "metadata": {
+        "errors": [],
+        "violations": []
+      },
+      "sre_stage": "Gate 2.8: Layer-Wide Private Visibility & Governance Gate",
+      "status": "PASSED"
+    },
+    {
+      "details": "Pass Rate: 100.0% | p95 Latency: 0.01ms | Cost: $0.04590015 | Cases: 14/14",
+      "duration_ms": 0.11,
+      "exit_code": 0,
+      "gate_name": "eval_harness_gate",
+      "metadata": {
+        "p95_latency_ms": 0.009458,
+        "pass_rate": 1.0,
+        "total_cost_usd": "0.04590015",
+        "violations": []
+      },
+      "sre_stage": "Gate 2.9: Golden Eval & Trajectory Invariant Harness Gate",
+      "status": "PASSED"
+    },
+    {
+      "details": "No production/runtime_guards.json found; runtime guards skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "runtime_guards_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.10: Runtime Guardrails & Pillars 14-17 Gate",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No production/rto_rpo_drill.json found; RTO/RPO drill skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "rto_rpo_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.11: RTO/RPO Recovery & Replay Gate (Pillar 19)",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Model routing permitted: gemini-3.8-flash (flash) [PERMITTED]",
+      "duration_ms": 0.36,
+      "exit_code": 0,
+      "gate_name": "model_router_gate",
+      "metadata": {
+        "applied_reset": false,
+        "budget_remaining_ratio": 0.9997,
+        "burn_rate": 0.0,
+        "client_rejection_probability": 0.0,
+        "deadline_expired": false,
+        "decision": "PERMITTED",
+        "effective_model": "gemini-3.8-flash",
+        "effective_tier": "flash",
+        "exit_code": 0,
+        "labels": {
+          "exit_code": "0",
+          "gate": "model_router",
+          "route_decision": "PERMITTED",
+          "service": "production",
+          "tier": "flash"
+        },
+        "max_budget_usd": "2.00",
+        "p95_latency_ms": 0.0,
+        "reasons": [],
+        "requested_model": "gemini-3.8-flash",
+        "requested_tier": "flash",
+        "task_category": "SERVICE_IMPL",
+        "total_cost_usd": "0.000548"
+      },
+      "sre_stage": "Gate 2.12: Model Router & FinOps Cost/Latency Governor Gate",
+      "status": "PASSED"
+    },
+    {
+      "details": "Zero raw LLM client imports in services/ or production/; all calls route via agent_dispatcher.",
+      "duration_ms": 1.46,
+      "exit_code": 0,
+      "gate_name": "unguarded_llm_scanner_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.13: Unguarded LLM Client AST Bypass Scanner Gate",
+      "status": "PASSED"
+    },
+    {
+      "details": "No autopsy_receipt in bundle; autopsy schema gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "autopsy_schema_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.14: Autopsy Schema Gate (Pydantic V2 Stop Receipt)",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "GREEN: \u20b90 (Within free tier)",
+      "duration_ms": 0.01,
+      "exit_code": 0,
+      "gate_name": "gcp_billing_watchdog_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.15: GCP Billing & Quota Watchdog Gate",
+      "status": "PASSED"
+    },
+    {
+      "details": "No four_gate_status in bundle; 4-gate enforcer skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "monorepo_4gate_enforcer_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.16: Monorepo 4-Gate Enforcer (CitC->Bazel->TAP->Critique)",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "No subagent_step in bundle; subagent schema gate skipped.",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "subagent_schema_gate",
+      "metadata": {},
+      "sre_stage": "Gate 2.17: Subagent Schema Gate (Pydantic V2)",
+      "status": "SKIPPED"
+    },
+    {
+      "details": "Dual authorization satisfied (Maker: bob@local | Checker: [REDACTED])",
+      "duration_ms": 0.0,
+      "exit_code": 0,
+      "gate_name": "maker_checker",
+      "metadata": {
+        "checker": "[REDACTED]",
+        "maker": "bob@local"
+      },
+      "sre_stage": "Gate 3: Multi-Party Authorization (MPA) / Maker-Checker",
+      "status": "PASSED"
+    }
+  ],
+  "stage": "TEST",
+  "summary": {
+    "failed": 1,
+    "integrity_verified": false,
+    "passed": 6,
+    "skipped": 13,
+    "total_gates": 20
+  },
+  "timestamp_utc": "2026-12-14T13:38:09.188446+00:00"
+}

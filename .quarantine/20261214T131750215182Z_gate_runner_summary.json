@@ -1,0 +1,20 @@
+{
+  "blocking_violations": [],
+  "cl_id": "CL_20261127_PIPER",
+  "decision": "RELEASE_PERMITTED",
+  "exit_code": 0,
+  "gates": {
+    "eval_harness": {
+      "decision": "PASSED",
+      "exit_code": 0,
+      "p95_latency_ms": 0.008958,
+      "pass_rate": 1.0,
+      "passed": true,
+      "total_cost_usd": "0.04590015",
+      "violations": []
+    }
+  },
+  "passed": true,
+  "service": "production",
+  "timestamp_utc": "2026-12-14T13:17:50.207763+00:00"
+}

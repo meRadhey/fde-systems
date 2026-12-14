@@ -2461,5 +2461,267 @@ def scan_services_for_raw_llm_clients(repo_root: Path) -> List[str]:
     return scan_services_for_unguarded_llm_calls(repo_root)
 
 
+class GateViolation(Exception):
+    """Raised when a deterministic orchestration gate fails closed."""
+
+
+def gate_canonicalize(payload: dict, allowed_keys: set[str]) -> dict:
+    """Reject unknown/extra keys and strip whitespace-only drift; fail closed on schema mismatch."""
+    if not isinstance(payload, dict) or not isinstance(allowed_keys, (set, frozenset)):
+        raise GateViolation("gate_canonicalize: payload must be dict and allowed_keys must be set[str]")
+    extra = set(payload.keys()) - set(allowed_keys)
+    if extra:
+        raise GateViolation(f"gate_canonicalize: unknown keys forbidden: {sorted(extra)}")
+    return {
+        k: (v.strip() if isinstance(v, str) else v)
+        for k, v in payload.items()
+    }
+
+
+def gate_decompose(subtasks: list[dict]) -> None:
+    """Assert each subtask declares explicit `files` scope with zero overlapping paths."""
+    if not isinstance(subtasks, list) or not subtasks:
+        raise GateViolation("gate_decompose: subtasks must be a non-empty list")
+    seen_files: Dict[str, int] = {}
+    for idx, task in enumerate(subtasks):
+        if not isinstance(task, dict) or "files" not in task:
+            raise GateViolation(f"gate_decompose: subtask[{idx}] missing explicit 'files' scope")
+        files = task["files"]
+        if not isinstance(files, (list, tuple, set)) or not files:
+            raise GateViolation(f"gate_decompose: subtask[{idx}] 'files' must be non-empty")
+        for f in files:
+            if not isinstance(f, str) or not f.strip():
+                raise GateViolation(f"gate_decompose: subtask[{idx}] invalid file path {f!r}")
+            norm = os.path.normpath(f.strip())
+            if norm in seen_files:
+                raise GateViolation(
+                    f"gate_decompose: overlapping file path {norm!r} between subtask[{seen_files[norm]}] and subtask[{idx}]"
+                )
+            seen_files[norm] = idx
+
+
+def gate_topological(edges: list[tuple[str, str]]) -> list[str]:
+    """Run Kahn's algorithm on task dependencies; fail closed on cycles or undeclared nodes."""
+    if not isinstance(edges, list):
+        raise GateViolation("gate_topological: edges must be a list of (dep, task) tuples")
+    if not edges:
+        return []
+    nodes: set[str] = set()
+    adj: Dict[str, List[str]] = {}
+    in_degree: Dict[str, int] = {}
+    for edge in edges:
+        if not isinstance(edge, (tuple, list)) or len(edge) != 2:
+            raise GateViolation(f"gate_topological: invalid edge {edge!r}")
+        u, v = edge
+        if not isinstance(u, str) or not u.strip() or not isinstance(v, str) or not v.strip():
+            raise GateViolation(f"gate_topological: undeclared or empty dependency in edge {edge!r}")
+        if u == v:
+            raise GateViolation(f"gate_topological: self-loop cycle on {u!r}")
+        nodes.update((u, v))
+        adj.setdefault(u, []).append(v)
+        adj.setdefault(v, [])
+        in_degree[v] = in_degree.get(v, 0) + 1
+        in_degree.setdefault(u, 0)
+
+    queue = sorted(n for n in nodes if in_degree[n] == 0)
+    order: List[str] = []
+    while queue:
+        curr = queue.pop(0)
+        order.append(curr)
+        for nxt in sorted(adj.get(curr, [])):
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                queue.append(nxt)
+        queue.sort()
+
+    if len(order) != len(nodes):
+        raise GateViolation("gate_topological: cycle detected in dependency graph")
+    return order
+
+
+def gate_fan_out(worktree_paths: list[str], repo_root: str) -> None:
+    """Assert every parallel worker path is an isolated worktree outside repo_root."""
+    if not isinstance(worktree_paths, list) or not worktree_paths:
+        raise GateViolation("gate_fan_out: worktree_paths must be a non-empty list")
+    if not isinstance(repo_root, str) or not repo_root.strip():
+        raise GateViolation("gate_fan_out: repo_root must be a non-empty string")
+    root_real = os.path.realpath(repo_root)
+    resolved: List[str] = []
+    for wp in worktree_paths:
+        if not isinstance(wp, str) or not wp.strip():
+            raise GateViolation(f"gate_fan_out: invalid worktree path {wp!r}")
+        wp_real = os.path.realpath(wp)
+        if wp_real == root_real or wp_real.startswith(root_real + os.sep):
+            raise GateViolation(f"gate_fan_out: worktree {wp_real!r} is not outside repo_root {root_real!r}")
+        for prev in resolved:
+            if wp_real == prev or wp_real.startswith(prev + os.sep) or prev.startswith(wp_real + os.sep):
+                raise GateViolation(f"gate_fan_out: shared/overlapping mutable path {wp_real!r} vs {prev!r}")
+        resolved.append(wp_real)
+
+
+def gate_fan_in(merge_lock_path: str, writer_id: str) -> None:
+    """Enforce single-coordinator merge via exclusive fcntl.flock; fail closed on contention."""
+    import fcntl
+
+    if not isinstance(merge_lock_path, str) or not merge_lock_path.strip():
+        raise GateViolation("gate_fan_in: merge_lock_path must be non-empty")
+    if not isinstance(writer_id, str) or not writer_id.strip():
+        raise GateViolation("gate_fan_in: writer_id must be non-empty")
+    Path(merge_lock_path).parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(merge_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, OSError) as exc:
+            raise GateViolation(f"gate_fan_in: concurrent merge contention on {merge_lock_path!r}") from exc
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{writer_id.strip()}\n".encode("utf-8"))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def gate_latency(
+    start_perf: float,
+    slo_path: str | Path | None = None,
+    max_ms: float | None = None,
+    metric_or_name: str = "latency",
+) -> float:
+    """Enforce elapsed wall-clock latency against slo.json threshold or max_ms (default 15000ms)."""
+    from base.slo_budget import SLOBudgetEnforcer
+
+    latency_ms = (time.perf_counter() - start_perf) * 1000.0
+    default_ms = float(max_ms) if max_ms is not None else 15000.0
+    if slo_path is not None:
+        threshold_ms = float(SLOBudgetEnforcer(slo_path).get_threshold_ms(metric_or_name, default_ms=str(default_ms)))
+    else:
+        threshold_ms = default_ms
+    if latency_ms > threshold_ms:
+        raise GateViolation(f"gate_latency: {latency_ms:.2f}ms exceeded threshold {threshold_ms:.2f}ms")
+    return latency_ms
+
+
+def gate_cost(
+    model_id: str,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cached_tokens: int = 0,
+    max_run_usd: Any = None,
+) -> Any:
+    """Enforce single-run cost <= max_run_usd ($0.20) using canonical session_cost pricing."""
+    from decimal import Decimal
+    from production.session_cost import MODEL_PRICING_CATALOG, resolve_model_tier
+
+    cap = Decimal("0.20") if max_run_usd is None else Decimal(str(max_run_usd))
+    tier = resolve_model_tier(model_id)
+    if tier is None or tier not in MODEL_PRICING_CATALOG:
+        raise GateViolation(f"gate_cost: COST_UNKNOWN unmapped model_id {model_id!r}")
+    in_rate, out_rate, cache_rate, *_ = MODEL_PRICING_CATALOG[tier]
+    billable_in = max(0, int(prompt_tokens) - int(cached_tokens))
+    cost_usd = (
+        (Decimal(billable_in) * in_rate)
+        + (Decimal(int(cached_tokens)) * cache_rate)
+        + (Decimal(int(completion_tokens)) * out_rate)
+    ) / Decimal("1000000")
+    if cost_usd > cap:
+        raise GateViolation(f"gate_cost: single-run cost ${cost_usd:.6f} exceeded cap ${cap:.6f}")
+    return cost_usd
+
+
+def gate_budget(
+    ledger_path: str | Path,
+    max_budget_usd: Any = None,
+) -> Any:
+    """Audit ledger integrity and enforce cumulative session budget via compute_session_cost."""
+    from production.session_cost import (
+        DEFAULT_MAX_BUDGET_USD,
+        audit_ledger_integrity,
+        compute_session_cost,
+    )
+
+    cap = DEFAULT_MAX_BUDGET_USD if max_budget_usd is None else max_budget_usd
+    path = Path(ledger_path)
+    audit_code, audit_msg = audit_ledger_integrity(path)
+    if audit_code != 0:
+        raise GateViolation(f"gate_budget: ledger integrity failed ({audit_code}): {audit_msg}")
+    sc = compute_session_cost(path, max_budget_usd=cap)
+    if getattr(sc, "budget_breached", False) or getattr(sc, "exit_code", 0) == 1:
+        raise GateViolation(f"gate_budget: session budget breached (exit_code={getattr(sc, 'exit_code', 1)})")
+    return sc
+
+
+def gate_error_budget(
+    slo_path: str | Path,
+    events: list[tuple[str, bool]],
+    trace_id: str | None = None,
+) -> Any:
+    """Evaluate SLO error budget events via SLOBudgetEnforcer; fail closed on SLOBudgetExceededError."""
+    from base.slo_budget import SLOBudgetEnforcer, SLOBudgetExceededError
+
+    enforcer = SLOBudgetEnforcer(slo_path)
+    for metric, is_good in events:
+        enforcer.record_event(metric, is_good)
+    try:
+        return enforcer.enforce(trace_id=trace_id)
+    except SLOBudgetExceededError as exc:
+        raise GateViolation(f"gate_error_budget: {exc}") from exc
+
+
+def gate_bounded_timeouts(target_dir: str | Path) -> None:
+    """AST gate: fail closed if any non-test subprocess.run/urlopen/requests/httpx call lacks timeout=."""
+    import ast
+
+    root = Path(target_dir)
+    if not root.exists():
+        raise GateViolation(f"gate_bounded_timeouts: target_dir not found: {root}")
+    violations: List[str] = []
+    for py_file in sorted(root.rglob("*.py")):
+        if py_file.name.endswith("_test.py"):
+            continue
+        tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = ""
+                if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                    name = f"{fn.value.id}.{fn.attr}"
+                elif isinstance(fn, ast.Name):
+                    name = fn.id
+                if name in ("subprocess.run", "urlopen", "requests.get", "requests.post") or name.startswith("httpx."):
+                    if not any(kw.arg == "timeout" for kw in node.keywords):
+                        violations.append(f"{py_file}:{node.lineno}:{name}")
+    if violations:
+        raise GateViolation(f"gate_bounded_timeouts: unbounded calls: {violations}")
+
+
+def gate_capped_tokens(repo_root: str | Path) -> None:
+    """AST gate: fail closed if any non-test LLM call lacks max_output_tokens or max_tokens."""
+    import ast
+
+    root = Path(repo_root)
+    violations: List[str] = []
+    for sub in ("services", "tools"):
+        sub_dir = root / sub
+        if not sub_dir.exists():
+            continue
+        for py_file in sorted(sub_dir.rglob("*.py")):
+            if py_file.name.endswith("_test.py"):
+                continue
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    fn = node.func
+                    attr = fn.attr if isinstance(fn, ast.Attribute) else (fn.id if isinstance(fn, ast.Name) else "")
+                    if attr in ("generate_content", "create") and (
+                        isinstance(fn, ast.Name)
+                        or (isinstance(fn, ast.Attribute) and attr == "generate_content")
+                        or (isinstance(fn, ast.Attribute) and getattr(fn.value, "attr", "") in ("messages", "completions"))
+                    ):
+                        if not any(kw.arg in ("max_output_tokens", "max_tokens") for kw in node.keywords):
+                            violations.append(f"{py_file}:{node.lineno}:{attr}")
+    if violations:
+        raise GateViolation(f"gate_capped_tokens: uncapped LLM calls: {violations}")
+
+
 if __name__ == "__main__":
     sys.exit(main())

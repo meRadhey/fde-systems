@@ -2062,7 +2062,7 @@ def check_launchd_status() -> Dict[str, Any]:
     running = False
     try:
         import subprocess
-        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True)
+        res = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=15)
         running = "com.fde.vqlake.whatsapp_sync" in res.stdout
     except Exception:
         pass
