@@ -689,3 +689,113 @@ class TestLiveZohoCreatorAndVacuumWiring(unittest.TestCase):
         self.assertEqual(res["exit_code"], 1)
         mock_gate.assert_called_once()
 
+
+class TestCanonicalOrderIngressGate(unittest.TestCase):
+    """Strict Pydantic V2 (extra='forbid') canonicalize() + JSON receipt tests."""
+
+    def test_extra_forbid_rejects_unknown_fields(self) -> None:
+        from pydantic import ValidationError
+        from services.vqlake.whatsapp_daemon import CanonicalOrder
+
+        with self.assertRaises(ValidationError):
+            CanonicalOrder(
+                customer_name="Test",
+                phone="9999999999",
+                address="Addr",
+                total_amount=1000,
+                payment_mode="COD",
+                unknown_prose_field="should fail",
+            )
+
+    def test_canonicalize_mr_jobin_discount_and_split_cod(self) -> None:
+        from services.vqlake.whatsapp_daemon import WhatsAppNormalizer
+
+        raw = (
+            "MR. JOBIN\n6238351658\n"
+            "Near Newman College Road, Ernakulam District, Kerala 686662\n"
+            "Napro.  25 PC 5000 \nAfter discount 4500\n"
+            "2000 advance . received \n2500 CASH ON DELIVERY\n"
+            "YOUR ORDER IS CONFIRMED"
+        )
+        receipt = WhatsAppNormalizer.canonicalize(raw)
+        self.assertEqual(receipt.customer_name, "MR. JOBIN")
+        self.assertEqual(receipt.phone, "6238351658")
+        self.assertEqual(receipt.pincode, "686662")
+        self.assertEqual(receipt.total_amount, 4500)
+        self.assertEqual(receipt.advance_paid, 2000)
+        self.assertEqual(receipt.balance_due, 2500)
+        self.assertEqual(receipt.payment_mode, "COD")
+        parsed = json.loads(receipt.model_dump_json())
+        self.assertEqual(parsed["total_amount"], 4500)
+
+    def test_canonicalize_abdulla_khata_previous_pending_and_courier(self) -> None:
+        from services.vqlake.whatsapp_daemon import WhatsAppNormalizer
+
+        raw = (
+            "Abdulla\n9373892042\nabdulla14110@gmail.com\n"
+            "A & block:, D-1, AKURDI INDUSTRIAL ESTATE, Maharashtra 411019.\n"
+            "Troikka 50 x 350 =17500 + 1500(previous pending)\n"
+            "Courier charge 500\n"
+            "19.500/- BALANCE\n"
+            "Sending 30 pcs\nTRACKON Prepaid\nYour order is confirmed"
+        )
+        receipt = WhatsAppNormalizer.canonicalize(raw)
+        self.assertEqual(receipt.customer_name, "Abdulla")
+        self.assertEqual(receipt.phone, "9373892042")
+        self.assertEqual(receipt.previous_pending, 1500)
+        self.assertEqual(receipt.courier_charge, 500)
+        self.assertEqual(receipt.balance_due, 19500)
+        self.assertEqual(receipt.total_amount, 19500)
+        self.assertEqual(receipt.carrier, "TRACKON")
+        self.assertEqual(receipt.payment_mode, "Prepaid")
+
+    def test_canonicalize_nasarudheen_unicode_multiply_and_courier(self) -> None:
+        from services.vqlake.whatsapp_daemon import WhatsAppNormalizer
+
+        raw = (
+            "Nasarudheen\nAddress :-KALATHIL\nPin Code :-678583\n"
+            "Contact Number :-6282416184\n"
+            "Green 320×20=6400+500=6900"
+        )
+        receipt = WhatsAppNormalizer.canonicalize(raw)
+        self.assertEqual(receipt.customer_name, "Nasarudheen")
+        self.assertEqual(receipt.phone, "6282416184")
+        self.assertEqual(receipt.pincode, "678583")
+        self.assertEqual(receipt.courier_charge, 500)
+        self.assertEqual(receipt.total_amount, 6900)
+        self.assertEqual(len(receipt.items), 1)
+        self.assertEqual(receipt.items[0].line_total, 6400)
+
+    def test_canonicalize_ruchi_sanghavi_inline_courier(self) -> None:
+        from services.vqlake.whatsapp_daemon import WhatsAppNormalizer
+
+        raw = (
+            "Order\nRuchi Sanghavi\n7567128120\n"
+            "Paal, Surat, Gujarat 395009\n"
+            "Mephro 20 x 230 =4,600 Cash on delivery\n"
+            "Courier charge 200\nSHIPMOZO COD"
+        )
+        receipt = WhatsAppNormalizer.canonicalize(raw)
+        self.assertEqual(receipt.customer_name, "Ruchi Sanghavi")
+        self.assertEqual(receipt.courier_charge, 200)
+        self.assertEqual(receipt.total_amount, 4800)
+        self.assertEqual(receipt.payment_mode, "COD")
+        self.assertEqual(receipt.carrier, "SHIPMOZO")
+
+    def test_canonicalize_amnish_saini_received_prepaid_and_courier(self) -> None:
+        from services.vqlake.whatsapp_daemon import WhatsAppNormalizer
+
+        raw = (
+            "Order\nAmnish Saini\n8283098405\n"
+            "Mojowal, Naya Nangal, Punjab 140126\n"
+            "Napro  25pc  6250 Received Prepaid\n"
+            "COURIER 300\nShipmozo Prepaid"
+        )
+        receipt = WhatsAppNormalizer.canonicalize(raw)
+        self.assertEqual(receipt.customer_name, "Amnish Saini")
+        self.assertEqual(receipt.courier_charge, 300)
+        self.assertEqual(receipt.total_amount, 6550)
+        self.assertEqual(receipt.payment_mode, "Prepaid")
+        self.assertEqual(receipt.carrier, "Shipmozo")
+
+

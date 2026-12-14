@@ -29,6 +29,40 @@ from base.trace import traced
 from services.vqlake.circuit_breaker import slack_circuit_breaker, zoho_circuit_breaker, CircuitOpenError
 import tempfile
 from typing import Any, Callable, Dict, List, Optional, Tuple
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class CanonicalLineItem(BaseModel):
+    """Strict Pydantic V2 line-item schema for canonicalized WhatsApp orders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    quantity: int = Field(gt=0)
+    unit_price: int = Field(ge=0)
+    line_total: int = Field(ge=0)
+
+
+class CanonicalOrder(BaseModel):
+    """Strict Pydantic V2 ingress gate schema (extra='forbid') returning uniform JSON."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    customer_name: str
+    phone: str
+    email: Optional[str] = None
+    address: str
+    pincode: Optional[str] = None
+    items: List[CanonicalLineItem] = Field(default_factory=list)
+    courier_charge: int = Field(default=0, ge=0)
+    previous_pending: int = Field(default=0, ge=0)
+    discount: int = Field(default=0, ge=0)
+    advance_paid: int = Field(default=0, ge=0)
+    balance_due: int = Field(default=0, ge=0)
+    total_amount: int = Field(ge=0)
+    payment_mode: str
+    bank_account: str = "PayZapp"
+    carrier: Optional[str] = None
 
 logger = logging.getLogger("vqlake_whatsapp_daemon")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -601,6 +635,151 @@ class WhatsAppNormalizer:
         """
         norm, _, _ = cls.enrich_and_normalize(raw_text, sender=sender, store=store)
         return norm
+
+    @classmethod
+    def canonicalize(
+        cls,
+        raw_text: str,
+        sender: str = "Operator",
+        store: Optional[Any] = None,
+    ) -> CanonicalOrder:
+        """Strict Pydantic V2 (extra='forbid') ingress gate returning uniform CanonicalOrder."""
+        norm = cls.normalize(raw_text, sender=sender, store=store)
+        lines = [cls._strip_emoji(l.strip()) for l in norm.splitlines() if cls._strip_emoji(l.strip())]
+        start_idx = 1 if lines and lines[0].lower().startswith("order") else 0
+
+        cust_name = lines[start_idx] if len(lines) > start_idx else "Unknown"
+        phone = ""
+        email: Optional[str] = None
+        for ln in lines[start_idx:]:
+            if not phone:
+                pm = cls.PHONE_RE.search(ln)
+                if pm:
+                    phone = pm.group(1)
+            if not email and "@" in ln:
+                em = re.search(r"([A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,})", ln)
+                if em:
+                    email = em.group(1)
+
+        pin_m = re.search(r"\b([1-9]\d{5})\b", norm)
+        pincode = pin_m.group(1) if pin_m else None
+
+        # Normalize raw_text copy for numeric extraction (dot-thousands + unicode multiply + commas)
+        clean_raw = re.sub(r"\b(\d{1,2})\.(\d{3})\b", r"\1\2", raw_text)
+        clean_raw = clean_raw.replace("×", "x").replace(",", "")
+
+        items: List[CanonicalLineItem] = []
+        # Pattern 1: Name qty [pc] x rate = total
+        for m in re.finditer(
+            r"([A-Za-z][A-Za-z0-9\s\.]{1,30}?)\s+(\d+)\s*(?:pc|pcs|box|boxes|nos|tabs?|bottles?)?\s*x\s*(\d+)\s*=\s*(\d+)",
+            clean_raw,
+            re.I,
+        ):
+            p_name = m.group(1).replace(".", "").strip()
+            a, b, tot = int(m.group(2)), int(m.group(3)), int(m.group(4))
+            # Handle rate x qty = total (e.g. Green 320x20=6400) vs qty x rate = total
+            qty, rate = (b, a) if (a > 100 and b <= 100) else (a, b)
+            items.append(CanonicalLineItem(name=p_name, quantity=qty, unit_price=rate, line_total=tot))
+
+        # Pattern 2: Name qty pc gross_total (e.g. Napro 25 PC 5000 or Napro 25pc 6250)
+        if not items:
+            for m in re.finditer(
+                r"([A-Za-z][A-Za-z0-9\s\.]{1,30}?)\s+(\d+)\s*(?:pc|pcs|box|boxes|nos|tabs?)\s+(\d{3,6})\b",
+                clean_raw,
+                re.I,
+            ):
+                p_name = m.group(1).replace(".", "").strip()
+                qty = int(m.group(2))
+                tot = int(m.group(3))
+                rate = tot // qty if qty > 0 else tot
+                items.append(CanonicalLineItem(name=p_name, quantity=qty, unit_price=rate, line_total=tot))
+
+        items_sum = sum(it.line_total for it in items)
+
+        # Previous pending
+        prev_m = re.search(r"\+\s*(\d+)\s*\(\s*previous\s+pending\s*\)", clean_raw, re.I)
+        previous_pending = int(prev_m.group(1)) if prev_m else 0
+
+        # Courier charge
+        courier_m = re.search(r"(?:courier(?:\s+charge)?|shipping)\s*[:\-]?\s*(\d+)", clean_raw, re.I)
+        if not courier_m:
+            # Inline +500=6900
+            inline_c = re.search(r"=\s*\d+\s*\+\s*(\d+)\s*=\s*(\d+)", clean_raw)
+            courier_charge = int(inline_c.group(1)) if inline_c else 0
+        else:
+            courier_charge = int(courier_m.group(1))
+
+        # Discount
+        disc_m = re.search(r"after\s+discount\s+(\d+)", clean_raw, re.I)
+        if disc_m and items_sum > int(disc_m.group(1)):
+            discount = items_sum - int(disc_m.group(1))
+        else:
+            discount = 0
+
+        # Advance & Balance
+        adv_m = re.search(r"(\d+)\s*advance(?:\s*\.\s*received|\s+received)?|advance\s+(\d+)", clean_raw, re.I)
+        advance_paid = int(adv_m.group(1) or adv_m.group(2)) if adv_m else 0
+
+        bal_m = re.search(r"(\d+)\s*(?:/-)?\s*balance|pending\s+(\d+)", clean_raw, re.I)
+        if bal_m:
+            balance_due = int(bal_m.group(1) or bal_m.group(2))
+        elif re.search(r"\b(\d+)\s+cash\s+on\s+delivery\b", clean_raw, re.I):
+            cod_m = re.search(r"\b(\d+)\s+cash\s+on\s+delivery\b", clean_raw, re.I)
+            balance_due = int(cod_m.group(1)) if cod_m else 0
+        else:
+            balance_due = 0
+
+        # Total amount
+        tot_m = re.search(r"(?:^|\n)\s*total\s+(\d+)", clean_raw, re.I)
+        if tot_m:
+            total_amount = int(tot_m.group(1))
+        elif disc_m:
+            total_amount = int(disc_m.group(1)) + courier_charge
+        elif balance_due > 0 and previous_pending > 0:
+            total_amount = balance_due
+        elif items_sum > 0:
+            total_amount = items_sum + previous_pending + courier_charge - discount
+        else:
+            total_amount = balance_due
+
+        # Payment mode
+        if re.search(r"\b(?:cod|cash\s+on\s+delivery)\b", clean_raw, re.I):
+            payment_mode = "COD"
+        elif re.search(r"\bprepaid\b", clean_raw, re.I):
+            payment_mode = "Prepaid"
+        else:
+            payment_mode = "Prepaid"
+
+        # Carrier
+        car_m = re.search(r"\b(Trackon|DTDC|Porter|ShipMozo|Delhivery|BlueDart)\b", clean_raw, re.I)
+        carrier = car_m.group(1) if car_m else None
+
+        # Address
+        addr_lines = [
+            ln for ln in lines[start_idx + 1 :]
+            if ln != phone
+            and (not email or email not in ln)
+            and not re.match(r"^(?:Paid to:|COD$|Prepaid$|Trackon|DTDC|Porter|ShipMozo)", ln, re.I)
+            and not re.search(r"(?:x\s*\d+\s*=|advance|balance|courier|total\s+\d+)", ln, re.I)
+        ]
+        address = ", ".join(addr_lines[:3]).strip() or "India"
+
+        return CanonicalOrder(
+            customer_name=cust_name,
+            phone=phone,
+            email=email,
+            address=address,
+            pincode=pincode,
+            items=items,
+            courier_charge=courier_charge,
+            previous_pending=previous_pending,
+            discount=discount,
+            advance_paid=advance_paid,
+            balance_due=balance_due,
+            total_amount=total_amount,
+            payment_mode=payment_mode,
+            carrier=carrier,
+        )
 
     @classmethod
     def to_order_record(
