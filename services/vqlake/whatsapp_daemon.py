@@ -436,9 +436,12 @@ class WhatsAppNormalizer:
                     address_str = profile.address
 
         # Step 4: Parse items, courier, total, payment
+        items_payload = re.sub(r"\b(\d{1,2})\.(\d{3})\b", r"\1\2", items_payload)
         discount_m = re.search(r"After\s+discount\s+(\d+)", items_payload, re.I)
         cod_m = re.search(r"(\d+)\s*(?:CASH\s+ON\s+DELIVERY|COD\b)", items_payload, re.I)
         adv_m = re.search(r"(\d+)\s*advance\b", items_payload, re.I)
+        split_bal_m = re.search(r"(\d+)\s*-\s*(\d+)\s*=\s*(\d+)", items_payload)
+        bal_kw_m = re.search(r"(\d+)/?-?\s*BALANCE\b", items_payload, re.I)
 
         out_lines = ["Order", cust_name, phone]
         if email:
@@ -476,6 +479,30 @@ class WhatsAppNormalizer:
             out_lines.append(f"{adv_amt} advance received")
             out_lines.append(f"Paid to: {bank_name}")
             out_lines.append(f"{carrier_name} COD" if "COD" not in carrier_name else carrier_name)
+            has_total = True
+            has_bank = True
+            has_carrier = True
+        elif split_bal_m and bal_kw_m:
+            gross_amt = int(split_bal_m.group(1))
+            adv_amt = int(split_bal_m.group(2))
+            bal_amt = int(split_bal_m.group(3))
+            item_raw = items_payload[:split_bal_m.start()].strip()
+            item_m = re.search(r"([A-Za-z0-9\.\s]+?)\s*(\d+)\s*(?:PC|PCS|BOX|BOXES|NOS|TABS?)\b", item_raw, re.I)
+            if item_m:
+                prod_name = item_m.group(1).replace(".", "").strip()
+                qty = int(item_m.group(2))
+                rate = gross_amt // qty if qty > 0 else gross_amt
+                out_lines.append(f"{prod_name} {qty}pc x {rate} = {gross_amt}")
+            else:
+                out_lines.append(f"Goods {gross_amt}")
+            out_lines.append(f"Total {gross_amt}")
+            out_lines.append(f"{adv_amt} advance received")
+            out_lines.append(f"{bal_amt} balance")
+            if re.search(r"\bPrepaid\b", items_payload, re.I):
+                out_lines.append("Prepaid")
+            out_lines.append(f"Paid to: {bank_name}")
+            carrier_m = re.search(r"\b(Trackon|DTDC|Porter|ShipMozo)\b", items_payload, re.I)
+            out_lines.append(carrier_m.group(1).upper() if carrier_m else carrier_name)
             has_total = True
             has_bank = True
             has_carrier = True

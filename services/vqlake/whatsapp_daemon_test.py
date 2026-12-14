@@ -577,6 +577,30 @@ class TestSlackThreadWatchdog(unittest.TestCase):
         mock_reply.assert_called_once_with("C0AD21EQZQB", "1795004856.000339", "paid_to: HDFC OD", "mock_fake_token")
 
 
+    def test_abdulla_dot_thousands_and_split_balance_no_held(self):
+        """Proves 9.500/- dot-thousands and 14500 - 5000 = 9500 BALANCE normalize cleanly without HELD."""
+        raw = (
+            "Abdulla\n"
+            "9373892042\n"
+            "abdulla14110@gmail.com\n"
+            "A & block:, D-1, AKURDI INDUSTRIAL ESTATE,\n"
+            "Plot number: 3B+3 part /32, MIDC, Chinchwad,\n"
+            "Pimpri-Chinchwad,\n"
+            "Maharashtra 411019.\n\n"
+            "Troikka 20 PC 14500 - 5000 = 9500\n"
+            "9.500/- BALANCE\n\n"
+            "Sending 20 pcs\n"
+            "TRACKON Prepaid\n"
+            "Your order is confirmed"
+        )
+        norm = WhatsAppNormalizer.normalize(raw)
+        self.assertIn("Troikka 20pc x 725 = 14500", norm)
+        self.assertIn("Total 14500", norm)
+        self.assertIn("5000 advance received", norm)
+        self.assertIn("9500 balance", norm)
+        self.assertIn("TRACKON", norm)
+
+
 if __name__ == "__main__":
     unittest.main()
 
