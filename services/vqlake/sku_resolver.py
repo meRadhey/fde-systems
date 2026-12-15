@@ -62,7 +62,6 @@ CANONICAL_SKU_MAP: Dict[str, str] = {
     "napro 25pc": "Naprophen 250mg",
     "napro": "Naprophen 250mg",
     "naprophen": "Naprophen 250mg",
-    "naprophen 250mg": "Naprophen 250mg",
 
     # Mephro / Termang / Termiva
     "mephro": "Mephro — PROTECH TELELINKS",
@@ -87,6 +86,7 @@ CANONICAL_SKU_MAP: Dict[str, str] = {
     "pump inject": "Pump Inject — Vanquish Nutrition",
     "vanquiish pump inject": "Pump Inject — Vanquish Nutrition",
     "vanquiish": "Pump Inject — Vanquish Nutrition",
+    "trk": "TRK",
 }
 
 _ZOHO_CATALOG_ALIASES: Dict[str, str] = {

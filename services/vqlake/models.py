@@ -35,7 +35,7 @@ def _coerce_decimal_strict(value: Any) -> Decimal:
 
 
 class LedgerEntry(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     account_id: str = Field(..., min_length=1)
     entry_type: str = Field(..., pattern="^(DEBIT|CREDIT)$")
@@ -44,7 +44,7 @@ class LedgerEntry(BaseModel):
 
 
 class TransactionPayload(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     transaction_id: str = Field(..., min_length=1)
     description: str = Field(..., min_length=1)
@@ -61,7 +61,7 @@ class TransactionPayload(BaseModel):
 
 
 class OutboxEvent(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     event_id: str = Field(..., min_length=1)
     aggregate_type: str = Field(..., min_length=1)
@@ -75,7 +75,7 @@ class OutboxEvent(BaseModel):
 class SyncOutboxRecord(BaseModel):
     """Three-way sync outbox state across SQLite SSOT -> Slack -> Zoho Books."""
 
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     outbox_id: str = Field(..., min_length=1)
     order_id: str = Field(..., min_length=1)
@@ -89,7 +89,7 @@ class SyncOutboxRecord(BaseModel):
 
 
 class ZohoInvoiceItem(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     item_id: str = Field(..., min_length=1)
     name: str = Field(..., min_length=1)
@@ -109,7 +109,7 @@ class ZohoInvoiceItem(BaseModel):
 
 
 class ZohoInvoice(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     invoice_id: str = Field(..., min_length=1)
     invoice_number: str = Field(..., min_length=1)
@@ -131,7 +131,7 @@ class ZohoInvoice(BaseModel):
 
 
 class OrderLineItemRecord(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     name: str = Field(..., min_length=1)
     quantity: int = Field(..., gt=0)
@@ -149,7 +149,7 @@ class OrderLineItemRecord(BaseModel):
 
 
 class CustomerProfile(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     phone: str = Field(..., pattern=r"^[6-9]\d{9}$")
 
@@ -161,6 +161,7 @@ class CustomerProfile(BaseModel):
     aliases: List[str] = Field(default_factory=list)
     address: str = Field(..., min_length=1)
     pincode: Optional[str] = None
+    state: str = ""
     city: Optional[str] = None
     state: Optional[str] = None
     email: Optional[str] = None
@@ -172,7 +173,7 @@ class CustomerProfile(BaseModel):
 
 
 class WhatsAppOrderRecord(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     order_id: str = Field(..., min_length=1)
     sender: str = Field(default="Operator")
@@ -189,6 +190,7 @@ class WhatsAppOrderRecord(BaseModel):
     email: Optional[str] = None
     address: str = Field(..., min_length=1)
     pincode: Optional[str] = None
+    state: str = ""
     goods_amount_paisa: int = Field(..., ge=0)
     courier_amount_paisa: int = Field(default=0, ge=0)
     previous_pending_paisa: int = Field(default=0, ge=0)
@@ -197,6 +199,8 @@ class WhatsAppOrderRecord(BaseModel):
     payment_mode: str = Field(..., pattern="^(PREPAID|COD)$")
     advance_amount_paisa: int = Field(default=0, ge=0)
     paid_amount_paisa: int = Field(default=0, ge=0)
+    received_amount_paisa: int = Field(default=0, ge=0)
+    cod_amount_paisa: int = Field(default=0, ge=0)
     paid_to: Optional[str] = None
     courier_type: Optional[str] = None
     line_items: List[OrderLineItemRecord] = Field(default_factory=list)
@@ -255,7 +259,7 @@ class WhatsAppOrderRecord(BaseModel):
 
 
 class BankTransaction(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     transaction_id: str = Field(..., min_length=1)
     bank_account: str = Field(..., min_length=1)
@@ -269,7 +273,7 @@ class BankTransaction(BaseModel):
 
 
 class ReconciliationMatch(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     order_id: str = Field(..., min_length=1)
     transaction_id: str = Field(..., min_length=1)
@@ -282,7 +286,7 @@ class ReconciliationMatch(BaseModel):
 
 
 class ReconciliationReport(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     total_orders_audited: int = Field(default=0, ge=0)
     confirmed_matches: List[ReconciliationMatch] = Field(default_factory=list)
@@ -293,7 +297,7 @@ class ReconciliationReport(BaseModel):
 
 
 class UPIPaymentSlip(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     upi_app: str = Field(default="Unknown")
     amount_paisa: int = Field(default=0, ge=0)
@@ -306,7 +310,7 @@ class UPIPaymentSlip(BaseModel):
 
 
 class CreditVerificationResult(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     credit_confirmed: bool = Field(default=False)
     matched_transaction_id: Optional[str] = None
@@ -318,7 +322,7 @@ class CreditVerificationResult(BaseModel):
 
 
 class ParcelDispatchPhoto(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     photo_sha256: str = Field(..., min_length=1)
     group_name: str = Field(default="VISHAL COURIER")
@@ -326,6 +330,7 @@ class ParcelDispatchPhoto(BaseModel):
     customer_name: Optional[str] = None
     phone: Optional[str] = None
     pincode: Optional[str] = None
+    state: str = ""
     courier_partner: Optional[str] = None
     awb_number: Optional[str] = None
     cod_amount_paisa: int = Field(default=0, ge=0)
@@ -336,7 +341,7 @@ class ParcelDispatchPhoto(BaseModel):
 
 
 class CourierSheetEntry(BaseModel):
-    model_config = ConfigDict(strict=True)
+    model_config = ConfigDict(strict=True, extra="forbid")
 
     awb_number: str = Field(..., min_length=1)
     dispatch_date: Optional[str] = None
