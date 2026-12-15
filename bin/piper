@@ -2678,6 +2678,10 @@ def _resolve_dotted_pytest_target(target: str, wt_root: Path) -> str:
 
 
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "law":
+        from tools.law_runner import main as law_main
+        return law_main(sys.argv[2:])
+
     if len(sys.argv) > 1 and sys.argv[1] == "billing":
         return cmd_billing(argparse.Namespace(billing_args=sys.argv[2:]))
 
