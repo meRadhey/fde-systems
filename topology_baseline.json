@@ -1,0 +1,1 @@
+{"comment":"Card 1 (2026-12-17): aaj ki 5 topology violations pin. Har card ke baad ek hate. Khaali list = topology seal.","violations":["base -> production","production -> tools","services/idfc_dispute -> production","services/vqlake -> production","util -> production"]}
